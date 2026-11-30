@@ -35,6 +35,7 @@ to import it from:
 | `nontainer.conformance` | the harness corpus: `run`, `check`, `applies`, `Harness`; scenarios in `.corpus` and `.harness` ([extending.md](extending.md#a-harness--the-loop-that-drives-a-session)) |
 | `nontainer.adapters.agno_db` | `KvgitSessionDb`, `KvgitStoreDb`, `fork_session` — agno session storage over a store |
 | `nontainer.adapters.agno_traces` | `AgnoTraces`, the trace source for runs agno stored; needs no agno install |
+| `nontainer.store_upgrade` | `upgrade(path, *, remove_old=False) -> DiskUpgrade`, the one-time move of a disk store written by 0.16 or earlier ([below](#nontainerstore--where-sessions-live)) |
 
 ## `nontainer.Store` — where sessions live
 
@@ -100,6 +101,27 @@ memory stores share nothing. It is for scratch worlds and tests.
 refused alongside it, `NONTAINER_KV` is not consulted, and only the
 kvgit backend has a memory form. `store.path` is `None` for one, and
 `store.memory` is `True`.
+
+**Upgrading from 0.16.** nontainer 0.16 and earlier kept `<path>/kvgit`
+in the layout kvgit 0.4 wrote, which kvgit 0.5 does not read. Opening
+such a store raises `LegacyDiskStoreError`, naming the directory and
+the command that moves it:
+
+```
+python -m nontainer.store_upgrade <path> [--remove-old]
+```
+
+Run it once per store, with nothing else using the store: a write made
+during the copy would be lost from it. The copy is kvgit's
+`Disk.import_diskcache`, which copies every key with its bytes,
+unpickles nothing, and puts the new database in place whole, so a copy
+that fails leaves the store as it was. The old files stay beside the
+new database, unread, until `--remove-old` removes them. Running it
+again changes nothing. `nontainer.store_upgrade.upgrade(path, *,
+remove_old=False)` is the same from Python; `path` is the store
+directory or its `kvgit` directory, and it returns a `DiskUpgrade`
+(`directory`, `imported`, `old_files`, `old_bytes`, `removed_old`).
+PostgreSQL stores need nothing. The module goes in a later release.
 
 `kv=` wins over `NONTAINER_KV`, which wins over the disk default. A
 PostgreSQL store is shared by every process pointed at it, and any
@@ -2907,7 +2929,8 @@ and arguments that don't fit a constructor (`HostObject`,
 `TurnInProgress` (a turn is already open on this workspace) ·
 `BranchExpired` (the job's branch was swept) · `LegacyLayoutError` (a
 head written before monkeyfs 0.1.10, which `store.migrate_layout`
-converts) · `HeadMoved` (`ws.land(expect_head=)` found the session
+converts) · `LegacyDiskStoreError` (a disk store written by 0.16 or
+earlier, which `python -m nontainer.store_upgrade` moves) · `HeadMoved` (`ws.land(expect_head=)` found the session
 elsewhere) · `LandConflict` (a land's change and the session changed
 the same file or cache key differently) · `ChangesTooLarge`
 (`store.changes` measured a change past `max_entries` or `max_bytes`) ·

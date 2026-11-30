@@ -26,7 +26,8 @@ Public surface:
     errors: WorkspaceError, NotSupportedError, SessionIdError,
             CommitNotFoundError, BookkeepingLost, SessionsError,
             JobRunning, BranchExpired, CacheError, HarvestLost,
-            LegacyLayoutError, WorkerSetupError, HeadMoved, LandConflict
+            LegacyLayoutError, LegacyDiskStoreError, WorkerSetupError,
+            HeadMoved, LandConflict
 
 Extension surfaces (built by the embedder, never assumed present):
 
@@ -56,6 +57,7 @@ from .errors import (
     HeadMoved,
     JobRunning,
     LandConflict,
+    LegacyDiskStoreError,
     LegacyLayoutError,
     NotSupportedError,
     SessionIdError,
@@ -176,6 +178,7 @@ __all__ = [
     "BranchExpired",
     "HarvestLost",
     "LegacyLayoutError",
+    "LegacyDiskStoreError",
     "TurnInProgress",
     "HeadMoved",
     "LandConflict",

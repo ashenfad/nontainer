@@ -162,6 +162,27 @@ class LegacyLayoutError(WorkspaceError):
         )
 
 
+class LegacyDiskStoreError(WorkspaceError):
+    """A disk store written by nontainer 0.16 or earlier, in the layout
+    kvgit 0.4 kept, which kvgit 0.5 does not read.
+
+    The fix is a one-time copy into the current format, which the
+    message spells out: ``python -m nontainer.store_upgrade <directory>``
+    from a shell, or :func:`nontainer.store_upgrade.upgrade`, run with
+    nothing else using the store. ``directory`` is the store's kvgit
+    directory.
+    """
+
+    def __init__(self, directory: str) -> None:
+        self.directory = directory
+        super().__init__(
+            f"{directory!r} holds a store written by nontainer 0.16 or earlier, "
+            "in a disk format this kvgit does not read. Move it once, with "
+            "nothing else using the store: python -m nontainer.store_upgrade "
+            f"{directory!r}"
+        )
+
+
 class HeadMoved(WorkspaceError):
     """A guarded write found this session's head somewhere other than
     the commit the caller expected.

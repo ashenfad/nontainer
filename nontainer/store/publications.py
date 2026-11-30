@@ -147,9 +147,9 @@ def _decode_registry(raw: bytes | None, where: str) -> dict[str, Any]:
 def _holds_nothing(commit: Any) -> bool:
     """Whether a kvgit commit is a branch's untouched start: an empty
     tree and no info, which is what a branch is created at."""
-    from kvgit.hamt import EMPTY_HASH
+    from kvgit import EMPTY_ROOT
 
-    return commit.root == EMPTY_HASH and not commit.info
+    return commit.root == EMPTY_ROOT and not commit.info
 
 
 def _registry_problem(data: Any) -> str | None:

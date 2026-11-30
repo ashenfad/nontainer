@@ -54,9 +54,25 @@ def _disk_backend(path: Path, create: bool) -> Any:
         if not create:
             return None
         path.mkdir(parents=True, exist_ok=True)
+    return open_disk(path)
+
+
+def open_disk(path: Path) -> Any:
+    """kvgit's disk backend in ``path``, a store's kvgit directory.
+    A directory still in the layout nontainer 0.16 and earlier wrote
+    raises :class:`~nontainer.errors.LegacyDiskStoreError`, which names
+    the command that moves it."""
+    from kvgit import StorageVersionError
     from kvgit.kv.disk import Disk
 
-    return Disk(str(path))
+    from ..errors import LegacyDiskStoreError
+
+    try:
+        return Disk(str(path))
+    except StorageVersionError as e:
+        if not (path / "cache.db").exists():
+            raise
+        raise LegacyDiskStoreError(str(path)) from e
 
 
 # kvgit's own reserved branch namespaces, plus the legacy placeholder

@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from ..errors import ChangesTooLarge, NotSupportedError, WorkspaceError
 from ..planes import CACHE_PREFIX
@@ -144,7 +144,6 @@ class _Changes:
         content-addressed layout can report a file whose bytes are equal
         as modified.
         """
-        from kvgit.versioned.kv import commit_changes
         from monkeyfs import VirtualFS
 
         from ..migrate import legacy_keys
@@ -175,7 +174,7 @@ class _Changes:
                     "reads it."
                 )
 
-        raw = commit_changes(repo.store, base_ref.commit, theirs_ref.commit)
+        raw = _commit_changes(repo.diff(base_ref.commit, theirs_ref.commit))
         bookkeeping = frozenset(
             bookkeeping_kind(key) for key in raw if state_kind(key) is None
         )
@@ -192,17 +191,17 @@ class _Changes:
             if kind == "file":
                 path = "/" + VirtualFS._decode_path(key).lstrip("/")
                 blobs[path] = (key, change)
-                stored += _size(change.new, sides["theirs"], key) or 0
+                stored += _size(change, "new", sides["theirs"], key) or 0
             elif kind == "row":
                 path = "/" + VirtualFS.path_for_metadata_key(key).lstrip("/")
                 rows[path] = (key, change)
             elif kind == "cache":
-                size = _size(change.new, sides["theirs"], key)
+                size = _size(change, "new", sides["theirs"], key)
                 stored += size or 0
                 cache.append(
                     CacheChange(
                         key=key[len(CACHE_PREFIX) :],
-                        change="deleted" if change.new is None else "set",
+                        change="set" if change.new else "deleted",
                         size=size,
                     )
                 )
@@ -254,8 +253,8 @@ class _Changes:
             blob = blobs[path][1] if path in blobs else None
             # A path is a file where its bytes are, and otherwise what
             # its row says; it is there on a side where either is.
-            file_before = blob is not None and blob.old is not None
-            file_after = blob is not None and blob.new is not None
+            file_before = blob is not None and blob.old
+            file_after = blob is not None and blob.new
             dir_before = not file_before and bool((before or {}).get("is_dir"))
             dir_after = not file_after and bool((after or {}).get("is_dir"))
             there_before = file_before or before is not None
@@ -299,15 +298,37 @@ class _Changes:
         )
 
 
-def _size(entry: Any, side: Any, key: str) -> int | None:
-    """A value's stored size, as kvgit recorded it beside the pointer.
-    ``None`` where there is no value. A value written before kvgit
-    recorded sizes is read once to measure it."""
-    if entry is None:
+class _Change(NamedTuple):
+    """One key's change between two commits: whether it is there at the
+    first (``old``) and at the second (``new``), and its stored size at
+    each, where kvgit recorded one."""
+
+    old: bool
+    new: bool
+    old_size: int | None
+    new_size: int | None
+
+
+def _commit_changes(diff: Any) -> dict[str, _Change]:
+    """Each key a kvgit ``DiffResult`` reports, as a :class:`_Change`.
+    kvgit reads the sizes from the entries the diff walks, so no value
+    is read for them."""
+    return {
+        key: _Change(key not in diff.added, key not in diff.removed, *diff.sizes[key])
+        for key in diff.added | diff.removed | diff.modified
+    }
+
+
+def _size(change: _Change, side: str, snapshot: Any, key: str) -> int | None:
+    """A value's stored size on one side (``"old"`` or ``"new"``), as
+    kvgit recorded it beside the pointer. ``None`` where there is no
+    value. A value written before kvgit recorded sizes is read from
+    ``snapshot`` once to measure it."""
+    if not getattr(change, side):
         return None
-    size = getattr(entry.meta, "size", None)
+    size = getattr(change, f"{side}_size")
     if size is None:
-        stored = side.raw.get(key)
+        stored = snapshot.raw.get(key)
         size = None if stored is None else len(stored)
     return size
 
@@ -321,9 +342,9 @@ def _file_size(
     if isinstance(size, int):
         return size
     if path in blobs:
-        entry = getattr(blobs[path][1], side)
-        if entry is not None:
-            return getattr(entry.meta, "size", None)
+        change = blobs[path][1]
+        if getattr(change, side):
+            return getattr(change, f"{side}_size")
     return None
 
 
