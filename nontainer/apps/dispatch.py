@@ -60,6 +60,15 @@ LOG_DIR = "logs"
 LOG_FILE = "api.log"
 SCREENSHOT_DIR = "screenshots"
 
+#: How many captures the screenshot directory keeps: the newest, by run.
+#: Each run's captures are named for it (``DriveSpec.screenshot_run``),
+#: so they accumulate; older ones go from the workspace when a run saves
+#: more, and the session's history still holds them.
+KEPT_SCREENSHOTS = 50
+
+#: A capture named for its run (``20261129-201530-123-shot-1.png``).
+_RUN_TAGGED = re.compile(r"^\d{8}-\d{6}-\d{3}-")
+
 # What the authoring loop writes into the app tree for the agent to
 # read back through the filesystem: handler tracebacks and prints (which
 # can carry secrets from exception messages) and page captures. They are
@@ -947,6 +956,8 @@ class AppRuntime:
         self._log_dir = f"{self._app_root}/{LOG_DIR}"
         self._log_path = f"{self._log_dir}/{LOG_FILE}"
         self._screenshot_dir = f"{self._app_root}/{SCREENSHOT_DIR}"
+        # The last capture tag given, in ms (see _capture_run).
+        self._capture_ms = 0
 
     @property
     def config(self) -> AppsConfig:
@@ -1298,7 +1309,8 @@ class AppRuntime:
         agent's tools find them. Each write takes the workspace's
         single-writer lock, as the run's own do. Every path is checked
         before any is written (:meth:`_check_screenshot_path`): a sink
-        is handed paths, and paths are where writes go."""
+        is handed paths, and paths are where writes go. Then the
+        directory keeps the newest :data:`KEPT_SCREENSHOTS` captures."""
         for path in shots:
             self._check_screenshot_path(path)
         ws = self._ws
@@ -1306,7 +1318,42 @@ class AppRuntime:
             with ws.lock:
                 ws.files.fs.makedirs(self._screenshot_dir, exist_ok=True)
                 ws.files.fs.write(path, bytes(png))
+        self._prune_screenshots(shots)
         return tuple(shots)
+
+    def _capture_run(self) -> str:
+        """A tag for one ``test_app`` run's captures
+        (``DriveSpec.screenshot_run``): when it started, UTC to the
+        millisecond (``20261129-201530-123``), and always later than the
+        last one this runtime gave, so captures sort by run and two runs
+        never share a name."""
+        ms = max(int(time.time() * 1000), self._capture_ms + 1)
+        self._capture_ms = ms
+        return (
+            time.strftime("%Y%m%d-%H%M%S", time.gmtime(ms // 1000))
+            + f"-{ms % 1000:03d}"
+        )
+
+    def _prune_screenshots(self, written: "Mapping[str, bytes]") -> None:
+        """Keep the newest :data:`KEPT_SCREENSHOTS` captures in the
+        screenshot directory, never one in ``written``. Oldest first are
+        the names from before captures carried their run, then by run.
+        What goes leaves the workspace only: the session's history keeps
+        every capture a commit took."""
+        ws = self._ws
+        fs = ws.files.fs
+        with ws.lock:
+            if not fs.isdir(self._screenshot_dir):
+                return
+            names = list(fs.list(self._screenshot_dir))
+        tagged = sorted(n for n in names if _RUN_TAGGED.match(n))
+        untagged = sorted(n for n in names if not _RUN_TAGGED.match(n))
+        excess = len(names) - KEPT_SCREENSHOTS
+        older = [f"{self._screenshot_dir}/{n}" for n in untagged + tagged]
+        for path in [p for p in older if p not in written][: max(0, excess)]:
+            with ws.lock:
+                if fs.exists(path) and not fs.isdir(path):
+                    fs.remove(path)
 
     def _check_screenshot_path(self, path: Any) -> None:
         """Refuse a path that is not a capture's: ``ValueError`` unless it
@@ -1315,7 +1362,7 @@ class AppRuntime:
         One rule for every hand a capture passes through: a direct run's
         write, a ``screenshot_sink``, and an owner's
         :meth:`save_screenshots`. Drivers name captures
-        ``<screenshot_dir>/<label>-<n>.png``, so a path in another
+        ``<screenshot_dir>/[<run>-]<label>-<n>.png``, so a path in another
         directory, one whose ``..`` leads out, or one spelled two ways
         (a trailing slash, a ``.``) is malformed, and the check is that
         normalizing changes nothing and the parent is that directory."""

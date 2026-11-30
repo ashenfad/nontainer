@@ -10,13 +10,14 @@ would not be real.
 import pytest
 
 from nontainer import Workspace
-from nontainer.apps import AppsConfig, enable_apps, render_test_app, testapp
+from nontainer.apps import AppsConfig, dispatch, enable_apps, render_test_app, testapp
 from nontainer.apps.driver import (
     ActionOutcome,
     DriveReport,
     DriveSpec,
     PageError,
     Refusal,
+    capture_path,
     pick_driver,
 )
 from nontainer.providers import KvgitProvider
@@ -63,6 +64,35 @@ def make_ws(session, build=None, **cfg):
 
 
 # -- what the spec carries --------------------------------------------------
+
+
+def test_each_run_names_its_captures_for_itself(monkeypatch):
+    """A path names one capture: each run's spec carries a tag of its
+    own, later than the last, even when two runs start in the same
+    millisecond, and a driver names its captures with it."""
+    tags = []
+
+    def build(spec):
+        tags.append(spec.screenshot_run)
+        return DriveReport(loaded=True)
+
+    ws, rt, _ = make_ws("spec-run-tag", build)
+    try:
+        monkeypatch.setattr(dispatch.time, "time", lambda: 1_796_000_000.123)
+        rt.test_app([])
+        rt.test_app([])
+        assert tags == ["20261130-005320-123", "20261130-005320-124"]
+    finally:
+        ws.close()
+    spec = DriveSpec(serve=lambda *a: None, base_url="http://x/", screenshot_dir="/w/s")
+    assert capture_path(spec, "shot", 2) == "/w/s/shot-2.png"
+    tagged = DriveSpec(
+        serve=lambda *a: None,
+        base_url="http://x/",
+        screenshot_dir="/w/s",
+        screenshot_run=tags[0],
+    )
+    assert capture_path(tagged, "grid-states", 1) == f"/w/s/{tags[0]}-grid-states-1.png"
 
 
 def test_the_spec_serves_the_app_without_a_browser():
@@ -433,6 +463,39 @@ def test_a_capture_path_that_is_not_a_captures_is_refused_either_way(path, sunk)
         assert result.screenshots == ()
         assert got == []
         assert ws.files.read("/workspace/app/index.html") == INDEX
+    finally:
+        ws.close()
+
+
+def test_the_screenshot_directory_keeps_the_newest_captures(monkeypatch):
+    """Saving past the cap lets the oldest go: names from before run
+    tags first, then by run. A capture just written always stays."""
+    monkeypatch.setattr(dispatch, "KEPT_SCREENSHOTS", 3)
+    shots = "/workspace/app/screenshots"
+    ws, rt, _ = make_ws("kept-shots", _two_shots)
+    try:
+        rt.save_screenshots({f"{shots}/shot-1.png": b"\x89PNG legacy"})
+        for run in ("20261129-100000-000", "20261129-110000-000"):
+            rt.save_screenshots(
+                {
+                    f"{shots}/{run}-shot-1.png": b"\x89PNG",
+                    f"{shots}/{run}-shot-2.png": b"\x89PNG",
+                }
+            )
+        assert sorted(ws.files.fs.list(shots)) == [
+            "20261129-100000-000-shot-2.png",
+            "20261129-110000-000-shot-1.png",
+            "20261129-110000-000-shot-2.png",
+        ]
+        # a run whose tag sorts first (another runtime's clock) keeps what
+        # it wrote, and the next oldest goes in its place
+        early = f"{shots}/20261101-000000-000-shot-1.png"
+        rt.save_screenshots({early: b"\x89PNG early"})
+        assert sorted(ws.files.fs.list(shots)) == [
+            "20261101-000000-000-shot-1.png",
+            "20261129-110000-000-shot-1.png",
+            "20261129-110000-000-shot-2.png",
+        ]
     finally:
         ws.close()
 

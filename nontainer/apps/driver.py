@@ -106,8 +106,15 @@ class DriveSpec:
     max_screenshots: int = 0
     screenshot_dir: str = ""
     """Where captured pages are NAMED (the caller writes the bytes):
-    a screenshot comes back keyed ``<screenshot_dir>/<label>-<n>.png``,
-    which is also the path an action result quotes."""
+    a screenshot comes back keyed by :func:`capture_path`, which is also
+    the path an action result quotes."""
+
+    screenshot_run: str = ""
+    """This run's tag in its captures' names
+    (``<screenshot_dir>/<screenshot_run>-<label>-<n>.png``), so a later
+    run never takes an earlier one's paths: a path names one capture,
+    and a transcript or an observation quoting it keeps meaning that
+    capture. Empty, captures are ``<label>-<n>.png``."""
 
     console_limit: int = 100
     """Cap on DISTINCT console lines. Repeats are free — they collapse
@@ -239,6 +246,19 @@ class DriveReport:
     implies, in capture order. The caller writes them."""
 
     duration: float = 0.0
+
+
+def capture_path(spec: DriveSpec, label: str, n: int) -> str:
+    """The path a driver keys the ``n``th capture of a run by (from 1),
+    ``label`` saying what it is (``shot``, ``failure``, ``grid-<name>``):
+    under :attr:`DriveSpec.screenshot_dir`, named with the run's tag
+    when it has one."""
+    stem = (
+        f"{label}-{n}"
+        if not spec.screenshot_run
+        else f"{spec.screenshot_run}-{label}-{n}"
+    )
+    return f"{spec.screenshot_dir}/{stem}.png"
 
 
 @runtime_checkable

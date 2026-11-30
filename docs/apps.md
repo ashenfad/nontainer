@@ -1065,7 +1065,11 @@ holds it: at `"desktop"` every screenshot of it loses its right third.
   screenshots as PNG bytes (host-side; adapters write them to
   `/workspace/app/screenshots/` and return workspace paths in the observation —
   bytes never inline in model text; vision-capable harnesses can load
-  the file).
+  the file). Each run's captures are named for it
+  (`<run>-<label>-<n>.png`, the run's start in UTC to the millisecond),
+  so a path names one capture and keeps naming it; the directory keeps
+  the newest 50 (`KEPT_SCREENSHOTS`), and the session's history the
+  rest.
 - Result caps mirror `max_observation`; screenshot count capped per
   call.
 - **Grids: many frames for the context cost of one.** Screenshots that

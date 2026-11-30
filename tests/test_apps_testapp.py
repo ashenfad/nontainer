@@ -1,5 +1,7 @@
 """test_app: headless app verification via Playwright, plus its action DSL."""
 
+import re
+
 import pytest
 
 from nontainer import Workspace
@@ -191,7 +193,7 @@ def test_screenshots_in_a_grid_come_back_as_one_image(app_ws):
     )
     assert result.ok, render_test_app(result)
     grid, plain = result.screenshots
-    assert grid.endswith("/grid-states-1.png")
+    assert re.search(r"/\d{8}-\d{6}-\d{3}-grid-states-1\.png$", grid)
     assert result.results[0].value == result.results[2].value == grid
     assert result.results[3].value == plain
     # two frames: two columns of (1280 - 4) // 2 = 638px, 399px tall at
@@ -621,8 +623,22 @@ def test_agno_test_app_tool_returns_images(app_ws):
     )
     assert "PASS" in out.content
     assert out.images and out.images[0].content[:8] == b"\x89PNG\r\n\x1a\n"
-    # and the file artifact persists in the workspace too
-    assert ws.files.fs.exists("/workspace/app/screenshots/shot-1.png")
+    # and the file artifact persists in the workspace too, named for its run
+    names = ws.files.fs.list("/workspace/app/screenshots")
+    assert [n for n in names if n.endswith("-shot-1.png")]
+
+
+def test_a_later_run_keeps_an_earlier_runs_capture(app_ws):
+    """Each run names its captures for itself: a second run no longer
+    writes over the first's ``shot-1.png``, so a path an earlier
+    observation (or a transcript) quotes still shows that capture."""
+    ws, rt = app_ws
+    first = rt.test_app([{"screenshot": True}])
+    second = rt.test_app([{"screenshot": True}])
+    (a,), (b,) = first.screenshots, second.screenshots
+    assert a != b
+    assert a.endswith("-shot-1.png") and b.endswith("-shot-1.png")
+    assert ws.files.exists(a) and ws.files.exists(b)
 
 
 def test_agno_vision_false_keeps_screenshots_path_only(app_ws):
@@ -641,7 +657,8 @@ def test_agno_vision_false_keeps_screenshots_path_only(app_ws):
     assert "PASS" in out.content
     assert not out.images
     assert "/workspace/app/screenshots/" in out.content  # the path still rides the text
-    assert ws.files.fs.exists("/workspace/app/screenshots/shot-1.png")
+    names = ws.files.fs.list("/workspace/app/screenshots")
+    assert [n for n in names if n.endswith("-shot-1.png")]
 
 
 def test_agno_test_app_tool_sizes_the_viewport_and_refuses_a_bad_one(app_ws):
