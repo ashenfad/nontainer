@@ -28,9 +28,9 @@ dependencies = [
     "termish>=0.2.4",
     "monkeyfs>=0.2.10",
     "sandtrap[render]>=0.5.6",
-    # Capped below 0.5: merges resolve through kvgit.versioned.merge,
-    # which is not public API.
-    "kvgit[disk]>=0.4.3,<0.5",
+    # Capped below 0.6: a new kvgit minor version may change the
+    # storage format, as 0.5 did for disk stores.
+    "kvgit>=0.5.1,<0.6",
     # 0.1.3: render() no longer raises on an object whose own __eq__
     # raises, so an agent-written value cannot turn the report of an
     # error into a crash.
@@ -67,7 +67,7 @@ mcp = [
 ]
 postgres = [
     # Store(kv="postgresql://...") or NONTAINER_KV: psycopg 3, one pool per Store.
-    "kvgit[postgres]>=0.4.3,<0.5",
+    "kvgit[postgres]>=0.5.1,<0.6",
 ]
 dud = [
     "dud>=0.4.4",
@@ -89,6 +89,9 @@ dev = [
     # table returns: a handler's DataFrame answers as Arrow IPC when
     # the request asks for it, which needs pyarrow in the worker
     "pyarrow",
+    # the store upgrade tests write a store in the disk layout
+    # nontainer 0.16 and earlier kept
+    "diskcache",
 ]
 
 [build-system]

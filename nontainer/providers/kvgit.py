@@ -549,11 +549,11 @@ class KvgitProvider:
         if path is None:
             backend: Any = Memory()
         else:
-            from kvgit.kv.disk import Disk
+            from ..store.layout import open_disk
 
             p = Path(path).expanduser()
             p.mkdir(parents=True, exist_ok=True)
-            backend = Disk(str(p))
+            backend = open_disk(p)
         repo = Repo(backend, codec=codecs or "pickle")
         try:
             worktree = repo.worktree(session, create=True)
@@ -608,7 +608,8 @@ class KvgitProvider:
         work lingers.
         """
         from kvgit import Repo
-        from kvgit.kv.disk import Disk
+
+        from ..store.layout import open_disk
 
         requested = set(sessions)  # once: ``sessions`` may be one-shot
         if not requested:
@@ -616,7 +617,7 @@ class KvgitProvider:
         p = Path(path).expanduser()
         if not p.is_dir():
             return  # never-materialized (or non-kvgit) store: nothing here
-        repo = Repo(Disk(str(p)))
+        repo = Repo(open_disk(p))
         try:
             cls.delete_in(repo, requested, min_age=min_age)
         finally:
@@ -1635,7 +1636,6 @@ class KvgitProvider:
         is ever written to this head.
         """
         from kvgit import MergeChoice, MergeConflict
-        from kvgit.versioned.merge import pick_merge_policy
 
         from ..migrate import current_layout
 
@@ -1657,7 +1657,9 @@ class KvgitProvider:
         changed = {
             key
             for key in self._changed_keys(base, theirs, at_base, at_theirs)
-            if pick_merge_policy(key, merge_fns, merge_prefixes, None)
+            if self._repo.merge_rule(
+                key, merge_fns=merge_fns, merge_prefixes=merge_prefixes
+            )
             is not MergeChoice.OURS
         }
         if paths is not None:
@@ -1666,7 +1668,7 @@ class KvgitProvider:
             return MergeOutcome(merged=False, commit=None, conflicts=(), auto_merged=())
 
         try:
-            resolution, values = self._resolve_change(
+            resolution = self._resolve_change(
                 changed, at_base, at_theirs, merge_fns, merge_prefixes
             )
         except MergeConflict as e:
@@ -1677,7 +1679,7 @@ class KvgitProvider:
                 auto_merged=(),
             )
 
-        plan = self._plan_applied(changed, resolution, values)
+        plan = self._plan_applied(changed, resolution)
         if not plan:
             return MergeOutcome(merged=False, commit=None, conflicts=(), auto_merged=())
         if admit is not None:
@@ -1729,75 +1731,33 @@ class KvgitProvider:
         at_theirs: Any,
         merge_fns: dict[str, Any],
         merge_prefixes: dict[str, Any],
-    ) -> "tuple[Any, dict[str, Any]]":
+    ) -> Any:
         """Three-way ``changed`` between the base, this tree and theirs;
-        returns kvgit's resolution and the values its ids name. Raises
-        kvgit's ``MergeConflict`` for keys no rule resolves.
+        returns kvgit's resolution. Raises kvgit's ``MergeConflict`` for
+        keys no rule resolves.
 
-        kvgit resolves a three-way from each side's CHANGES since the
-        base — per key, an entry there and an entry here, each naming
-        content by id, with a reader from id to value — and it compares
-        those ids only within one key. So the three trees are handed to
-        it as ids of values: one per distinct value of a key, and a
-        reader that hands the value back. That keeps the resolution
-        kvgit's own (equal-content shortcuts, removals, the order a
-        policy is picked in) while the base is the caller's to name,
-        which is the whole difference between an apply or a land and a
-        merge.
+        The three trees' values of the changed keys go to kvgit's own
+        resolve with the base the caller names: the resolution is a
+        merge's (equal-content shortcuts, removals, the order a policy
+        is picked in), and the base is the caller's to choose, which is
+        the whole difference between an apply or a land and a merge.
         """
-        from kvgit.versioned.keyset import KeysetEntry, MetaEntry
-        from kvgit.versioned.merge import Change, resolve_merge
 
-        values: dict[str, Any] = {}
-        base_keys: dict[str, str] = {}
-        our_keys: dict[str, str] = {}
-        their_keys: dict[str, str] = {}
-        for key in changed:
-            slots: list[tuple[Any, str]] = []
-            for keyset, handle in (
-                (base_keys, at_base),
-                (our_keys, self._wt),
-                (their_keys, at_theirs),
-            ):
-                if handle is None or key not in handle:
-                    continue
-                value = handle.get(key)
-                for held, name in slots:
-                    if _same(held, value):
-                        keyset[key] = name
-                        break
-                else:
-                    name = f"{key}#{len(slots)}"
-                    slots.append((value, name))
-                    values[name] = value
-                    keyset[key] = name
+        def side(handle: Any) -> dict[str, Any]:
+            if handle is None:
+                return {}
+            return {key: handle.get(key) for key in changed if key in handle}
 
-        def entry(name: str | None) -> Any:
-            # Every entry carries the same metadata, so two entries are
-            # equal exactly when they name the same value.
-            return (
-                None if name is None else KeysetEntry(blob=name, meta=MetaEntry(size=0))
-            )
-
-        def changes(side: dict[str, str]) -> dict[str, Any]:
-            return {
-                key: Change(entry(base_keys.get(key)), entry(side.get(key)))
-                for key in changed
-                if side.get(key) != base_keys.get(key)
-            }
-
-        resolution = resolve_merge(
-            changes(our_keys),
-            changes(their_keys),
-            values.get,
-            merge_fns,
-            None,
-            merge_prefixes,
+        return self._repo.resolve(
+            side(at_base),
+            side(self._wt),
+            side(at_theirs),
+            merge_fns=merge_fns,
+            merge_prefixes=merge_prefixes,
         )
-        return resolution, values
 
     def _plan_applied(
-        self, changed: "Iterable[str]", resolution: Any, values: dict[str, Any]
+        self, changed: "Iterable[str]", resolution: Any
     ) -> dict[str, Any]:
         """What a resolved apply changes here: key → the value it gets,
         or ``_GONE`` for a key it removes.
@@ -1810,10 +1770,8 @@ class KvgitProvider:
         """
         plan: dict[str, Any] = {}
         for key in changed:
-            if key in resolution.merged_values:
-                value = resolution.merged_values[key]
-            elif key in resolution.updates:
-                value = values[resolution.updates[key].blob]
+            if key in resolution.values:
+                value = resolution.values[key]
             elif key in resolution.removals:
                 if key in self._wt:
                     plan[key] = _GONE
@@ -1909,7 +1867,7 @@ class KvgitProvider:
                     head=head,
                 )
             try:
-                resolution, values = self._resolve_change(
+                resolution = self._resolve_change(
                     changed, at_base, at_theirs, merge_fns, {}
                 )
             except MergeConflict as e:
@@ -1920,7 +1878,7 @@ class KvgitProvider:
                     f"{base[:7]} ({', '.join(conflicts)}). Nothing was written.",
                     conflicts=conflicts,
                 ) from None
-            plan = self._plan_applied(changed, resolution, values)
+            plan = self._plan_applied(changed, resolution)
             if not plan:
                 return None
             try:

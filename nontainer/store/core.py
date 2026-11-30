@@ -782,23 +782,17 @@ class Store(_Publishing, _Changes):
         """Remove branch ``name`` only while its head is still ``head``;
         True when it was removed.
 
-        One compare-and-swap expecting the head bytes ``head`` is stored
-        as, so a branch another caller has committed to is left alone.
-        A branch deleted and made again at that very commit cannot be
-        told from the one this call made, and goes, which is the rule
-        kvgit's own delete keeps: what is removed is exactly the state
-        the caller decided to remove.
+        kvgit's delete expecting ``head``, so a branch another caller has
+        committed to is left alone. A branch deleted and made again at
+        that very commit cannot be told from the one this call made, and
+        goes, which is the rule kvgit's delete keeps: what is removed is
+        exactly the state the caller decided to remove.
         """
-        from kvgit.encoding import dumps
-        from kvgit.versioned.kv import BRANCH_HEAD, BRANCH_HEAD_PREV
-
-        key = BRANCH_HEAD % name
         try:
-            return repo.store.cas_many(
-                {key: dumps(head)}, {}, (key, BRANCH_HEAD_PREV % name)
-            )
+            repo.branches.delete(name, expected=head)
         except Exception:  # noqa: BLE001 - the caller's own error is the one to raise
             return False
+        return True
 
     # ------------------------------------------------------------------
     # store-scoped tags

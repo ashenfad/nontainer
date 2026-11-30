@@ -775,17 +775,20 @@ wheels = [
 
 [[package]]
 name = "kvgit"
-version = "0.4.3"
+version = "0.5.1"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/83/2b/1f9fb08d9c069b01dfb1e6b2b58c75d25f1e76ab183af2136cb4a8e285f0/kvgit-0.4.3.tar.gz", hash = "sha256:228ccb8bdca8c79a0fd4f40e8e99259ed6368909c539852ac644377547079ce6", size = 152099, upload-time = "2026-10-16T22:55:49.083Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/e5/36/91ec8227fdbf2b9d7bb6a8b4655a4afc9b4103d8801364f225d08816e632/kvgit-0.5.1.tar.gz", hash = "sha256:617a6fcf0a84b5c3c538558f9229d3ba263b5bac85adb711038e30a08ac9ad2d", size = 343969, upload-time = "2026-11-30T08:17:40.21Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/08/c5/e9b2086ce269bdca2b4e5b27d1f9e74ac0753a3456797b91c428e2c40141/kvgit-0.4.3-py3-none-any.whl", hash = "sha256:ab6195902a07367fff6452fc486255596fbb8a27ef24a1ffb050af51fbb3c4cf", size = 121969, upload-time = "2026-10-16T22:55:47.723Z" },
+    { url = "https://files.pythonhosted.org/packages/13/46/e82b47e706ce282a6955b8ed8e7a6b2a6cb53371641384839a0b1164d5c5/kvgit-0.5.1-cp310-abi3-macosx_10_12_x86_64.whl", hash = "sha256:177b6a0ff06c623590afd183a59a63e820ce26148e4af54c2492e2da62b15b99", size = 1129218, upload-time = "2026-11-30T08:17:30.334Z" },
+    { url = "https://files.pythonhosted.org/packages/47/e6/e033fb9fee1a12bbe34f3a13e5d357c451d7a8fc2812c1a8a649f83d1cc1/kvgit-0.5.1-cp310-abi3-macosx_11_0_arm64.whl", hash = "sha256:c68c2213f1ba41e2203bac203477782c1fe413f39db67887e8bec68964272e53", size = 1044370, upload-time = "2026-11-30T08:17:31.588Z" },
+    { url = "https://files.pythonhosted.org/packages/27/40/53f3dab7b46597373bc06b96c674b0415f84d6eb29787ba53fed851d4a6a/kvgit-0.5.1-cp310-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:d5b13797ff4f6046bdbfa8a88317052b175c6ce44e72019f06e0e540125ca5ca", size = 1117929, upload-time = "2026-11-30T08:17:33.271Z" },
+    { url = "https://files.pythonhosted.org/packages/f8/f7/7fa336c62c74b2809d637fe08a1dad57d2865253cd1588359abefdff6b39/kvgit-0.5.1-cp310-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:7dc19fffc474a689bbd44001867d8a75634a55ee7e5d831ff36dca022bafcbb8", size = 1187342, upload-time = "2026-11-30T08:17:34.871Z" },
+    { url = "https://files.pythonhosted.org/packages/4a/42/7e7e27df6ca274fa7d2c1d7eb4a540fccfacbc3aab2614cd76edc17735c1/kvgit-0.5.1-cp310-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:d812f2d0e9e992da510a440d341bbb9c5e1e4cb5e37b8ff3f878439a130b56c5", size = 1296481, upload-time = "2026-11-30T08:17:36.084Z" },
+    { url = "https://files.pythonhosted.org/packages/5d/50/339698c947d3eba37cd9e0de1d4afb487b05d55cf0e5db6a0954c3d75c10/kvgit-0.5.1-cp310-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:26f6e836507bc1d5a2b26be3fa3899d97ee17edcf48af0b55c9736e054cb20ed", size = 1405717, upload-time = "2026-11-30T08:17:37.242Z" },
+    { url = "https://files.pythonhosted.org/packages/11/27/e082a2837afe4301e3fd0a7a95dba58c54353481dbc4fa6a4d58c3fb6a72/kvgit-0.5.1-cp310-abi3-win_amd64.whl", hash = "sha256:e0ff913edb2787da6df290b1704b2a9676d002d56cee3bbc34d8e9ede06721ec", size = 1026306, upload-time = "2026-11-30T08:17:38.769Z" },
 ]
 
 [package.optional-dependencies]
-disk = [
-    { name = "diskcache" },
-]
 postgres = [
     { name = "psycopg", extra = ["binary"] },
     { name = "psycopg-pool" },
@@ -916,7 +919,7 @@ name = "nontainer"
 version = "0.16.0"
 source = { editable = "." }
 dependencies = [
-    { name = "kvgit", extra = ["disk"] },
+    { name = "kvgit" },
     { name = "monkeyfs" },
     { name = "reprobate" },
     { name = "sandtrap", extra = ["render"] },
@@ -936,6 +939,7 @@ apps = [
     { name = "starlette" },
 ]
 dev = [
+    { name = "diskcache" },
     { name = "httpx2" },
     { name = "matplotlib" },
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
@@ -963,10 +967,11 @@ requires-dist = [
     { name = "agentfs-sdk", marker = "extra == 'agentfs'", specifier = ">=0.6" },
     { name = "agno", marker = "extra == 'agno'", specifier = ">=2.1" },
     { name = "anyio", marker = "extra == 'apps'", specifier = ">=4" },
+    { name = "diskcache", marker = "extra == 'dev'" },
     { name = "dud", marker = "extra == 'dud'", specifier = ">=0.4.4" },
     { name = "httpx2", marker = "extra == 'dev'" },
-    { name = "kvgit", extras = ["disk"], specifier = ">=0.4.3,<0.5" },
-    { name = "kvgit", extras = ["postgres"], marker = "extra == 'postgres'", specifier = ">=0.4.3,<0.5" },
+    { name = "kvgit", specifier = ">=0.5.1,<0.6" },
+    { name = "kvgit", extras = ["postgres"], marker = "extra == 'postgres'", specifier = ">=0.5.1,<0.6" },
     { name = "matplotlib", marker = "extra == 'dev'" },
     { name = "mcp", marker = "extra == 'mcp'", specifier = ">=1.19,<2" },
     { name = "monkeyfs", specifier = ">=0.2.10" },
