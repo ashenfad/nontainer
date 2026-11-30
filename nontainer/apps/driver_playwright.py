@@ -35,7 +35,14 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from .csp import csp_permits
-from .driver import ActionOutcome, DriveReport, DriveSpec, PageError, Refusal
+from .driver import (
+    ActionOutcome,
+    DriveReport,
+    DriveSpec,
+    PageError,
+    Refusal,
+    capture_path,
+)
 
 _ASSERT_POLL_MS = 50
 
@@ -503,7 +510,7 @@ async def _drive(
             return None
         png = await _screenshot(page)
         shot_counter += 1
-        path = f"{spec.screenshot_dir}/{label}-{shot_counter}.png"
+        path = capture_path(spec, label, shot_counter)
         screenshots[path] = png
         return path
 
@@ -581,7 +588,7 @@ async def _drive(
             if shot_counter >= spec.max_screenshots:
                 return None, f"skipped: screenshot cap ({spec.max_screenshots}) reached"
             shot_counter += 1
-            path = f"{spec.screenshot_dir}/grid-{_grid_slug(name)}-{shot_counter}.png"
+            path = capture_path(spec, f"grid-{_grid_slug(name)}", shot_counter)
             grids[name] = []
             grid_paths[name] = path
             screenshots[path] = b""  # holds its place in capture order

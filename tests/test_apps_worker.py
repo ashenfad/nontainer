@@ -8,6 +8,7 @@ host objects built afresh from trusted settings, and both sinks.
 """
 
 import json
+import re
 
 import pytest
 
@@ -128,6 +129,13 @@ def _in_a_worker(path, ref, request):
     return json.dumps(result.to_dict()), shots, logs
 
 
+def _untagged(text):
+    """``text`` with capture names' run tags taken out: a worker's run
+    and a direct run are two runs, and each names its captures for
+    itself."""
+    return re.sub(r"\d{8}-\d{6}-\d{3}-", "", text)
+
+
 @pytest.mark.parametrize("case", list(CASES))
 def test_a_worker_run_reads_as_the_direct_run(tmp_path, pinned, case):
     st, ws, rt, ref = pinned
@@ -138,8 +146,11 @@ def test_a_worker_run_reads_as_the_direct_run(tmp_path, pinned, case):
     direct = rt.test_app(**request)
 
     assert remote.ok == direct.ok
-    assert render_test_app(remote) == render_test_app(direct)
-    assert remote.screenshots == tuple(shots) == direct.screenshots
+    assert _untagged(render_test_app(remote)) == _untagged(render_test_app(direct))
+    assert remote.screenshots == tuple(shots)
+    assert [_untagged(p) for p in remote.screenshots] == [
+        _untagged(p) for p in direct.screenshots
+    ]
     # The same request lines, in the log or through the sink. A run
     # that calls no handler logs nothing either way.
     log = "/workspace/app/logs/api.log"

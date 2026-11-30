@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Changed
+- **test_app's captures are named for their run** (`20261129-201530-123-shot-1.png`), so a later run no longer overwrites an earlier one's paths and a path quoted in an observation or a transcript keeps showing that capture; `app/screenshots/` keeps the newest 50 (`KEPT_SCREENSHOTS`), and the session's history keeps the rest.
+
 ## 0.16.0 - 2026-11-24
 
 ### Added

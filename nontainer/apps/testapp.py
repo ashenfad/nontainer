@@ -23,7 +23,9 @@ instructive 404 during verification instead of breaking at delivery.
 Screenshots come back as bytes and are written to
 ``<root>/app/screenshots/`` once the run is over, returned as paths —
 bytes never ride in model-facing observations, and the screenshots
-version, fork and check out with the session. A runtime built with a
+version, fork and check out with the session. Each run's captures are
+named for it (``DriveSpec.screenshot_run``), so a path names one capture
+for good; the directory keeps the newest (``KEPT_SCREENSHOTS``). A runtime built with a
 ``screenshot_sink`` hands them to it instead and writes nothing, which
 is how a worker verifies a pinned, read-only input and returns the
 captures to its owner as data (docs/apps.md, "Verifying in a worker").
@@ -738,6 +740,7 @@ def build_spec(
         settle_cap_ms=int(settle_cap * 1000),
         max_screenshots=max_screenshots,
         screenshot_dir=runtime._screenshot_dir,
+        screenshot_run=runtime._capture_run(),
         off_base_body=_ABSOLUTE_PATH_HINT,
     )
 
