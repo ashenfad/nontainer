@@ -222,9 +222,9 @@ its name.
   sent. So the latest assistant message in `messages` gives the size of
   the previous request, whether that was earlier in this run or the end
   of the last one. Anything after it is estimated at four characters a
-  token, and each image at 1,600 (`IMAGE_TOKENS`, about the most
-  Claude charges for one), so the screenshots a tool just returned are
-  counted too. The count is exact where most of the request is, and nothing
+  token, and each image by its size: the more of Claude's most for
+  one (1,600, `IMAGE_TOKENS`) and Gemini's 258 per 768-pixel tile, so
+  the screenshots a tool just returned are counted too. The count is exact where most of the request is, and nothing
   needs `tiktoken` or `tokenizers`. Providers differ in what that
   number holds. OpenAI's (and so OpenRouter's) and Gemini's include
   the tokens read from the prompt cache. Anthropic's counts only the

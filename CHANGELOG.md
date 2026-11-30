@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **test_app's captures are named for their run** (`20261129-201530-123-7f3a-shot-1.png`), so a later run no longer overwrites an earlier one's paths and a path quoted in an observation or a transcript keeps showing that capture; `app/screenshots/` keeps the newest 50 (`KEPT_SCREENSHOTS`, also the most one run takes), and the session's history keeps the rest.
 
 ### Fixed
-- **agno compaction counts images in a request's size**: each image sent since the last reported call counts as 1,600 tokens (`IMAGE_TOKENS`), where text alone left the screenshots a tool just returned out of the estimate.
+- **agno compaction counts images in a request's size**: each image sent since the last reported call counts by its size (read from its bytes): Claude's most, 1,600 tokens (`IMAGE_TOKENS`), or Gemini's 258 per 768-pixel tile when that is more, where text alone left the screenshots a tool just returned out of the estimate.
 
 ## 0.16.0 - 2026-11-24
 
