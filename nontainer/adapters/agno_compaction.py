@@ -118,6 +118,13 @@ __all__ = ["CompactingCompression"]
 _SUMMARY_ID = MARK + "summary:"
 _ACK_ID = MARK + "ack:"
 
+#: What one image is taken to cost in a request, in tokens: about the
+#: most Claude charges for one (it scales an image down to fit, and
+#: charges by area); other providers charge less. Text alone would
+#: leave every screenshot sent since the last reported call out of the
+#: request's size.
+IMAGE_TOKENS = 1_600
+
 
 class CompactingCompression(CompressionManager):
     """agno's compression manager, used to fold earlier runs.
@@ -350,7 +357,10 @@ def _content(message: Message) -> str:
 
 
 def _size(messages: list[Message]) -> int:
-    return sum(estimate_tokens(_content(m)) + 4 for m in messages)
+    return sum(
+        estimate_tokens(_content(m)) + 4 + IMAGE_TOKENS * len(m.images or ())
+        for m in messages
+    )
 
 
 def _measure(messages: list[Message], tools: Any, model: Any = None) -> int:

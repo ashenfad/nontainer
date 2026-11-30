@@ -195,6 +195,44 @@ def test_over_budget_every_earlier_run_is_folded(tmp_path, run):
     assert not any(t in ("turn 1", "one") for _, t in texts)
 
 
+def _png() -> bytes:
+    """A 1x1 PNG."""
+    import struct
+    import zlib
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        body = kind + data
+        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body))
+
+    ihdr = struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", ihdr)
+        + chunk(b"IDAT", zlib.compress(b"\x00\xff\x00\x00"))
+        + chunk(b"IEND", b"")
+    )
+
+
+def test_an_image_counts_toward_a_requests_size():
+    from agno.media import Image
+
+    from nontainer.adapters.agno_compaction import IMAGE_TOKENS, _measure, _size
+
+    text = Message(
+        role="user", content="The tool call above generated the attached media."
+    )
+    with_image = text.model_copy(
+        update={"images": [Image(content=_png(), format="png")]}
+    )
+    assert _size([with_image]) == _size([text]) + IMAGE_TOKENS
+    # a screenshot sent after the last reported call counts toward the request
+    history = [Message(role="user", content="look"), _reply(input_tokens=1000)]
+    assert (
+        _measure([*history, with_image], None, Scripted())
+        == _measure([*history, text], None, Scripted()) + IMAGE_TOKENS
+    )
+
+
 @PATHS
 def test_the_stored_conversation_keeps_everything(tmp_path, run):
     ws, db, agent, _ = build(tmp_path, Policy(budget=1000))
