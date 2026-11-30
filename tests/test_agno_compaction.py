@@ -195,42 +195,82 @@ def test_over_budget_every_earlier_run_is_folded(tmp_path, run):
     assert not any(t in ("turn 1", "one") for _, t in texts)
 
 
-def _png() -> bytes:
-    """A 1x1 PNG."""
+def _png_header(width: int, height: int) -> bytes:
+    """A PNG's signature and IHDR: all a size is read from."""
     import struct
-    import zlib
 
-    def chunk(kind: bytes, data: bytes) -> bytes:
-        body = kind + data
-        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body))
-
-    ihdr = struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)
-    return (
-        b"\x89PNG\r\n\x1a\n"
-        + chunk(b"IHDR", ihdr)
-        + chunk(b"IDAT", zlib.compress(b"\x00\xff\x00\x00"))
-        + chunk(b"IEND", b"")
+    return b"\x89PNG\r\n\x1a\n" + struct.pack(
+        ">I4sIIBBBBB", 13, b"IHDR", width, height, 8, 2, 0, 0, 0
     )
 
 
 def test_an_image_counts_toward_a_requests_size():
+    """Claude's most for a desktop screenshot, Gemini's tiles for a large
+    one, Claude's most for one whose size isn't known; and one sent after
+    the last reported call counts toward the request."""
     from agno.media import Image
 
-    from nontainer.adapters.agno_compaction import IMAGE_TOKENS, _measure, _size
+    from nontainer.adapters.agno_compaction import (
+        IMAGE_TOKENS,
+        _measure,
+        _size,
+        image_tokens,
+    )
+
+    desktop = Image(content=_png_header(1280, 800), format="png")
+    large = Image(content=_png_header(3840, 2400), format="png")
+    assert image_tokens(desktop) == IMAGE_TOKENS
+    assert image_tokens(large) == 258 * 5 * 4
+    assert image_tokens(Image(url="https://example.com/a.png")) == IMAGE_TOKENS
 
     text = Message(
         role="user", content="The tool call above generated the attached media."
     )
-    with_image = text.model_copy(
-        update={"images": [Image(content=_png(), format="png")]}
-    )
-    assert _size([with_image]) == _size([text]) + IMAGE_TOKENS
-    # a screenshot sent after the last reported call counts toward the request
+    with_images = text.model_copy(update={"images": [desktop, large]})
+    assert _size([with_images]) == _size([text]) + IMAGE_TOKENS + 258 * 20
     history = [Message(role="user", content="look"), _reply(input_tokens=1000)]
     assert (
-        _measure([*history, with_image], None, Scripted())
-        == _measure([*history, text], None, Scripted()) + IMAGE_TOKENS
+        _measure([*history, with_images], None, Scripted())
+        == _measure([*history, text], None, Scripted()) + IMAGE_TOKENS + 258 * 20
     )
+
+
+def test_an_images_size_is_read_from_its_header():
+    import struct
+
+    from nontainer.adapters.agno_compaction import image_size
+
+    gif = b"GIF89a" + struct.pack("<HH", 640, 480)
+    vp8x = (
+        b"RIFF\0\0\0\0WEBPVP8X"
+        + b"\0" * 8
+        + (1279).to_bytes(3, "little")
+        + (799).to_bytes(3, "little")
+    )
+    vp8l = (
+        b"RIFF\0\0\0\0WEBPVP8L\0\0\0\0\x2f"
+        + (1279 | (799 << 14)).to_bytes(4, "little")
+        + b"\0" * 5
+    )
+    vp8 = (
+        b"RIFF\0\0\0\0WEBPVP8 \0\0\0\0"
+        + b"\0\0\0\x9d\x01\x2a"
+        + struct.pack("<HH", 1280, 800)
+    )
+    app0 = b"\xff\xe0" + struct.pack(">H", 16) + b"JFIF\0" + b"\0" * 9
+    sof0 = b"\xff\xc0" + struct.pack(">HBHHB", 11, 8, 800, 1280, 3)
+    jpeg = b"\xff\xd8" + app0 + sof0 + b"\0" * 9
+    for data, size in [
+        (_png_header(1280, 800), (1280, 800)),
+        (gif, (640, 480)),
+        (vp8x, (1280, 800)),
+        (vp8l, (1280, 800)),
+        (vp8, (1280, 800)),
+        (jpeg, (1280, 800)),
+        (b"\x89PNG\r\n", None),
+        (b"plain text", None),
+    ]:
+        assert image_size(data) == size
 
 
 @PATHS
