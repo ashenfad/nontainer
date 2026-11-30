@@ -69,7 +69,8 @@ def make_ws(session, build=None, **cfg):
 def test_each_run_names_its_captures_for_itself(monkeypatch):
     """A path names one capture: each run's spec carries a tag of its
     own, later than the last, even when two runs start in the same
-    millisecond, and a driver names its captures with it."""
+    millisecond, and a driver names its captures with it. Another
+    runtime on the same workspace, starting then too, gets its own."""
     tags = []
 
     def build(spec):
@@ -81,7 +82,11 @@ def test_each_run_names_its_captures_for_itself(monkeypatch):
         monkeypatch.setattr(dispatch.time, "time", lambda: 1_796_000_000.123)
         rt.test_app([])
         rt.test_app([])
-        assert tags == ["20261130-005320-123", "20261130-005320-124"]
+        assert [t[:19] for t in tags] == ["20261130-005320-123", "20261130-005320-124"]
+        assert all(dispatch._RUN_TAGGED.match(f"{t}-shot-1.png") for t in tags)
+        again = dispatch.AppRuntime(ws, AppsConfig(driver=FakeDriver(build)))
+        again.test_app([])
+        assert tags[2][:19] == tags[0][:19] and tags[2] != tags[0]
     finally:
         ws.close()
     spec = DriveSpec(serve=lambda *a: None, base_url="http://x/", screenshot_dir="/w/s")
@@ -475,7 +480,7 @@ def test_the_screenshot_directory_keeps_the_newest_captures(monkeypatch):
     ws, rt, _ = make_ws("kept-shots", _two_shots)
     try:
         rt.save_screenshots({f"{shots}/shot-1.png": b"\x89PNG legacy"})
-        for run in ("20261129-100000-000", "20261129-110000-000"):
+        for run in ("20261129-100000-000-aaaa", "20261129-110000-000-bbbb"):
             rt.save_screenshots(
                 {
                     f"{shots}/{run}-shot-1.png": b"\x89PNG",
@@ -483,19 +488,37 @@ def test_the_screenshot_directory_keeps_the_newest_captures(monkeypatch):
                 }
             )
         assert sorted(ws.files.fs.list(shots)) == [
-            "20261129-100000-000-shot-2.png",
-            "20261129-110000-000-shot-1.png",
-            "20261129-110000-000-shot-2.png",
+            "20261129-100000-000-aaaa-shot-2.png",
+            "20261129-110000-000-bbbb-shot-1.png",
+            "20261129-110000-000-bbbb-shot-2.png",
         ]
         # a run whose tag sorts first (another runtime's clock) keeps what
         # it wrote, and the next oldest goes in its place
-        early = f"{shots}/20261101-000000-000-shot-1.png"
+        early = f"{shots}/20261101-000000-000-cccc-shot-1.png"
         rt.save_screenshots({early: b"\x89PNG early"})
         assert sorted(ws.files.fs.list(shots)) == [
-            "20261101-000000-000-shot-1.png",
-            "20261129-110000-000-shot-1.png",
-            "20261129-110000-000-shot-2.png",
+            "20261101-000000-000-cccc-shot-1.png",
+            "20261129-110000-000-bbbb-shot-1.png",
+            "20261129-110000-000-bbbb-shot-2.png",
         ]
+    finally:
+        ws.close()
+
+
+def test_a_run_takes_no_more_captures_than_the_directory_keeps(monkeypatch):
+    """So a run's own captures are never the ones the directory lets go."""
+    monkeypatch.setattr(dispatch, "KEPT_SCREENSHOTS", 3)
+    caps = []
+
+    def build(spec):
+        caps.append(spec.max_screenshots)
+        return DriveReport(loaded=True)
+
+    ws, rt, _ = make_ws("capped-shots", build)
+    try:
+        rt.test_app([], max_screenshots=10)
+        rt.test_app([], max_screenshots=2)
+        assert caps == [3, 2]
     finally:
         ws.close()
 

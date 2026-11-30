@@ -22,6 +22,7 @@ from __future__ import annotations
 import math
 import posixpath
 import re
+import secrets
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -63,11 +64,13 @@ SCREENSHOT_DIR = "screenshots"
 #: How many captures the screenshot directory keeps: the newest, by run.
 #: Each run's captures are named for it (``DriveSpec.screenshot_run``),
 #: so they accumulate; older ones go from the workspace when a run saves
-#: more, and the session's history still holds them.
+#: more, and the session's history still holds them. It is also the most
+#: one run takes (``test_app``'s ``max_screenshots``), so a run's own
+#: captures always stay.
 KEPT_SCREENSHOTS = 50
 
-#: A capture named for its run (``20261129-201530-123-shot-1.png``).
-_RUN_TAGGED = re.compile(r"^\d{8}-\d{6}-\d{3}-")
+#: A capture named for its run (``20261129-201530-123-7f3a-shot-1.png``).
+_RUN_TAGGED = re.compile(r"^\d{8}-\d{6}-\d{3}-[0-9a-f]{4}-")
 
 # What the authoring loop writes into the app tree for the agent to
 # read back through the filesystem: handler tracebacks and prints (which
@@ -1288,7 +1291,8 @@ class AppRuntime:
             actions,
             viewport=viewport,
             bind=bind,
-            max_screenshots=max_screenshots,
+            # no more than the directory keeps, so a run's captures stay
+            max_screenshots=min(max_screenshots, KEPT_SCREENSHOTS),
             load_timeout_ms=load_timeout_ms,
             action_timeout_ms=action_timeout_ms,
             assert_timeout_ms=assert_timeout_ms,
@@ -1310,7 +1314,9 @@ class AppRuntime:
         single-writer lock, as the run's own do. Every path is checked
         before any is written (:meth:`_check_screenshot_path`): a sink
         is handed paths, and paths are where writes go. Then the
-        directory keeps the newest :data:`KEPT_SCREENSHOTS` captures."""
+        directory keeps the newest :data:`KEPT_SCREENSHOTS` captures,
+        and every one this call wrote: a batch larger than that (a caller
+        importing more than one run allows) stays whole until the next."""
         for path in shots:
             self._check_screenshot_path(path)
         ws = self._ws
@@ -1324,15 +1330,16 @@ class AppRuntime:
     def _capture_run(self) -> str:
         """A tag for one ``test_app`` run's captures
         (``DriveSpec.screenshot_run``): when it started, UTC to the
-        millisecond (``20261129-201530-123``), and always later than the
-        last one this runtime gave, so captures sort by run and two runs
-        never share a name."""
+        millisecond, then four random hex digits
+        (``20261129-201530-123-7f3a``). The time is always later than the
+        last this runtime gave, so its captures sort by run; the random
+        part keeps two runtimes on one workspace (concurrent workers, a
+        runtime built again) from sharing a name in the same
+        millisecond."""
         ms = max(int(time.time() * 1000), self._capture_ms + 1)
         self._capture_ms = ms
-        return (
-            time.strftime("%Y%m%d-%H%M%S", time.gmtime(ms // 1000))
-            + f"-{ms % 1000:03d}"
-        )
+        stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime(ms // 1000))
+        return f"{stamp}-{ms % 1000:03d}-{secrets.token_hex(2)}"
 
     def _prune_screenshots(self, written: "Mapping[str, bytes]") -> None:
         """Keep the newest :data:`KEPT_SCREENSHOTS` captures in the

@@ -111,7 +111,8 @@ class DriveSpec:
 
     screenshot_run: str = ""
     """This run's tag in its captures' names
-    (``<screenshot_dir>/<screenshot_run>-<label>-<n>.png``), so a later
+    (``<screenshot_dir>/<screenshot_run>-<label>-<n>.png``; the runtime
+    gives ``<UTC time to the ms>-<4 hex digits>``), so a later
     run never takes an earlier one's paths: a path names one capture,
     and a transcript or an observation quoting it keeps meaning that
     capture. Empty, captures are ``<label>-<n>.png``."""

@@ -201,7 +201,8 @@ class TestWhatIsShown:
         odd.close()
         ws.files.attach("odd", "o", trace=True)
         index = ws.files.read("o/.trace/index.md").decode()
-        assert "001-good" in index and "bad" not in index
+        # the run's own line, not the word: a commit hash can hold "bad"
+        assert "001-good" in index and "-bad " not in index
 
     def test_the_tree_and_the_trace_list_together(self, ws, worker):
         ws.files.attach("worker", "w", trace=True)
