@@ -1066,7 +1066,8 @@ holds it: at `"desktop"` every screenshot of it loses its right third.
   `/workspace/app/screenshots/` and return workspace paths in the observation —
   bytes never inline in model text; vision-capable harnesses can load
   the file). Each run's captures are named for it
-  (`<run>-<label>-<n>.png`, the run's start in UTC to the millisecond),
+  (`<run>-<label>-<n>.png`, the run's start in UTC to the millisecond
+  and four random hex digits),
   so a path names one capture and keeps naming it; the directory keeps
   the newest 50 (`KEPT_SCREENSHOTS`), and the session's history the
   rest.

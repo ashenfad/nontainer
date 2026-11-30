@@ -133,7 +133,7 @@ def _untagged(text):
     """``text`` with capture names' run tags taken out: a worker's run
     and a direct run are two runs, and each names its captures for
     itself."""
-    return re.sub(r"\d{8}-\d{6}-\d{3}-", "", text)
+    return re.sub(r"\d{8}-\d{6}-\d{3}-[0-9a-f]{4}-", "", text)
 
 
 @pytest.mark.parametrize("case", list(CASES))

@@ -193,7 +193,7 @@ def test_screenshots_in_a_grid_come_back_as_one_image(app_ws):
     )
     assert result.ok, render_test_app(result)
     grid, plain = result.screenshots
-    assert re.search(r"/\d{8}-\d{6}-\d{3}-grid-states-1\.png$", grid)
+    assert re.search(r"/\d{8}-\d{6}-\d{3}-[0-9a-f]{4}-grid-states-1\.png$", grid)
     assert result.results[0].value == result.results[2].value == grid
     assert result.results[3].value == plain
     # two frames: two columns of (1280 - 4) // 2 = 638px, 399px tall at
