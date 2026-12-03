@@ -184,9 +184,9 @@ def test_restore_puts_just_these_notes_back_ahead_of_the_queue():
     earlier = box.put("delivered earlier")
     box.drain()
     failed = box.put("could not be attached")
-    box.put("queued since")
+    since = box.put("queued since")
     notes = box.drain()
-    assert [n.id for n in notes] == [failed.id, "n3"]
+    assert [n.id for n in notes] == [failed.id, since.id]
 
     box.restore(notes)
     assert [n.text for n in box.pending()] == ["could not be attached", "queued since"]

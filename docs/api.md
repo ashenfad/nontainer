@@ -30,7 +30,7 @@ to import it from:
 | `nontainer.conversation` | the stored conversation's index ([below](#nontainerconversation--the-stored-conversation)) |
 | `nontainer.traces` | a stored conversation rendered as files: the neutral run shape, `TraceSource`, `Trace` ([below](#nontainertraces--a-conversation-rendered-as-files)) |
 | `nontainer.sessions` | `Sessions`, `until_settled`, `auntil_settled`, `Settled`, `answer_notes` ([Delegation](#delegation-nontainersessions)) |
-| `nontainer.inbox` | `Inbox`, `Note`, `render`, `split` |
+| `nontainer.inbox` | `Inbox`, `Note`, `render`, `split`; `InboxStore` and its two stores, `MemoryInboxStore` and `KvInboxStore` ([shared inbox](#a-shared-inbox)) |
 | `nontainer.compaction` | the `Fold` record, `record`, `folds`, `in_force`, and the helpers a loop may fold with |
 | `nontainer.conformance` | the harness corpus: `run`, `check`, `applies`, `Harness`; scenarios in `.corpus` and `.harness` ([extending.md](extending.md#a-harness--the-loop-that-drives-a-session)) |
 | `nontainer.adapters.agno_db` | `KvgitSessionDb`, `KvgitStoreDb`, `fork_session` — agno session storage over a store |
@@ -60,6 +60,7 @@ store.sessions() -> list[str]             # session ids on the store
 store.exists(session) -> bool
 store.fork(src, dst, *, at=None, inherit="full", paths=None, **open_kwargs) -> Workspace
 store.delete(sessions, *, min_age=3600) -> None
+store.inbox(session, **settings) -> Inbox  # the session's shared inbox
 store.resolve(ref, *, root=None, **settings) -> Workspace   # frozen, at
                                           # session@commit; close it
 store.scratch(ref, name, **open_kwargs) -> Workspace   # a new session,
@@ -147,8 +148,9 @@ publication's, the read anchor) cannot be named for teardown; a
 publication goes with `unpublish`. It dispatches by backend to the
 layout `open` built —
 `kvgit` deletes the named branches from `<path>/kvgit`, and with each
-branch the session-scoped tags it owns, leaving store-scoped ones
-alone, since that scope exists so a publication outlives its session;
+branch the session-scoped tags it owns and its shared inbox, leaving
+store-scoped tags alone, since that scope exists so a publication
+outlives its session;
 `agentfs` unlinks the `<path>/<session>.db` files. Plural because a
 caller often owns more than one branch/db per logical session (an app publishing snapshot
 branches, a batch cleanup); `sessions` may be a single id or any
@@ -1690,6 +1692,7 @@ ws.caps: Capabilities         # what the PROVIDER can do
 ws.root: str                  # the workspace root (see the factory)
 ws.frozen: bool               # a read-only snapshot at a tag (tags.at)
 ws.store: Store | None        # the store this session was opened from
+ws.inbox() -> Inbox           # its session's shared inbox, one per workspace
 ws.provider: WorkspaceProvider   # the substrate under it
 ws.runtime: Runtime           # how code runs against this state (below)
 ws.runtime.supports_commands: bool    # executor capability, below
@@ -3069,13 +3072,18 @@ pending, for the embedder to start the next turn with. `tk.inbox` is an
 `Inbox` (`nontainer.inbox`, no agno import) unless one is passed in:
 
 ```python
-inbox = Inbox(*, frame=None, on_delivered=None)
-note = inbox.put(text, *, kind="principal", label="", job=None, answer=None)
-inbox.deliver_now(text, *, kind=..., label=..., job=None, answer=None) -> Note
-                                           # minted delivered: what a turn source adds
-inbox.pending() / inbox.withdraw(note.id) / inbox.drain()
-inbox.delivered() / inbox.settle() / inbox.requeue()
+inbox = Inbox(*, frame=None, on_delivered=None, settled_ttl=SETTLED_TTL, store=None)
+note = inbox.put(text, *, id=None, kind="principal", label="", job=None, answer=None)
+                                           # id=: a retry returns the note already there
+inbox.deliver_now(text, *, kind=..., label=..., job=None, answer=None,
+                  attempt=None) -> Note    # minted delivered: what a turn source adds
+inbox.pending() / inbox.withdraw(note.id) / inbox.drain(*, attempt=None)
+inbox.delivered(*, attempt=None) / inbox.settle(*, attempt=None)
+inbox.requeue(*, attempt=None) -> int
 inbox.restore(notes)                       # just-drained notes back to the queue head
+inbox.attempt -> str                       # the current attempt (below)
+inbox.begin(attempt=None) -> str           # requeue the current one, start another
+inbox.claim() -> (attempt, notes)          # pending notes into a fresh attempt
 inbox.render(notes) -> str                 # with this inbox's frame
 inbox.announce(notes, *, allow_async)      # tells on_delivered
 inbox.on_delivered = lambda notes: ...     # awaited by adeliver / aopening if awaitable
@@ -3092,6 +3100,58 @@ arriving), framed as data from its source (`label`) and no one's
 instruction. Text inside a tool result reads as the tool's output
 unless something says otherwise, and the three carry different
 authority.
+
+**Attempts.** A delivery belongs to an attempt: one try at a turn.
+Each `Inbox` object has a current one (`inbox.attempt`), which
+`drain`, `deliver_now`, `settle` and `requeue` act on unless given
+`attempt=`, so a caller that never names one sees one queue, as
+before. `begin()` puts back what the current attempt delivered and
+nothing settled, then starts another: the toolkit's `begin_turn` calls
+it, since a retry threw the attempt's tool results away. `claim()`
+takes every pending note into a fresh attempt and leaves the current
+one alone: a host that starts a turn for what is waiting once a run
+ends claims it, then makes the claim current with `begin(attempt)`
+when that turn starts (so the turn's end settles it), or hands it back
+with `requeue(attempt=...)`. A tool result delivering at the same
+moment races the claim, and each note goes to exactly one of them.
+
+**Ids.** `put(id=...)` names the note, so a producer that retries
+after losing the acknowledgment gets the note back, in whatever state
+it is in, rather than queueing it twice; the same id with a different
+text, kind, label or job raises `ValueError`. A settled note with a
+producer's id is remembered for `settled_ttl` (`SETTLED_TTL`, seven
+days); a minted id is forgotten once its note settles. A withdrawn
+note with a producer's id counts as settled, so a retry does not bring
+it back.
+
+<a id="a-shared-inbox"></a>
+**A shared inbox.** `Inbox()` keeps its notes in this process.
+`store.inbox(session)` (or `ws.inbox()`, one per workspace) keeps the
+session's in the store's kvgit backend, beside its branches and outside
+all of them: every process and host on the store sees the same notes,
+every change is a compare-and-swap, and the notes outlive the
+processes. Restoring the session to an earlier commit unsends nothing,
+a fork starts with an empty inbox, and `store.delete` deletes it. Each
+process brings its own `frame` and `on_delivered` and has its own
+attempts, so one process's `requeue` never takes back another's
+delivery. It needs a kvgit store of the store's own layout; elsewhere
+it raises `NotSupportedError`.
+
+```python
+inbox = store.inbox("analyst")             # or ws.inbox()
+inbox = Inbox.shared(kv, name)             # any kvgit KVStore: Disk (SQLite),
+                                           # Postgres, Memory
+inbox = Inbox(store=my_store)              # an InboxStore of your own
+```
+
+`InboxStore` is the seam for a backend of an embedder's own (Redis, a
+table in an app's database): `rows()`, `notes(ids)`, and
+`change(decide)`, which reads the rows, runs `decide` on a copy and
+stores the result atomically, deciding again when another writer got
+there first. Rows are `InboxRow(id, state, attempt, at, named)`. Every
+rule about how notes move is the inbox's, so a new store gets them for
+free; `tests/test_inbox_stores.py` is the contract both shipped stores
+pass.
 
 `nontainer.inbox.split(text) -> (bare result, rendered notes)` is how an embedder
 strips the block from a transcript or exempts it from tool-result

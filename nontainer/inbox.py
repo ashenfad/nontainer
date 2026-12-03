@@ -39,14 +39,18 @@ choice.
 from __future__ import annotations
 
 import inspect
+import json
 import logging
+import random
 import re
+import secrets
 import threading
 import time
-from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
-from typing import Any, Literal
+from collections.abc import Awaitable, Callable, Iterable
+from dataclasses import dataclass, field, replace
+from typing import Any, Literal, Protocol, runtime_checkable
 
+from .errors import WorkspaceError
 from .protocol import Answer
 
 _logger = logging.getLogger(__name__)
@@ -190,20 +194,305 @@ def split(text: str) -> "tuple[str, str]":
     return (text[:start], text[start:])
 
 
+#: How long a settled note whose id its producer chose is remembered,
+#: in seconds: a ``put`` that retries with that id inside the window
+#: gets the note back rather than queueing it again. Notes whose ids
+#: were minted here are forgotten as they settle, since no producer
+#: can retry with an id it never had.
+SETTLED_TTL = 7 * 24 * 3600.0
+
+#: The longest note id a producer may supply.
+MAX_ID_LENGTH = 200
+
+#: The prefix a shared inbox's keys sit under in its key-value store,
+#: beside the store's own keys and outside every branch.
+KEY_PREFIX = "__nontainer_inbox__/"
+
+#: How many times a shared inbox retries a change another writer
+#: overtook before giving up.
+_CHANGE_ATTEMPTS = 50
+
+_PENDING = "pending"
+_DELIVERED = "delivered"
+_SETTLED = "settled"
+
+
+def _mint(prefix: str) -> str:
+    """A fresh id, unique across processes as well as within one."""
+    return prefix + secrets.token_hex(6)
+
+
+def _check_id(note_id: Any) -> str:
+    """A producer's note id, or ``ValueError`` saying what is wrong."""
+    if not isinstance(note_id, str):
+        raise ValueError(f"a note id is a string, not {type(note_id).__name__}")
+    if not note_id or len(note_id) > MAX_ID_LENGTH:
+        raise ValueError(f"a note id is 1 to {MAX_ID_LENGTH} characters long")
+    if not note_id.isprintable() or any(c.isspace() for c in note_id):
+        raise ValueError(f"a note id has no spaces or control characters: {note_id!r}")
+    return note_id
+
+
+RowState = Literal["pending", "delivered", "settled"]
+
+
+@dataclass
+class InboxRow:
+    """Where one note stands in an :class:`InboxStore`: plain data, in
+    queue order. A store keeps rows and note bodies; :class:`Inbox`
+    decides how they move."""
+
+    id: str
+    """The note's id."""
+
+    state: RowState
+    """``pending``, ``delivered`` or ``settled``."""
+
+    attempt: str | None
+    """The attempt a delivered note belongs to; ``None`` otherwise."""
+
+    at: float
+    """When the note last changed state, unix epoch seconds."""
+
+    named: bool
+    """Whether its producer chose the id, which then outlives settling
+    for :data:`SETTLED_TTL`."""
+
+    def encode(self) -> list[Any]:
+        return [self.id, self.state, self.attempt, self.at, self.named]
+
+    @classmethod
+    def decode(cls, data: Any) -> InboxRow:
+        note_id, state, attempt, at, named = data
+        return cls(note_id, state, attempt, float(at), bool(named))
+
+
+#: A change to an inbox: given its rows (a copy it may edit in place),
+#: return what the caller gets back, the notes it adds by id, and the
+#: ids whose notes it removes. It only decides: a store may run it more
+#: than once, when another writer got there first.
+Change = Callable[[list[InboxRow]], "tuple[Any, dict[str, Note], set[str]]"]
+
+
+@runtime_checkable
+class InboxStore(Protocol):
+    """Where an :class:`Inbox` keeps its notes: the seam for a backend
+    of an embedder's own (Redis, a table in an app's database).
+
+    Two implementations ship: :class:`MemoryInboxStore`, the default,
+    in this process; and :class:`KvInboxStore`, in a kvgit key-value
+    store that every process opening it shares. A store holds rows and
+    note bodies and makes changes atomic; every rule about how notes
+    move (order, attempts, idempotent ids, retention) is the inbox's,
+    so a new store gets them for free. ``tests/test_inbox_stores.py``
+    is the contract, run against both.
+    """
+
+    shared: bool
+    """Whether processes other than this one see the same notes."""
+
+    def rows(self) -> list[InboxRow]:
+        """Every row, in queue order, as of one read."""
+        ...
+
+    def notes(self, ids: Iterable[str]) -> dict[str, Note]:
+        """The bodies of these notes, by id; an id with none is left
+        out. A body never changes while its row exists, but once its
+        id is forgotten a later put may reuse the id for another note,
+        so a store that caches bodies must not outlive the row."""
+        ...
+
+    def change(self, decide: Change) -> Any:
+        """Read the rows, run ``decide`` on a copy, and store the result
+        atomically: the rows as ``decide`` left them, the notes it added
+        and without the notes it removed. Nothing is written when
+        ``decide`` raises. When another writer changed the rows between
+        the read and the write, read again and decide again; return
+        what the final ``decide`` returned."""
+        ...
+
+
+class MemoryInboxStore:
+    """An :class:`InboxStore` in this process: the default."""
+
+    shared = False
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._held_rows: list[InboxRow] = []
+        self._held_notes: dict[str, Note] = {}
+
+    def rows(self) -> list[InboxRow]:
+        with self._lock:
+            return [replace(row) for row in self._held_rows]
+
+    def notes(self, ids: "Iterable[str]") -> dict[str, Note]:
+        with self._lock:
+            return {i: self._held_notes[i] for i in ids if i in self._held_notes}
+
+    def change(self, decide: Change) -> Any:
+        with self._lock:
+            rows = [replace(row) for row in self._held_rows]
+            result, added, removed = decide(rows)
+            self._held_rows = rows
+            self._held_notes.update(added)
+            for note_id in removed:
+                self._held_notes.pop(note_id, None)
+            return result
+
+
+class KvInboxStore:
+    """An :class:`InboxStore` in a kvgit key-value store, which every
+    process opening the same store and name shares.
+
+    Two kinds of key under ``KEY_PREFIX + name + "/"``: ``state``, one
+    small JSON value holding every note's id, state and attempt in
+    queue order, and ``note/<id>``, each note's body, written once and
+    never changed. Every change reads ``state``, decides, and writes it
+    back with a compare-and-swap expecting the bytes it read, adding
+    and removing bodies in the same batch, so it is atomic across
+    threads, processes and hosts on every backend kvgit has.
+    """
+
+    shared = True
+
+    def __init__(self, kv: Any, name: str) -> None:
+        if not isinstance(name, str) or not name:
+            raise ValueError("a shared inbox needs a name")
+        self.name = name
+        self._kv = kv
+        self._state_key = f"{KEY_PREFIX}{name}/state"
+        self._note_prefix = f"{KEY_PREFIX}{name}/note/"
+
+    def _note_key(self, note_id: str) -> str:
+        return self._note_prefix + note_id
+
+    def _read(self) -> tuple[bytes | None, list[InboxRow]]:
+        raw = self._kv.get(self._state_key)
+        if raw is None:
+            return None, []
+        data = json.loads(raw)
+        return raw, [InboxRow.decode(row) for row in data["rows"]]
+
+    def rows(self) -> list[InboxRow]:
+        return self._read()[1]
+
+    def notes(self, ids: "Iterable[str]") -> dict[str, Note]:
+        # Read every time rather than cached: once a settled id's window
+        # passes, another process may forget it and a producer may put
+        # that id again with another note.
+        keys = {self._note_key(i): i for i in ids}
+        if not keys:
+            return {}
+        found = self._kv.get_many(list(keys))
+        return {
+            keys[k]: _note_from_json(raw) for k, raw in found.items() if raw is not None
+        }
+
+    def change(self, decide: Change) -> Any:
+        for attempt in range(_CHANGE_ATTEMPTS):
+            raw, rows = self._read()
+            before = _encode_rows(rows)
+            result, added, removed = decide(rows)
+            after = _encode_rows(rows)
+            if after == before and not added and not removed:
+                return result
+            expected: dict[str, bytes | None] = {self._state_key: raw}
+            writes = {self._state_key: after}
+            for note_id, note in added.items():
+                expected[self._note_key(note_id)] = None
+                writes[self._note_key(note_id)] = _note_to_json(note)
+            removes = [self._note_key(i) for i in removed if i not in added]
+            if self._kv.cas_many(expected, writes, removes):
+                return result
+            # Another writer landed between the read and the write. Back
+            # off a little, at random, so writers retrying together
+            # spread out instead of colliding again.
+            time.sleep(random.uniform(0, min(0.05, 0.001 * 2**attempt)))
+        raise WorkspaceError(
+            f"The inbox at {self._state_key!r} named changing under this call: "
+            f"{_CHANGE_ATTEMPTS} attempts, each overtaken by another writer. "
+            "Nothing was written."
+        )
+
+
+def _encode_rows(rows: list[InboxRow]) -> bytes:
+    return json.dumps(
+        {"v": 1, "rows": [row.encode() for row in rows]}, separators=(",", ":")
+    ).encode()
+
+
+def _note_to_json(note: Note) -> bytes:
+    from .conformance.codec import dump
+
+    data: dict[str, Any] = {
+        "id": note.id,
+        "text": note.text,
+        "kind": note.kind,
+        "label": note.label,
+        "created": note.created,
+        "job": note.job,
+    }
+    if note.answer is not None:
+        data["answer"] = dump(note.answer)
+    return json.dumps(data, separators=(",", ":")).encode()
+
+
+def _note_from_json(raw: bytes) -> Note:
+    from .conformance.codec import load
+
+    data = json.loads(raw)
+    answer = data.get("answer")
+    return Note(
+        id=data["id"],
+        text=data["text"],
+        kind=data["kind"],
+        label=data["label"],
+        created=float(data["created"]),
+        job=data["job"],
+        answer=load(Answer, answer) if answer is not None else None,
+    )
+
+
+def drop_shared(kv: Any, names: "Iterable[str]") -> None:
+    """Remove the shared inboxes of these names from ``kv``, notes and
+    all. What deleting a session does to its inbox."""
+    keys: list[str] = []
+    for name in names:
+        keys.extend(kv.keys(f"{KEY_PREFIX}{name}/"))
+    if keys:
+        kv.remove_many(keys)
+
+
 class Inbox:
     """A queue of notes, drained into the next tool result.
 
     Thread-safe by construction: :meth:`put` and :meth:`withdraw` are
     called from whatever thread took the message (a web handler, a
-    timer) while :meth:`drain` runs on the agent's thread.
+    timer) while :meth:`drain` runs on the agent's thread. An inbox
+    made with :meth:`shared` is safe across processes and hosts as
+    well: every process that opens one by the same name on the same
+    store sees the same notes, and every change is atomic.
 
     A note moves through three states. **Pending** is queued and not
     yet seen. **Delivered** is appended to a tool result the model has
     now read, but belonging to an attempt that may yet be thrown away.
-    **Settled** is forgotten — the turn that carried the note
-    completed, so nothing will redeliver it. :meth:`settle` and
-    :meth:`requeue` are the two ways out of the middle state, and the
-    adapter binds them to the run's own boundaries.
+    **Settled** is done — the turn that carried the note completed, so
+    nothing will redeliver it. :meth:`settle` and :meth:`requeue` are
+    the two ways out of the middle state, and the adapter binds them to
+    the run's own boundaries.
+
+    A delivery belongs to an **attempt**: one try at a turn. Each inbox
+    object has a current one (:attr:`attempt`), which :meth:`drain`,
+    :meth:`deliver_now`, :meth:`settle` and :meth:`requeue` act on
+    unless told another, so a caller that never names one sees a single
+    queue. :meth:`begin` puts back what the current attempt delivered
+    and starts another, for a retry that threw the attempt away; every
+    process sharing an inbox has attempts of its own, so one process's
+    requeue never takes back another's delivery. :meth:`claim` takes
+    what is pending into a fresh attempt without touching the current
+    one: the host's half of a race with a tool result, where each note
+    goes to exactly one of them.
     """
 
     def __init__(
@@ -211,33 +500,112 @@ class Inbox:
         *,
         frame: "Callable[[Note], str] | None" = None,
         on_delivered: "Callable[[list[Note]], Any] | None" = None,
+        settled_ttl: float = SETTLED_TTL,
+        store: "InboxStore | None" = None,
     ) -> None:
         """``frame`` replaces the default one-line framing (see
         :func:`default_frame`). ``on_delivered`` is called with the
         notes at the moment they are appended to a tool result — where
         an embedder records that a message reached the model, marks it
         read in a UI, or bills for it. It may return an awaitable,
-        which is awaited only by an async delivery hook.
+        which is awaited only by an async delivery hook. Both belong to
+        this object, not to the notes: each process sharing an inbox
+        brings its own. ``settled_ttl`` is how long a settled note
+        whose id its producer chose is remembered (:data:`SETTLED_TTL`).
+        ``store`` is where the notes are kept (:class:`InboxStore`);
+        this process's memory unless one is given.
         """
         self.frame = frame
         self.on_delivered = on_delivered
-        self._lock = threading.Lock()
-        self._pending: list[Note] = []
-        self._delivered: list[Note] = []
-        self._minted = 0
+        self.settled_ttl = settled_ttl
+        self.store: InboxStore = store if store is not None else MemoryInboxStore()
+        self._attempt = _mint("a")
         self._async_callback_warned = False
 
+    @classmethod
+    def shared(
+        cls,
+        kv: Any,
+        name: str,
+        *,
+        frame: "Callable[[Note], str] | None" = None,
+        on_delivered: "Callable[[list[Note]], Any] | None" = None,
+        settled_ttl: float = SETTLED_TTL,
+    ) -> Inbox:
+        """The inbox ``name`` in ``kv``, a kvgit key-value store (its
+        ``Disk`` keeps it in SQLite, its ``Postgres`` in PostgreSQL):
+        ``Inbox(store=KvInboxStore(kv, name))``.
+
+        Every process that opens the same name on the same store shares
+        it: a note one puts, another drains, and its state outlives
+        them all. ``store.inbox(session)`` and ``ws.inbox()`` open a
+        session's own, under the session's name.
+        """
+        return cls(
+            frame=frame,
+            on_delivered=on_delivered,
+            settled_ttl=settled_ttl,
+            store=KvInboxStore(kv, name),
+        )
+
+    @property
+    def name(self) -> str | None:
+        """The store's name for this inbox, when it has one."""
+        return getattr(self.store, "name", None)
+
+    @property
+    def attempt(self) -> str:
+        """This object's current attempt: what a delivery belongs to
+        when the call names none."""
+        return self._attempt
+
     def __repr__(self) -> str:
-        with self._lock:
-            return (
-                f"<inbox: {len(self._pending)} pending, "
-                f"{len(self._delivered)} delivered>"
-            )
+        rows = self.store.rows()
+        pending = sum(row.state == _PENDING for row in rows)
+        delivered = sum(row.state == _DELIVERED for row in rows)
+        where = f" {self.name!r}" if self.name is not None else ""
+        return f"<inbox{where}: {pending} pending, {delivered} delivered>"
+
+    # -- changes -------------------------------------------------------------
+
+    def _change(self, decide: Change) -> Any:
+        """Apply ``decide`` to the rows as they stand once what has
+        settled for good is forgotten: a minted id once its note
+        settles, a producer's id once it has been settled for
+        ``settled_ttl``. Forgetting runs before the decision as well as
+        after it, so an id past its window reads as new."""
+        ttl = self.settled_ttl
+
+        def forget(rows: list[InboxRow], removed: set[str]) -> None:
+            now = time.time()
+            keep: list[InboxRow] = []
+            for row in rows:
+                if row.state == _SETTLED and (not row.named or now - row.at >= ttl):
+                    removed.add(row.id)
+                else:
+                    keep.append(row)
+            rows[:] = keep
+
+        def change(rows: list[InboxRow]) -> tuple[Any, dict[str, Note], set[str]]:
+            forgotten: set[str] = set()
+            forget(rows, forgotten)
+            result, added, removed = decide(rows)
+            forget(rows, removed)
+            return result, added, (removed | forgotten) - set(added)
+
+        return self.store.change(change)
+
+    def _notes(self, rows: "Iterable[InboxRow]") -> list[Note]:
+        """The notes behind ``rows``, in their order."""
+        ids = [row.id for row in rows]
+        found = self.store.notes(ids)
+        return [found[i] for i in ids if i in found]
 
     def put(
         self,
         text: str,
         *,
+        id: "str | None" = None,  # noqa: A002 - the note's own field name
         kind: NoteKind = "principal",
         label: str = "",
         job: "str | None" = None,
@@ -247,16 +615,41 @@ class Inbox:
 
         Callable from any thread at any moment, including while the
         agent is inside a tool call — which is the whole point.
+
+        ``id`` lets the producer name the note, so that a retry after a
+        lost acknowledgment does not queue it twice: putting an id that
+        is already here returns that note, in whatever state it is in.
+        A settled note's id is remembered for ``settled_ttl``. The same
+        id with different text, kind, label or job is a different note,
+        and is refused with ``ValueError``.
         """
-        with self._lock:
-            note = self._mint(text, kind, label, job, answer)
-            self._pending.append(note)
-            return note
+        supplied = id is not None
+        note_id = _check_id(id) if supplied else _mint("n")
+        note = Note(
+            id=note_id,
+            text=text,
+            kind=kind,
+            label=label,
+            created=time.time(),
+            job=job,
+            answer=answer,
+        )
+
+        def decide(rows: list[InboxRow]) -> tuple[Note, dict[str, Note], set[str]]:
+            if supplied and any(row.id == note_id for row in rows):
+                existing = self.store.notes([note_id]).get(note_id)
+                if existing is None:
+                    raise WorkspaceError(f"inbox note {note_id!r} has no body")
+                _check_same(existing, note)
+                return existing, {}, set()
+            rows.append(InboxRow(note_id, _PENDING, None, note.created, supplied))
+            return note, {note_id: note}, set()
+
+        return self._change(decide)
 
     def pending(self) -> "list[Note]":
         """Queued and not yet delivered, in arrival order."""
-        with self._lock:
-            return list(self._pending)
+        return self._notes(r for r in self.store.rows() if r.state == _PENDING)
 
     def withdraw(self, note_id: str) -> bool:
         """Drop a pending note; ``True`` when it was still pending.
@@ -264,29 +657,68 @@ class Inbox:
         ``False`` means it is already on its way to the model or was
         never here — delivery cannot be taken back, so a caller that
         wants the note gone learns that it is too late rather than
-        being told it worked.
+        being told it worked. A withdrawn note whose id its producer
+        chose counts as settled, so a retry of its ``put`` does not
+        bring it back.
         """
-        with self._lock:
-            for i, note in enumerate(self._pending):
-                if note.id == note_id:
-                    del self._pending[i]
-                    return True
-            return False
 
-    def drain(self) -> "list[Note]":
+        def decide(rows: list[InboxRow]) -> tuple[bool, dict[str, Note], set[str]]:
+            for row in rows:
+                if row.id == note_id and row.state == _PENDING:
+                    row.state, row.attempt, row.at = _SETTLED, None, time.time()
+                    return True, {}, set()
+            return False, {}, set()
+
+        return self._change(decide)
+
+    def drain(self, *, attempt: "str | None" = None) -> "list[Note]":
         """Move every pending note to delivered and return them.
 
-        The adapter's call at a tool result. An empty inbox returns
-        ``[]`` and costs nothing, which matters because this runs on
-        every tool call the agent makes.
+        The adapter's call at a tool result. The notes belong to
+        ``attempt``, this object's current one unless named. An empty
+        inbox returns ``[]`` and writes nothing, which matters because
+        this runs on every tool call the agent makes.
         """
-        with self._lock:
-            if not self._pending:
-                return []
-            notes = self._pending
-            self._pending = []
-            self._delivered.extend(notes)
-            return list(notes)
+        to = attempt if attempt is not None else self._attempt
+
+        def decide(
+            rows: list[InboxRow],
+        ) -> tuple[list[InboxRow], dict[str, Note], set[str]]:
+            now = time.time()
+            taken = [row for row in rows if row.state == _PENDING]
+            for row in taken:
+                row.state, row.attempt, row.at = _DELIVERED, to, now
+            return [replace(row) for row in taken], {}, set()
+
+        return self._notes(self._change(decide))
+
+    def claim(self) -> "tuple[str, list[Note]]":
+        """Take every pending note into a fresh attempt; returns that
+        attempt and the notes.
+
+        For a host that starts a turn for what is waiting once a run
+        has ended. A tool result delivering at the same moment (in this
+        process or another) races it, and each note goes to exactly one
+        of the two. The current attempt is untouched: the host makes the
+        claimed one current with :meth:`begin` when its turn starts, so
+        that turn's end settles them, or hands them back with
+        ``requeue(attempt=...)`` if it decides not to start one.
+        """
+        attempt = _mint("a")
+        return attempt, self.drain(attempt=attempt)
+
+    def begin(self, attempt: "str | None" = None) -> str:
+        """Start a new attempt; returns its id.
+
+        What the current attempt delivered and nothing settled goes
+        back to the front of the queue first: an attempt that is
+        replaced before its turn ended was thrown away, and so were the
+        messages carrying its notes. ``attempt`` adopts one from
+        :meth:`claim`; otherwise a fresh one is minted.
+        """
+        self.requeue()
+        self._attempt = attempt if attempt is not None else _mint("a")
+        return self._attempt
 
     def deliver_now(
         self,
@@ -296,6 +728,7 @@ class Inbox:
         label: str = "",
         job: "str | None" = None,
         answer: "Answer | None" = None,
+        attempt: "str | None" = None,
     ) -> Note:
         """Mint a note that is already being delivered; returns it.
 
@@ -304,26 +737,51 @@ class Inbox:
         agent was inside this very tool call. Recording it as
         delivered rather than returning it loose is what puts it under
         :meth:`requeue`: a discarded attempt must not lose an answer
-        either.
+        either. It belongs to ``attempt``, the current one unless named.
         """
-        with self._lock:
-            note = self._mint(text, kind, label, job, answer)
-            self._delivered.append(note)
-            return note
+        to = attempt if attempt is not None else self._attempt
+        note = Note(
+            id=_mint("n"),
+            text=text,
+            kind=kind,
+            label=label,
+            created=time.time(),
+            job=job,
+            answer=answer,
+        )
 
-    def delivered(self) -> "list[Note]":
-        """Delivered but not yet settled, in delivery order."""
-        with self._lock:
-            return list(self._delivered)
+        def decide(rows: list[InboxRow]) -> tuple[Note, dict[str, Note], set[str]]:
+            rows.append(InboxRow(note.id, _DELIVERED, to, note.created, False))
+            return note, {note.id: note}, set()
 
-    def settle(self) -> None:
-        """Forget the delivered notes: the turn that saw them is done.
+        return self._change(decide)
 
-        Past this point a note cannot come back, which is correct
-        once the model's reply to it is part of the conversation.
+    def delivered(self, *, attempt: "str | None" = None) -> "list[Note]":
+        """Delivered but not yet settled, in queue order: every
+        attempt's, or only ``attempt``'s when it is named."""
+        return self._notes(
+            row
+            for row in self.store.rows()
+            if row.state == _DELIVERED and (attempt is None or row.attempt == attempt)
+        )
+
+    def settle(self, *, attempt: "str | None" = None) -> None:
+        """Settle what an attempt delivered: the turn that saw it is done.
+
+        ``attempt`` is the current one unless named. Past this point a
+        note cannot come back, which is correct once the model's reply
+        to it is part of the conversation.
         """
-        with self._lock:
-            self._delivered.clear()
+        of = attempt if attempt is not None else self._attempt
+
+        def decide(rows: list[InboxRow]) -> tuple[None, dict[str, Note], set[str]]:
+            now = time.time()
+            for row in rows:
+                if row.state == _DELIVERED and row.attempt == of:
+                    row.state, row.attempt, row.at = _SETTLED, None, now
+            return None, {}, set()
+
+        self._change(decide)
 
     def restore(self, notes: "list[Note]") -> None:
         """Put these just-delivered notes back at the head of the queue.
@@ -333,27 +791,34 @@ class Inbox:
         again in fact. Only these notes move: anything delivered
         earlier in the attempt reached the model and stays delivered.
         """
-        with self._lock:
-            ids = {note.id for note in notes}
-            self._delivered = [n for n in self._delivered if n.id not in ids]
-            self._pending[:0] = notes
+        ids = [note.id for note in notes]
+        if not ids:
+            return
 
-    def requeue(self) -> int:
-        """Put delivered-but-unsettled notes back at the FRONT of the
-        queue; returns how many moved.
+        def decide(rows: list[InboxRow]) -> tuple[None, dict[str, Note], set[str]]:
+            _to_front(rows, ids)
+            return None, {}, set()
+
+        self._change(decide)
+
+    def requeue(self, *, attempt: "str | None" = None) -> int:
+        """Put what an attempt delivered and nothing settled back at the
+        FRONT of the queue; returns how many moved.
 
         For an attempt that was thrown away after delivery — the
         messages carrying the notes went with it, so the notes are
         undelivered again in fact. They go ahead of anything queued
-        since, because they were said first.
+        since, because they were said first. ``attempt`` is the
+        current one unless named.
         """
-        with self._lock:
-            if not self._delivered:
-                return 0
-            moved = len(self._delivered)
-            self._pending[:0] = self._delivered
-            self._delivered = []
-            return moved
+        of = attempt if attempt is not None else self._attempt
+
+        def decide(rows: list[InboxRow]) -> tuple[int, dict[str, Note], set[str]]:
+            ids = [r.id for r in rows if r.state == _DELIVERED and r.attempt == of]
+            _to_front(rows, ids)
+            return len(ids), {}, set()
+
+        return self._change(decide)
 
     def render(self, notes: "list[Note]") -> str:
         """:func:`render`, with this inbox's framing applied."""
@@ -398,22 +863,26 @@ class Inbox:
             )
         return None
 
-    def _mint(
-        self,
-        text: str,
-        kind: NoteKind,
-        label: str,
-        job: "str | None",
-        answer: "Answer | None",
-    ) -> Note:
-        """Build a note with a fresh id. Caller holds the lock."""
-        self._minted += 1
-        return Note(
-            id=f"n{self._minted}",
-            text=text,
-            kind=kind,
-            label=label,
-            created=time.time(),
-            job=job,
-            answer=answer,
-        )
+
+def _to_front(rows: list[InboxRow], ids: "list[str]") -> None:
+    """Make the delivered notes ``ids`` pending again, at the front of
+    the queue in the order given."""
+    wanted = {i: n for n, i in enumerate(dict.fromkeys(ids))}
+    moved = [r for r in rows if r.id in wanted and r.state == _DELIVERED]
+    if not moved:
+        return
+    moved.sort(key=lambda r: wanted[r.id])
+    for row in moved:
+        row.state, row.attempt = _PENDING, None
+    taken = {id(row) for row in moved}
+    rows[:] = moved + [r for r in rows if id(r) not in taken]
+
+
+def _check_same(existing: Note, note: Note) -> None:
+    """Refuse a ``put`` that reuses an id for a different note."""
+    for field_name in ("text", "kind", "label", "job"):
+        if getattr(existing, field_name) != getattr(note, field_name):
+            raise ValueError(
+                f"inbox note {note.id!r} is already here with a different "
+                f"{field_name}; a retried put must send the same note"
+            )

@@ -578,9 +578,12 @@ class WorkspaceTools(Toolkit):
         its place on the second: a provider-error retry rebuilds the
         run from the user message and drops the attempt's tool calls,
         so notes that rode out on one of those tool results went with
-        them and the model never saw them. Delivered-but-unsettled is
-        exactly that set, and it goes back to the front of the queue
-        for the retry to deliver again.
+        them and the model never saw them. What this toolkit's attempt
+        delivered and nothing settled is exactly that set, and it goes
+        back to the front of the queue for the retry to deliver again
+        (``inbox.begin()``), which then delivers under an attempt of its
+        own. Only this inbox object's attempts move: another process
+        sharing the inbox keeps what it delivered.
 
         Cancellation needs the same care from the other side: agno
         runs no post hook for a cancelled run, so an embedder that
@@ -617,7 +620,7 @@ class WorkspaceTools(Toolkit):
                     "keep_aborted_run after a run that errors.",
                     run_id,
                 )
-        self.inbox.requeue()
+        self.inbox.begin()
 
     def _deliver(
         self,

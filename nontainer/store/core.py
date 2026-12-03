@@ -58,6 +58,7 @@ from .publications import _Publishing
 from .refs import Ref, StoreTags
 
 if TYPE_CHECKING:
+    from ..inbox import Inbox
     from ..migrate import LayoutMigration
     from ..protocol import Executor
     from ..traces import TraceSource
@@ -460,12 +461,50 @@ class Store(_Publishing, _Changes):
             repo = self._kvgit_repo()
             if repo is not None:
                 KvgitProvider.delete_in(repo, names, min_age=min_age)
+                from ..inbox import drop_shared
+
+                drop_shared(repo.store, names)
         elif self._backend == "agentfs":
             from ..providers.agentfs import AgentFSProvider
 
             AgentFSProvider.delete(self._path, names)
         else:
             raise ValueError(f"Unknown backend: {self._backend!r}")
+
+    def inbox(self, session: str, **settings: Any) -> "Inbox":
+        """The session's shared inbox: notes for its agent that every
+        process and host on this store sees, and that outlive them.
+
+        Kept in the store's kvgit backend beside its branches and
+        outside every one of them, so restoring the session to an
+        earlier commit unsends nothing; deleting the session deletes
+        its inbox. A fork starts with an empty one. ``settings`` are
+        :class:`~nontainer.inbox.Inbox`'s (``frame``, ``on_delivered``,
+        ``settled_ttl``), which belong to the object returned rather
+        than to the notes. Each call returns a new object on the same
+        notes, with an attempt of its own (``ws.inbox()`` keeps one per
+        workspace).
+
+        Needs the kvgit backend and the store's own layout: an
+        ``agentfs`` store, or one built with a ``provider_factory``,
+        raises :class:`~nontainer.NotSupportedError`; use an in-memory
+        ``Inbox()``, or one over an :class:`~nontainer.inbox.InboxStore`
+        of your own.
+        """
+        from ..inbox import Inbox
+
+        self._require_own_layout("inbox")
+        if self._backend != "kvgit":
+            raise NotSupportedError(
+                f"The {self._backend!r} backend has no shared inbox: it needs "
+                "the kvgit backend. Use an in-memory Inbox() instead."
+            )
+        if not isinstance(session, str) or not SESSION_ID_RE.match(session):
+            raise ValueError(
+                f"{session!r} is not a session id (must match {SESSION_ID_RE.pattern})"
+            )
+        repo = self._kvgit_repo(create=True)
+        return Inbox.shared(repo.store, session, **settings)
 
     def clean(self, *, min_age: float = 3600) -> int:
         """Sweep storage nothing reaches any more; returns how many
