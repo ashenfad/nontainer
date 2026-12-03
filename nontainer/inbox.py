@@ -683,14 +683,25 @@ class Inbox:
 
         def decide(
             rows: list[InboxRow],
-        ) -> tuple[list[InboxRow], dict[str, Note], set[str]]:
+        ) -> tuple[list[Note], dict[str, Note], set[str]]:
+            # The bodies are read inside the change, not after it: once
+            # the rows are written, another caller may settle these
+            # notes and forget their bodies before a later read, and a
+            # note drained but never returned is lost. A pending row
+            # whose body cannot be read stays pending.
+            pending = [row for row in rows if row.state == _PENDING]
+            bodies = self.store.notes(row.id for row in pending)
             now = time.time()
-            taken = [row for row in rows if row.state == _PENDING]
-            for row in taken:
+            taken: list[Note] = []
+            for row in pending:
+                note = bodies.get(row.id)
+                if note is None:
+                    continue
                 row.state, row.attempt, row.at = _DELIVERED, to, now
-            return [replace(row) for row in taken], {}, set()
+                taken.append(note)
+            return taken, {}, set()
 
-        return self._notes(self._change(decide))
+        return self._change(decide)
 
     def claim(self) -> "tuple[str, list[Note]]":
         """Take every pending note into a fresh attempt; returns that
