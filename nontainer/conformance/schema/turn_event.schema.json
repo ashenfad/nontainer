@@ -162,7 +162,8 @@
         "kind": {
           "enum": [
             "principal",
-            "mechanism"
+            "mechanism",
+            "event"
           ]
         },
         "label": {
