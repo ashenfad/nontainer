@@ -1370,9 +1370,19 @@ class Executor(Protocol):
 #: ``answered`` / ``declined`` / ``capped`` are the runner's own
 #: verdicts (a delegate that would not do the work, and one that ran
 #: out of budget, both RESOLVE — neither raises); ``cancelled`` is the
-#: caller's; ``failed`` means the runner itself raised.
+#: caller's; ``failed`` means the runner itself raised; ``orphaned``
+#: means the process running it stopped renewing its lease on a shared
+#: ledger (see :mod:`nontainer.ledger`), and ``expired`` that the
+#: retention sweep took its branch.
 JobStatus = Literal[
-    "running", "answered", "declined", "capped", "cancelled", "failed", "expired"
+    "running",
+    "answered",
+    "declined",
+    "capped",
+    "cancelled",
+    "failed",
+    "orphaned",
+    "expired",
 ]
 
 #: What a delegate's ANSWER can be: the resolutions a runner reaches

@@ -1808,6 +1808,18 @@ def test_a_keep_while_a_resume_is_being_set_up_survives_it(parent, store):
 # -- take: the push half of delivery -------------------------------------------
 
 
+def age(sessions, name, seconds):
+    """Rewind when the caller last dealt with a job, in its ledger."""
+    then = time.time() - seconds
+
+    def rewind(rows, read):
+        row = rows[name]
+        rows[name] = replace(row, job=replace(row.job, touched=then))
+        return None, {}, set()
+
+    sessions.ledger.change(rewind)
+
+
 def landed(sessions, name, timeout=10):
     """Wait for a job's answer to land without collecting it.
 
@@ -1879,10 +1891,7 @@ def test_take_touches_the_job_the_way_result_does(parent, store):
     with Sessions(parent, runner) as sessions:
         job = sessions.ask("go")
         landed(sessions, job.name)
-        with sessions._lock:
-            sessions._jobs[job.name] = replace(
-                sessions._jobs[job.name], touched=time.time() - 120
-            )
+        age(sessions, job.name, 120)
 
         sessions.take()
         assert sessions.list()[0].touched > time.time() - 5
@@ -1922,10 +1931,7 @@ def test_an_expired_job_is_never_taken(parent, store):
     with Sessions(parent, runner) as sessions:
         job = sessions.ask("go")
         landed(sessions, job.name)
-        with sessions._lock:
-            sessions._jobs[job.name] = replace(
-                sessions._jobs[job.name], touched=time.time() - 120
-            )
+        age(sessions, job.name, 120)
         assert sessions.sweep(idle=60, min_age=0) == [job.name]
         assert sessions.take() == []
 

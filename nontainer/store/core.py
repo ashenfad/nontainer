@@ -59,6 +59,7 @@ from .refs import Ref, StoreTags
 
 if TYPE_CHECKING:
     from ..inbox import Inbox
+    from ..ledger import KvLedgerStore
     from ..migrate import LayoutMigration
     from ..protocol import Executor
     from ..traces import TraceSource
@@ -461,9 +462,11 @@ class Store(_Publishing, _Changes):
             repo = self._kvgit_repo()
             if repo is not None:
                 KvgitProvider.delete_in(repo, names, min_age=min_age)
-                from ..inbox import drop_shared
+                from ..inbox import drop_shared as drop_inboxes
+                from ..ledger import drop_shared as drop_ledgers
 
-                drop_shared(repo.store, names)
+                drop_inboxes(repo.store, names)
+                drop_ledgers(repo.store, names)
         elif self._backend == "agentfs":
             from ..providers.agentfs import AgentFSProvider
 
@@ -493,18 +496,51 @@ class Store(_Publishing, _Changes):
         """
         from ..inbox import Inbox
 
-        self._require_own_layout("inbox")
+        kv = self._shared_kv("inbox", session, "shared inbox", "an in-memory Inbox()")
+        return Inbox.shared(kv, session, **settings)
+
+    def ledger(self, session: str) -> "KvLedgerStore":
+        """The session's shared job ledger: the delegates it asked, and
+        their answers, as every process and host on this store sees
+        them, outliving them all.
+
+        Pass it to the helper that delegates for the session,
+        ``Sessions(ws, runner, ledger=store.ledger(ws.session))``: a
+        helper built later, in this process or another, finds the same
+        jobs, and a run whose process died is reported as orphaned
+        (see :mod:`nontainer.ledger`). Kept beside the store's branches
+        and outside every one, like :meth:`inbox`; deleting the session
+        deletes its ledger.
+
+        Needs the kvgit backend and the store's own layout, as
+        :meth:`inbox` does; elsewhere it raises
+        :class:`~nontainer.NotSupportedError`, and the helper's default
+        in-memory ledger is the one to use.
+        """
+        from ..ledger import KvLedgerStore
+
+        kv = self._shared_kv(
+            "ledger",
+            session,
+            "shared ledger",
+            "the helper's in-memory one (no ledger=)",
+        )
+        return KvLedgerStore(kv, session)
+
+    def _shared_kv(self, verb: str, session: str, what: str, instead: str) -> Any:
+        """The kvgit key-value store a session's shared state lives in,
+        after the checks every such verb makes."""
+        self._require_own_layout(verb)
         if self._backend != "kvgit":
             raise NotSupportedError(
-                f"The {self._backend!r} backend has no shared inbox: it needs "
-                "the kvgit backend. Use an in-memory Inbox() instead."
+                f"The {self._backend!r} backend has no {what}: it needs "
+                f"the kvgit backend. Use {instead} instead."
             )
         if not isinstance(session, str) or not SESSION_ID_RE.match(session):
             raise ValueError(
                 f"{session!r} is not a session id (must match {SESSION_ID_RE.pattern})"
             )
-        repo = self._kvgit_repo(create=True)
-        return Inbox.shared(repo.store, session, **settings)
+        return self._kvgit_repo(create=True).store
 
     def clean(self, *, min_age: float = 3600) -> int:
         """Sweep storage nothing reaches any more; returns how many
