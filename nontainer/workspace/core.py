@@ -695,9 +695,19 @@ class Workspace:
         Its ``frame`` and ``on_delivered`` are attributes to set on it.
         A workspace no store opened has none to share, and raises
         :class:`~nontainer.NotSupportedError`; so does a store whose
-        backend keeps no shared inbox.
+        backend keeps no shared inbox, and so does a frozen snapshot,
+        which is no live session: one at a store tag reads through a
+        borrowed branch whose name is not its own, so its ``session``
+        would name some other session's inbox.
         """
         if self._inbox is None:
+            if self._frozen:
+                raise NotSupportedError(
+                    f"This workspace is a frozen snapshot at {self._frozen_kind} "
+                    f"{self._frozen_at!r}, not a live session, so it has no "
+                    "inbox. Open the session itself, or name it: "
+                    "store.inbox(session)."
+                )
             if self._store is None:
                 raise NotSupportedError(
                     "This workspace was built straight from a provider, so no "

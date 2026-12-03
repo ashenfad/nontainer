@@ -253,6 +253,32 @@ def test_a_note_keeps_its_fields_and_answer(open_inbox):
     assert got.created == put.created
 
 
+class _GapStore(MemoryInboxStore):
+    """A memory store that runs ``gap`` once, just after a change has
+    been written and before it returns: another thread getting in
+    between, on cue."""
+
+    gap: Callable[[], object] | None = None
+
+    def change(self, decide):
+        result = super().change(decide)
+        gap, self.gap = self.gap, None
+        if gap is not None:
+            gap()
+        return result
+
+
+def test_a_drain_returns_its_notes_whatever_happens_after_it_lands():
+    """Settling the attempt right after a drain wrote its rows forgets
+    the notes' bodies; the drain must already hold them, or the notes
+    are delivered to no one."""
+    store = _GapStore()
+    inbox = Inbox(store=store)
+    inbox.put("use Boston instead")
+    store.gap = inbox.settle
+    assert [n.text for n in inbox.drain()] == ["use Boston instead"]
+
+
 def test_tool_delivery_and_a_claim_never_both_take_a_note(open_inbox):
     """#351's race, in threads: each note goes to exactly one side."""
     tool, host = open_inbox(), open_inbox()
@@ -298,6 +324,19 @@ def test_deleting_a_session_deletes_its_inbox(tmp_path):
     store.delete("s")
     assert store.inbox("s").pending() == []
     assert [n.text for n in store.inbox("t").pending()] == ["kept"]
+
+
+def test_a_store_tag_snapshot_has_no_inbox(tmp_path):
+    """A snapshot at a store tag reads through a borrowed branch: its
+    ``session`` is another session's name, whose inbox it must not
+    reach."""
+    store = Store(tmp_path / "store")
+    with store.open("author") as ws:
+        ws.terminal("echo one > a.txt")
+        store.tags.add(ws, "v1")
+    store.inbox("author").put("for the author only")
+    with store.tags.at("v1") as snap, pytest.raises(NotSupportedError, match="frozen"):
+        snap.inbox()
 
 
 def test_a_store_without_a_kvgit_backend_has_no_shared_inbox(tmp_path):
