@@ -389,6 +389,115 @@ def test_an_inbox_needs_a_session_name(tmp_path):
         Store(tmp_path / "store").inbox("@store/x")
 
 
+# -- leases on deliveries ----------------------------------------------------------
+
+LEASE = {"beat_every": 0.02, "orphan_after": 0.2}
+
+
+def _abandon(open_inbox, *texts):
+    """Notes delivered by an inbox object that is then dropped: a turn
+    whose process died. Returns their ids."""
+    import gc
+
+    holder = open_inbox()
+    for text in texts:
+        holder.put(text)
+    ids = [note.id for note in holder.drain()]
+    del holder
+    gc.collect()
+    time.sleep(LEASE["orphan_after"] + 0.1)
+    return ids
+
+
+def test_recover_puts_an_abandoned_delivery_back_in_front(make):
+    open_inbox = make(**LEASE)
+    ids = _abandon(open_inbox, "first", "second")
+    other = open_inbox()
+    other.put("later")
+    assert other.recover() == 2
+    assert [n.text for n in other.pending()] == ["first", "second", "later"]
+    assert [n.id for n in other.drain()][:2] == ids
+
+
+def test_an_inbox_never_recovers_its_own_attempt(make):
+    inbox = make(**LEASE)()
+    inbox.put("mine")
+    inbox.drain()
+    time.sleep(LEASE["orphan_after"] + 0.1)
+    assert inbox.recover() == 0
+    assert [n.text for n in inbox.delivered()] == ["mine"]
+
+
+def test_a_settled_attempt_has_nothing_to_recover(make):
+    open_inbox = make(**LEASE)
+    holder = open_inbox()
+    holder.put("done")
+    holder.drain()
+    holder.settle()
+    time.sleep(LEASE["orphan_after"] + 0.1)
+    assert open_inbox().recover() == 0
+
+
+def test_a_lease_must_be_renewed_before_it_lapses():
+    with pytest.raises(ValueError, match="beat_every"):
+        Inbox(beat_every=5, orphan_after=5)
+
+
+@pytest.fixture
+def make_shared(request, tmp_path):
+    """``make``, for the stores other processes share."""
+    return lambda **kw: STORES[request.param](tmp_path, **kw)
+
+
+@pytest.mark.parametrize("make_shared", ["kv", "disk"], indirect=True)
+def test_a_live_holder_keeps_its_lease(make_shared):
+    open_inbox = make_shared(**LEASE)
+    holder = open_inbox()
+    holder.put("still reading")
+    holder.drain()
+    time.sleep(LEASE["orphan_after"] * 3)
+    other = open_inbox()
+    assert other.recover() == 0
+    assert other.pending() == []
+    assert [n.text for n in holder.delivered()] == ["still reading"]
+
+
+@pytest.mark.parametrize("make_shared", ["kv", "disk"], indirect=True)
+def test_a_shared_inbox_recovers_as_it_drains(make_shared):
+    open_inbox = make_shared(**LEASE)
+    _abandon(open_inbox, "lost")
+    assert [n.text for n in open_inbox().drain()] == ["lost"]
+
+
+@pytest.mark.parametrize("make_shared", ["kv", "disk"], indirect=True)
+def test_a_shared_inbox_counts_an_abandoned_delivery_as_pending(make_shared):
+    """What a delegate's settling loop asks before it decides to wake."""
+    open_inbox = make_shared(**LEASE)
+    _abandon(open_inbox, "lost")
+    assert [n.text for n in open_inbox().pending()] == ["lost"]
+
+
+@pytest.mark.parametrize("make_shared", ["kv", "disk"], indirect=True)
+def test_a_shared_claim_takes_an_abandoned_delivery(make_shared):
+    open_inbox = make_shared(**LEASE)
+    _abandon(open_inbox, "lost")
+    attempt, notes = open_inbox().claim()
+    assert [n.text for n in notes] == ["lost"]
+
+
+def test_a_memory_inbox_recovers_only_when_asked():
+    """Nothing renews a lease in memory, so a long turn's deliveries
+    would read as abandoned: drain never recovers there."""
+    store = MemoryInboxStore()
+    holder = Inbox(store=store, **LEASE)
+    holder.put("long turn")
+    holder.drain()
+    time.sleep(LEASE["orphan_after"] + 0.1)
+    other = Inbox(store=store, **LEASE)
+    assert other.drain() == [] and other.pending() == []
+    assert [n.text for n in holder.delivered()] == ["long turn"]
+
+
 # -- across processes -------------------------------------------------------------
 #
 # disk_only: a spawned worker opens its own Store, and the suite's
@@ -457,3 +566,28 @@ def test_tool_delivery_races_a_claim_across_processes(tmp_path):
     for note_id, attempt in taken:
         assert rows[note_id].state == "delivered"
         assert rows[note_id].attempt == attempt
+
+
+@pytest.mark.disk_only
+def test_a_delivery_whose_process_died_is_delivered_again(tmp_path):
+    """A process delivers notes and is killed before its turn ends;
+    once its lease lapses, another process's drain takes them."""
+    from inbox_workers import drain_and_hang
+
+    path = str(tmp_path / "store")
+    Store(path).inbox("s").put("for the dead turn", id="n-dead")
+    ctx = _spawn()
+    drained = ctx.Event()
+    proc = ctx.Process(target=drain_and_hang, args=(path, drained))
+    proc.start()
+    try:
+        assert drained.wait(60), "the worker never drained"
+        time.sleep(0.2)  # a few beats land
+    finally:
+        proc.kill()
+        proc.join(30)
+
+    inbox = Store(path).inbox("s", beat_every=0.05, orphan_after=0.5)
+    assert inbox.drain() == []  # its lease has not lapsed yet
+    time.sleep(0.6)
+    assert [n.id for n in inbox.drain()] == ["n-dead"]

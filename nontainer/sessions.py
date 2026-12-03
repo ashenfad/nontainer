@@ -1324,7 +1324,7 @@ class Sessions:
             and not row.held(now, self._orphan_after)
         )
 
-    def _beat(self) -> None:
+    def _renew_leases(self) -> None:
         """Renew the lease on every run this helper has in flight."""
         with self._lock:
             if not self._busy:
@@ -2214,7 +2214,7 @@ def _beat_while_open(
         if helper is None:
             return
         try:
-            helper._beat()
+            helper._renew_leases()
         except Exception:  # noqa: BLE001 - the next beat tries again
             _logger.warning("sessions: a lease renewal failed", exc_info=True)
         del helper

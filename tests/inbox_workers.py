@@ -51,3 +51,12 @@ def take(path: str, role: str, barrier: Any, done: Any, out: Any) -> None:
             break
         time.sleep(0.001)
     out.put((role, got))
+
+
+def drain_and_hang(path: str, drained: Any) -> None:
+    """Drain the inbox under a short lease, say so, and hang until
+    killed: a turn whose process dies holding a delivery."""
+    inbox = Store(path).inbox("s", beat_every=0.05, orphan_after=0.5)
+    inbox.drain()
+    drained.set()
+    time.sleep(120)
