@@ -41,15 +41,14 @@ from __future__ import annotations
 import inspect
 import json
 import logging
-import random
 import re
 import secrets
-import threading
 import time
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal, Protocol, runtime_checkable
 
+from ._kvdoc import KvDocument, MemoryDocument, compact_json, drop_prefixes
 from .errors import WorkspaceError
 from .protocol import Answer
 
@@ -208,10 +207,6 @@ MAX_ID_LENGTH = 200
 #: beside the store's own keys and outside every branch.
 KEY_PREFIX = "__nontainer_inbox__/"
 
-#: How many times a shared inbox retries a change another writer
-#: overtook before giving up.
-_CHANGE_ATTEMPTS = 50
-
 _PENDING = "pending"
 _DELIVERED = "delivered"
 _SETTLED = "settled"
@@ -328,31 +323,16 @@ class MemoryInboxStore:
     shared = False
 
     def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._held_rows: list[InboxRow] = []
-        self._held_notes: dict[str, Note] = {}
+        self._doc: MemoryDocument[list[InboxRow], Note] = MemoryDocument([], _copy_rows)
 
     def rows(self) -> list[InboxRow]:
-        with self._lock:
-            return [replace(row) for row in self._held_rows]
+        return self._doc.state()
 
     def notes(self, ids: "Iterable[str]") -> dict[str, Note]:
-        with self._lock:
-            return self._read_held(ids)
-
-    def _read_held(self, ids: "Iterable[str]") -> dict[str, Note]:
-        """:meth:`notes` for a caller already holding the lock."""
-        return {i: self._held_notes[i] for i in ids if i in self._held_notes}
+        return self._doc.bodies(ids)
 
     def change(self, decide: Change) -> Any:
-        with self._lock:
-            rows = [replace(row) for row in self._held_rows]
-            result, added, removed = decide(rows, self._read_held)
-            self._held_rows = rows
-            self._held_notes.update(added)
-            for note_id in removed:
-                self._held_notes.pop(note_id, None)
-            return result
+        return self._doc.change(decide)
 
 
 class KvInboxStore:
@@ -374,74 +354,38 @@ class KvInboxStore:
         if not isinstance(name, str) or not name:
             raise ValueError("a shared inbox needs a name")
         self.name = name
-        self._kv = kv
-        self._state_key = f"{KEY_PREFIX}{name}/state"
-        self._note_prefix = f"{KEY_PREFIX}{name}/note/"
-
-    def _note_key(self, note_id: str) -> str:
-        return self._note_prefix + note_id
-
-    def _read(self) -> tuple[bytes | None, list[InboxRow]]:
-        raw = self._kv.get(self._state_key)
-        if raw is None:
-            return None, []
-        data = json.loads(raw)
-        return raw, [InboxRow.decode(row) for row in data["rows"]]
+        self._doc: KvDocument[list[InboxRow], Note] = KvDocument(
+            kv,
+            f"{KEY_PREFIX}{name}/",
+            body_dir="note/",
+            empty=list,
+            encode=_encode_rows,
+            decode=_decode_rows,
+            dump=_note_to_json,
+            load=_note_from_json,
+            what="inbox",
+        )
 
     def rows(self) -> list[InboxRow]:
-        return self._read()[1]
+        return self._doc.state()
 
     def notes(self, ids: "Iterable[str]") -> dict[str, Note]:
-        # Read every time rather than cached: once a settled id's window
-        # passes, another process may forget it and a producer may put
-        # that id again with another note.
-        keys = {self._note_key(i): i for i in ids}
-        if not keys:
-            return {}
-        found = self._kv.get_many(list(keys))
-        return {
-            keys[k]: _note_from_json(raw) for k, raw in found.items() if raw is not None
-        }
+        return self._doc.bodies(ids)
 
     def change(self, decide: Change) -> Any:
-        for attempt in range(_CHANGE_ATTEMPTS):
-            raw, rows = self._read()
-            before = _encode_rows(rows)
-            result, added, removed = decide(rows, self.notes)
-            after = _encode_rows(rows)
-            if after == before and not added and not removed:
-                return result
-            expected: dict[str, bytes | None] = {self._state_key: raw}
-            writes = {self._state_key: after}
-            # A body may already sit under an added id: a producer's id
-            # whose settled row was forgotten in this very change, its
-            # window past. No row holds it any more, so the body is
-            # replaced, expecting the bytes it holds now.
-            existing = (
-                self._kv.get_many([self._note_key(i) for i in added]) if added else {}
-            )
-            for note_id, note in added.items():
-                key = self._note_key(note_id)
-                expected[key] = existing.get(key)
-                writes[key] = _note_to_json(note)
-            removes = [self._note_key(i) for i in removed if i not in added]
-            if self._kv.cas_many(expected, writes, removes):
-                return result
-            # Another writer landed between the read and the write. Back
-            # off a little, at random, so writers retrying together
-            # spread out instead of colliding again.
-            time.sleep(random.uniform(0, min(0.05, 0.001 * 2**attempt)))
-        raise WorkspaceError(
-            f"The inbox at {self._state_key!r} named changing under this call: "
-            f"{_CHANGE_ATTEMPTS} attempts, each overtaken by another writer. "
-            "Nothing was written."
-        )
+        return self._doc.change(decide)
+
+
+def _copy_rows(rows: list[InboxRow]) -> list[InboxRow]:
+    return [replace(row) for row in rows]
 
 
 def _encode_rows(rows: list[InboxRow]) -> bytes:
-    return json.dumps(
-        {"v": 1, "rows": [row.encode() for row in rows]}, separators=(",", ":")
-    ).encode()
+    return compact_json({"v": 1, "rows": [row.encode() for row in rows]})
+
+
+def _decode_rows(raw: bytes) -> list[InboxRow]:
+    return [InboxRow.decode(row) for row in json.loads(raw)["rows"]]
 
 
 def _note_to_json(note: Note) -> bytes:
@@ -479,11 +423,7 @@ def _note_from_json(raw: bytes) -> Note:
 def drop_shared(kv: Any, names: "Iterable[str]") -> None:
     """Remove the shared inboxes of these names from ``kv``, notes and
     all. What deleting a session does to its inbox."""
-    keys: list[str] = []
-    for name in names:
-        keys.extend(kv.keys(f"{KEY_PREFIX}{name}/"))
-    if keys:
-        kv.remove_many(keys)
+    drop_prefixes(kv, (f"{KEY_PREFIX}{name}/" for name in names))
 
 
 class Inbox:
