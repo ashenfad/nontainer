@@ -480,7 +480,9 @@ class Sessions:
         if resume is not None:
             previous, origin = self._resumed(resume, fork_from)
             child_name, base = previous.name, None
-            child = self._reopen(child_name)
+            # Opened only once the run is installed (see _submit): an
+            # open would recreate a branch a sweep has just deleted.
+            child = None
         else:
             source = point = None
             if fork_from is not None:
@@ -523,10 +525,11 @@ class Sessions:
             # the reservation, the helper closed, or the pool is gone:
             # the handle opened for a run that will not happen is closed
             # here. The branch stays, as every branch does.
-            try:
-                child.close()
-            except Exception:  # noqa: BLE001 - the refusal wins
-                pass
+            if child is not None:
+                try:
+                    child.close()
+                except Exception:  # noqa: BLE001 - the refusal wins
+                    pass
             raise
         if wait:
             future.result()  # _work resolves every failure into an Answer
@@ -1265,7 +1268,7 @@ class Sessions:
     def _submit(
         self,
         job: Job,
-        child: "Workspace",
+        child: "Workspace | None",
         base: str | None,
         budget: Any,
         *,
@@ -1292,6 +1295,13 @@ class Sessions:
         prepared is not overwritten by a copy taken a moment earlier.
         On a shared ledger the same section refuses a child whose run
         another helper holds.
+
+        A resumed child (``child`` None) is opened only after its run is
+        installed. Until then a sweep, here or in another helper, may
+        expire it and delete its branch, and opening a branch that is
+        gone creates it again; once the run is installed no sweep takes
+        it, and a child a sweep got to first is refused before anything
+        is opened.
         """
         name = job.name
         with self._lock:
@@ -1324,15 +1334,28 @@ class Sessions:
                     at, src = current.base, current.source
                 # The previous answer goes with its uncollected mark: a
                 # resumed job has nothing to take until the new one lands.
+                # A resume removes it once its child is open, so a failed
+                # open can put the row back whole.
                 gone = (
                     {current.run} if current is not None and current.answered else set()
                 )
+                previous = None if current is None else replace(current)
                 rows[name] = JobRow(
                     installed, run, base=at, source=src, owner=self._owner, beat=now
                 )
-                return (installed, at), {}, gone
+                if resuming:
+                    return (installed, at, previous, gone), {}, set()
+                return (installed, at, previous, set()), {}, gone
 
-            job, base = self._ledger.change(install)
+            job, base, previous, stale = self._ledger.change(install)
+            if child is None:
+                try:
+                    child = self._reopen(name)
+                except BaseException:
+                    self._ledger.change(partial(_restore_row, name, run, previous))
+                    raise
+            if stale:
+                self._ledger.change(partial(_drop_runs, stale))
             self._token = token
             self._busy[name] = token
             self._children[name] = child
@@ -1355,6 +1378,11 @@ class Sessions:
                 self._children.pop(name, None)
                 self._release_locked(name, token)
                 self._drop_lease(name, token)
+                if resuming:
+                    try:
+                        child.close()
+                    except Exception:  # noqa: BLE001 - the refusal wins
+                        pass
                 raise
             self._futures[name] = future
         return job, future
@@ -2029,6 +2057,29 @@ def _unexpire(
         if row is not None and row.run == old.run and row.job.status == "expired":
             rows[name] = old
     return None, {}, set()
+
+
+def _restore_row(
+    name: str,
+    run: str,
+    previous: "JobRow | None",
+    rows: "dict[str, JobRow]",
+    read: ReadAnswers,
+) -> Any:
+    """Put back the row a resume replaced, for a resume whose child
+    could not be opened: only while the resume's run is still the row's."""
+    row = rows.get(name)
+    if row is not None and row.run == run:
+        if previous is None:
+            del rows[name]
+        else:
+            rows[name] = previous
+    return None, {}, set()
+
+
+def _drop_runs(runs: "set[str]", rows: "dict[str, JobRow]", read: ReadAnswers) -> Any:
+    """Remove the answers of runs no row names any more."""
+    return None, {}, {r for r in runs if all(row.run != r for row in rows.values())}
 
 
 def _drop_answers(

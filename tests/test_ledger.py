@@ -465,26 +465,44 @@ def test_a_restarted_helper_sweeps_what_the_ledger_records(helpers, store):
 
 
 def test_a_resume_overtaken_by_a_sweep_is_refused(helpers, store):
-    """A resume checks the child first and installs its run after; a
-    sweep in another helper that expires the child in between must win,
-    or the run would start on a branch being deleted."""
+    """A resume checks the child, then installs its run, then opens the
+    child. A sweep in another helper that expires and deletes the child
+    after the check must win, and the swept branch must not come back:
+    opening a branch that is gone would create it again."""
     first = helpers()
     job = first.ask("one")
     landed(first, job.name)
     sweeper = helpers()
     age(sweeper, job.name, 120)
     resumer = helpers()
-    reopen = resumer._reopen
+    check = resumer._resumed
 
-    def reopen_then_sweep(name):
-        child = reopen(name)
+    def check_then_sweep(*args):
+        found = check(*args)
         assert sweeper.sweep(idle=60, min_age=0) == [job.name]
-        return child
+        return found
 
-    resumer._reopen = reopen_then_sweep
+    resumer._resumed = check_then_sweep
     with pytest.raises(BranchExpired):
         resumer.ask("two", resume=job.name)
     assert status(resumer, job.name) == "expired"
+    assert job.name not in store.sessions()
+
+
+def test_a_resume_whose_child_cannot_open_leaves_the_job_as_it_was(helpers, store):
+    first = helpers(Gated(store, "kept"))
+    job = first.ask("one")
+    landed(first, job.name)
+
+    def refuse(name):
+        raise RuntimeError("store unavailable")
+
+    first._reopen = refuse
+    with pytest.raises(RuntimeError):
+        first.ask("two", resume=job.name)
+    assert status(first, job.name) == "answered"
+    assert first.outstanding() == [job.name]
+    assert str(first.result(job.name)) == "kept"
 
 
 def test_a_failed_sweep_puts_the_jobs_back(helpers, store, monkeypatch):
