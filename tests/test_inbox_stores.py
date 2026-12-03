@@ -485,6 +485,44 @@ def test_a_shared_claim_takes_an_abandoned_delivery(make_shared):
     assert [n.text for n in notes] == ["lost"]
 
 
+@pytest.mark.parametrize("make_shared", ["kv", "disk"], indirect=True)
+def test_a_stuck_holder_stops_renewing_after_max_hold(make_shared):
+    """The holder lives and its heartbeat runs, but its turn makes no
+    progress: past ``max_hold`` its lease lapses like a dead one's."""
+    open_inbox = make_shared(**LEASE, max_hold=0.3)
+    holder = open_inbox()
+    holder.put("stuck")
+    holder.drain()
+    other = open_inbox()
+    time.sleep(0.2)
+    assert other.recover() == 0  # still within max_hold
+    time.sleep(0.3 + LEASE["orphan_after"] + 0.1)
+    assert other.recover() == 1
+    assert [n.text for n in other.drain()] == ["stuck"]
+    assert holder.recover() == 0  # nothing of its own is left to recover
+
+
+@pytest.mark.parametrize("make_shared", ["kv", "disk"], indirect=True)
+def test_a_turn_that_keeps_draining_keeps_its_lease(make_shared):
+    """A drain at each tool result is progress, even with nothing new
+    to deliver, so a long turn that keeps working is never recovered."""
+    open_inbox = make_shared(**LEASE, max_hold=0.3)
+    holder = open_inbox()
+    holder.put("long turn")
+    holder.drain()
+    other = open_inbox()
+    deadline = time.time() + 1.0
+    while time.time() < deadline:
+        assert holder.drain() == []
+        assert other.recover() == 0
+        time.sleep(0.05)
+
+
+def test_max_hold_must_be_positive():
+    with pytest.raises(ValueError, match="max_hold"):
+        Inbox(max_hold=0)
+
+
 def test_a_memory_inbox_recovers_only_when_asked():
     """Nothing renews a lease in memory, so a long turn's deliveries
     would read as abandoned: drain never recovers there."""

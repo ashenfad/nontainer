@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Runs on a shared ledger hold leases**: a run whose process stops renewing its lease is reported with the new `orphaned` job status, and a late answer from it is dropped.
 - **`LedgerStore`, the seam for where `Sessions` keeps its jobs**: `MemoryLedgerStore` (the default), `KvLedgerStore` over any kvgit KV store, or one of your own.
 - **A delegate's answer lands in its parent's inbox as a note**: `Sessions(..., inbox=)` puts each answer there as it lands, and the note's state says whether it reached the parent; the agno toolkit's helper uses `tk.inbox`.
-- **Inbox deliveries hold leases** (`beat_every`, `orphan_after`): a shared inbox renews the attempts it delivers under, and `inbox.recover()` puts a delivery whose turn died back at the front of the queue; `drain`, `claim` and `pending` do it themselves on a shared store.
+- **Inbox deliveries hold leases** (`beat_every`, `orphan_after`): a shared inbox renews the attempts it delivers under, and `inbox.recover()` puts a delivery whose turn died, or made no progress for `max_hold`, back at the front of the queue; `drain`, `claim` and `pending` do it themselves on a shared store.
 - **An inbox note may be an `event`** (`Inbox.put(text, kind="event", label=source)`): something outside the session reporting what happened, framed as untrusted data from its source rather than as the principal or the mechanism.
 
 ### Changed
