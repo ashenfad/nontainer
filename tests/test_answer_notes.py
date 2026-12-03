@@ -191,6 +191,47 @@ def test_a_sweep_withdraws_the_answers_it_expires(helper, store):
     assert helper.inbox.pending() == []
 
 
+def _age(helper, name, seconds):
+    from dataclasses import replace
+
+    then = time.time() - seconds
+
+    def rewind(rows, read):
+        row = rows[name]
+        rows[name] = replace(row, job=replace(row.job, touched=then))
+        return None, {}, set()
+
+    helper.ledger.change(rewind)
+
+
+def test_receiving_an_answer_note_keeps_its_branch_from_the_sweep(helper, store):
+    """Retention is an idle TTL from when the caller last dealt with the
+    job, and receiving the answer is dealing with it: a note in flight
+    is never swept, and settling it touches the job."""
+    job = helper.ask("polish")
+    landed(helper, job.name)
+    _age(helper, job.name, 120)  # it ran longer than the idle TTL
+    helper.inbox.drain()  # a turn is reading it now
+    assert helper.sweep(idle=60, min_age=0) == []
+    helper.inbox.settle()  # the turn ends
+    assert helper.sweep(idle=60, min_age=0) == []
+    [seen] = helper.list()
+    assert seen.touched > time.time() - 5
+    assert helper.outstanding() == []
+    _age(helper, job.name, 120)
+    assert helper.sweep(idle=60, min_age=0) == [job.name]
+
+
+def test_a_child_with_a_long_name_still_gets_its_note(helper):
+    long = "x" * 190
+    job = helper.ask("polish", name=long)
+    landed(helper, job.name)
+    [note] = helper.inbox.pending()
+    assert len(note.id) <= 200 and note.job == job.name
+    assert str(helper.result(job.name)) == "did polish"
+    assert helper.inbox.pending() == []  # withdrawn under the same id
+
+
 def test_answer_notes_has_nothing_for_a_helper_with_an_inbox(helper):
     job = helper.ask("polish")
     landed(helper, job.name)
