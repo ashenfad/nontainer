@@ -56,6 +56,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import hashlib
 import inspect
 import logging
 import random
@@ -77,6 +78,7 @@ from .errors import (
     WorkspaceError,
 )
 from .ignore import Patterns, drop_ignored
+from .inbox import MAX_ID_LENGTH
 from .ledger import (
     BEAT_EVERY,
     ORPHAN_AFTER,
@@ -1019,6 +1021,9 @@ class Sessions:
         self._reconcile()
         now = time.time()
         cutoff = now - idle
+        # An answer whose note a turn is reading right now is being
+        # collected: its branch is what the turn may merge next.
+        states = self._note_states() or {}
 
         def mark(rows: dict[str, JobRow], read: ReadAnswers) -> Any:
             names = sorted(
@@ -1029,6 +1034,9 @@ class Sessions:
                 and not row.held(now, self._orphan_after)
                 and not row.job.kept
                 and row.job.touched <= cutoff
+                and not (
+                    row.noted and states.get(_note_id(name, row.run)) == "delivered"
+                )
             )
             before = {name: replace(rows[name]) for name in names}
             for name in names:
@@ -1181,12 +1189,15 @@ class Sessions:
         runs, which it renews while they run.
 
         With an inbox, put every answer not yet there into it as a
-        note: an orphan's, and one whose put a crash cut off.
+        note: an orphan's, and one whose put a crash cut off. And mark
+        collected every answer whose note has settled, touching its job
+        as of the settling, as :meth:`take` would have.
 
         Not under the lock: it notifies waiters and calls
         ``on_answer``."""
         found = self._orphan_lapsed() if self._ledger.shared else []
         posted = self._post_unnoted()
+        self._sync_collected()
         if found or posted:
             with self._lock:
                 self._notify_locked()
@@ -1243,6 +1254,44 @@ class Sessions:
             if answer is not None and self._post(name, row.run, answer):
                 posted = True
         return posted
+
+    def _sync_collected(self) -> None:
+        """Mark collected the answers whose notes have settled (a turn
+        read them and ended) or are gone, and touch their jobs then:
+        retention is an idle TTL from when the caller last dealt with a
+        job, and receiving its answer is dealing with it."""
+        if self._inbox is None:
+            return
+        rows = self._ledger.rows()
+        notes = {note.id: note for note in self._inbox.store.rows()}
+        now = time.time()
+        done: dict[str, tuple[str, float]] = {}
+        for name, row in rows.items():
+            if not (row.noted and row.uncollected and row.answered):
+                continue
+            note = notes.get(_note_id(name, row.run))
+            if note is None:
+                done[name] = (row.run, now)
+            elif note.state == "settled":
+                done[name] = (row.run, note.at)
+        if not done:
+            return
+
+        def collect(rows: dict[str, JobRow], read: ReadAnswers) -> Any:
+            for name, (run, at) in done.items():
+                row = rows.get(name)
+                if row is None or row.run != run or not row.uncollected:
+                    continue
+                touched = max(row.job.touched, at)
+                rows[name] = replace(
+                    row, uncollected=False, job=replace(row.job, touched=touched)
+                )
+            return None, {}, set()
+
+        try:
+            self._ledger.change(collect)
+        except Exception:  # noqa: BLE001 - the next verb tries again
+            _logger.warning("sessions: could not mark answers collected", exc_info=True)
 
     def _post(self, name: str, run: str, answer: Answer) -> bool:
         """Put run ``run``'s answer into the inbox as a note, then mark
@@ -2266,8 +2315,14 @@ def _restore_row(
 
 def _note_id(name: str, run: str) -> str:
     """The inbox note id for run ``run``'s answer: one note per run,
-    however many times it is put."""
-    return f"answer:{name}:{run}"
+    however many times it is put. Readable when it fits an inbox id; a
+    digest of the two when the child's name is too long for that, so
+    every valid name gets a note."""
+    readable = f"answer:{name}:{run}"
+    if len(readable) <= MAX_ID_LENGTH:
+        return readable
+    digest = hashlib.sha256(f"{name}\0{run}".encode()).hexdigest()[:40]
+    return f"answer:{digest}"
 
 
 def _drop_runs(runs: "set[str]", rows: "dict[str, JobRow]", read: ReadAnswers) -> Any:
