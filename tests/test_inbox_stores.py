@@ -295,6 +295,30 @@ def test_a_drain_returns_its_notes_whatever_happens_after_it_lands():
     assert [n.text for n in inbox.drain()] == ["use Boston instead"]
 
 
+def test_a_store_may_hold_a_plain_lock_while_it_decides():
+    """``decide`` reads bodies through the ``read`` it is handed, never
+    through the store's public methods, so a store that takes the same
+    non-reentrant lock in ``notes`` and ``change`` does not deadlock on
+    a retried put or a drain."""
+
+    class Strict(MemoryInboxStore):
+        def notes(self, ids):
+            with self._lock:  # a plain Lock: re-entering it would hang
+                return self._read_held(ids)
+
+    inbox = Inbox(store=Strict())
+
+    def exercise() -> None:
+        inbox.put("once", id="msg-1")
+        inbox.put("once", id="msg-1")
+        assert [n.text for n in inbox.drain()] == ["once"]
+
+    worker = threading.Thread(target=exercise, daemon=True)
+    worker.start()
+    worker.join(5)
+    assert not worker.is_alive(), "the inbox re-entered its store from decide"
+
+
 def test_tool_delivery_and_a_claim_never_both_take_a_note(open_inbox):
     """#351's race, in threads: each note goes to exactly one side."""
     tool, host = open_inbox(), open_inbox()

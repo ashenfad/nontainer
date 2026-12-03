@@ -3146,9 +3146,11 @@ inbox = Inbox(store=my_store)              # an InboxStore of your own
 
 `InboxStore` is the seam for a backend of an embedder's own (Redis, a
 table in an app's database): `rows()`, `notes(ids)`, and
-`change(decide)`, which reads the rows, runs `decide` on a copy and
-stores the result atomically, deciding again when another writer got
-there first. Rows are `InboxRow(id, state, attempt, at, named)`. Every
+`change(decide)`, which reads the rows, runs `decide(rows, read)` on a
+copy and stores the result atomically, deciding again when another
+writer got there first. `read(ids)` gives `decide` note bodies from
+inside the change, and `decide` calls nothing else on the store, so a
+store may hold a plain lock or an open transaction while it runs. Rows are `InboxRow(id, state, attempt, at, named)`. Every
 rule about how notes move is the inbox's, so a new store gets them for
 free; `tests/test_inbox_stores.py` is the contract both shipped stores
 pass.
