@@ -399,9 +399,17 @@ class KvInboxStore:
                 return result
             expected: dict[str, bytes | None] = {self._state_key: raw}
             writes = {self._state_key: after}
+            # A body may already sit under an added id: a producer's id
+            # whose settled row was forgotten in this very change, its
+            # window past. No row holds it any more, so the body is
+            # replaced, expecting the bytes it holds now.
+            existing = (
+                self._kv.get_many([self._note_key(i) for i in added]) if added else {}
+            )
             for note_id, note in added.items():
-                expected[self._note_key(note_id)] = None
-                writes[self._note_key(note_id)] = _note_to_json(note)
+                key = self._note_key(note_id)
+                expected[key] = existing.get(key)
+                writes[key] = _note_to_json(note)
             removes = [self._note_key(i) for i in removed if i not in added]
             if self._kv.cas_many(expected, writes, removes):
                 return result
