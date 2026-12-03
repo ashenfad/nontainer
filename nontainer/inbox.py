@@ -267,11 +267,16 @@ class InboxRow:
         return cls(note_id, state, attempt, float(at), bool(named))
 
 
-#: A change to an inbox: given its rows (a copy it may edit in place),
-#: return what the caller gets back, the notes it adds by id, and the
-#: ids whose notes it removes. It only decides: a store may run it more
-#: than once, when another writer got there first.
-Change = Callable[[list[InboxRow]], "tuple[Any, dict[str, Note], set[str]]"]
+#: Reads note bodies by id inside a change, the way the store's own
+#: transaction sees them; an id with no body is left out.
+Read = Callable[[Iterable[str]], "dict[str, Note]"]
+
+#: A change to an inbox: given its rows (a copy it may edit in place)
+#: and a :data:`Read` for the bodies, return what the caller gets back,
+#: the notes it adds by id, and the ids whose notes it removes. It only
+#: decides: a store may run it more than once, when another writer got
+#: there first.
+Change = Callable[[list[InboxRow], Read], "tuple[Any, dict[str, Note], set[str]]"]
 
 
 @runtime_checkable
@@ -303,12 +308,17 @@ class InboxStore(Protocol):
         ...
 
     def change(self, decide: Change) -> Any:
-        """Read the rows, run ``decide`` on a copy, and store the result
-        atomically: the rows as ``decide`` left them, the notes it added
-        and without the notes it removed. Nothing is written when
-        ``decide`` raises. When another writer changed the rows between
-        the read and the write, read again and decide again; return
-        what the final ``decide`` returned."""
+        """Read the rows, run ``decide(rows, read)`` on a copy, and store
+        the result atomically: the rows as ``decide`` left them, the
+        notes it added and without the notes it removed. Nothing is
+        written when ``decide`` raises. When another writer changed the
+        rows between the read and the write, read again and decide
+        again; return what the final ``decide`` returned.
+
+        ``read`` gives ``decide`` the bodies it needs from inside the
+        change, as the store's own lock or transaction sees them.
+        ``decide`` calls nothing else on the store, so a store may hold
+        an ordinary lock or an open transaction while it runs."""
         ...
 
 
@@ -318,7 +328,7 @@ class MemoryInboxStore:
     shared = False
 
     def __init__(self) -> None:
-        self._lock = threading.RLock()
+        self._lock = threading.Lock()
         self._held_rows: list[InboxRow] = []
         self._held_notes: dict[str, Note] = {}
 
@@ -328,12 +338,16 @@ class MemoryInboxStore:
 
     def notes(self, ids: "Iterable[str]") -> dict[str, Note]:
         with self._lock:
-            return {i: self._held_notes[i] for i in ids if i in self._held_notes}
+            return self._read_held(ids)
+
+    def _read_held(self, ids: "Iterable[str]") -> dict[str, Note]:
+        """:meth:`notes` for a caller already holding the lock."""
+        return {i: self._held_notes[i] for i in ids if i in self._held_notes}
 
     def change(self, decide: Change) -> Any:
         with self._lock:
             rows = [replace(row) for row in self._held_rows]
-            result, added, removed = decide(rows)
+            result, added, removed = decide(rows, self._read_held)
             self._held_rows = rows
             self._held_notes.update(added)
             for note_id in removed:
@@ -393,7 +407,7 @@ class KvInboxStore:
         for attempt in range(_CHANGE_ATTEMPTS):
             raw, rows = self._read()
             before = _encode_rows(rows)
-            result, added, removed = decide(rows)
+            result, added, removed = decide(rows, self.notes)
             after = _encode_rows(rows)
             if after == before and not added and not removed:
                 return result
@@ -594,10 +608,12 @@ class Inbox:
                     keep.append(row)
             rows[:] = keep
 
-        def change(rows: list[InboxRow]) -> tuple[Any, dict[str, Note], set[str]]:
+        def change(
+            rows: list[InboxRow], read: Read
+        ) -> tuple[Any, dict[str, Note], set[str]]:
             forgotten: set[str] = set()
             forget(rows, forgotten)
-            result, added, removed = decide(rows)
+            result, added, removed = decide(rows, read)
             forget(rows, removed)
             return result, added, (removed | forgotten) - set(added)
 
@@ -643,9 +659,11 @@ class Inbox:
             answer=answer,
         )
 
-        def decide(rows: list[InboxRow]) -> tuple[Note, dict[str, Note], set[str]]:
+        def decide(
+            rows: list[InboxRow], read: Read
+        ) -> tuple[Note, dict[str, Note], set[str]]:
             if supplied and any(row.id == note_id for row in rows):
-                existing = self.store.notes([note_id]).get(note_id)
+                existing = read([note_id]).get(note_id)
                 if existing is None:
                     raise WorkspaceError(f"inbox note {note_id!r} has no body")
                 _check_same(existing, note)
@@ -670,7 +688,9 @@ class Inbox:
         bring it back.
         """
 
-        def decide(rows: list[InboxRow]) -> tuple[bool, dict[str, Note], set[str]]:
+        def decide(
+            rows: list[InboxRow], read: Read
+        ) -> tuple[bool, dict[str, Note], set[str]]:
             for row in rows:
                 if row.id == note_id and row.state == _PENDING:
                     row.state, row.attempt, row.at = _SETTLED, None, time.time()
@@ -691,6 +711,7 @@ class Inbox:
 
         def decide(
             rows: list[InboxRow],
+            read: Read,
         ) -> tuple[list[Note], dict[str, Note], set[str]]:
             # The bodies are read inside the change, not after it: once
             # the rows are written, another caller may settle these
@@ -698,7 +719,7 @@ class Inbox:
             # note drained but never returned is lost. A pending row
             # whose body cannot be read stays pending.
             pending = [row for row in rows if row.state == _PENDING]
-            bodies = self.store.notes(row.id for row in pending)
+            bodies = read(row.id for row in pending)
             now = time.time()
             taken: list[Note] = []
             for row in pending:
@@ -769,7 +790,9 @@ class Inbox:
             answer=answer,
         )
 
-        def decide(rows: list[InboxRow]) -> tuple[Note, dict[str, Note], set[str]]:
+        def decide(
+            rows: list[InboxRow], read: Read
+        ) -> tuple[Note, dict[str, Note], set[str]]:
             rows.append(InboxRow(note.id, _DELIVERED, to, note.created, False))
             return note, {note.id: note}, set()
 
@@ -793,7 +816,9 @@ class Inbox:
         """
         of = attempt if attempt is not None else self._attempt
 
-        def decide(rows: list[InboxRow]) -> tuple[None, dict[str, Note], set[str]]:
+        def decide(
+            rows: list[InboxRow], read: Read
+        ) -> tuple[None, dict[str, Note], set[str]]:
             now = time.time()
             for row in rows:
                 if row.state == _DELIVERED and row.attempt == of:
@@ -814,7 +839,9 @@ class Inbox:
         if not ids:
             return
 
-        def decide(rows: list[InboxRow]) -> tuple[None, dict[str, Note], set[str]]:
+        def decide(
+            rows: list[InboxRow], read: Read
+        ) -> tuple[None, dict[str, Note], set[str]]:
             _to_front(rows, ids)
             return None, {}, set()
 
@@ -832,7 +859,9 @@ class Inbox:
         """
         of = attempt if attempt is not None else self._attempt
 
-        def decide(rows: list[InboxRow]) -> tuple[int, dict[str, Note], set[str]]:
+        def decide(
+            rows: list[InboxRow], read: Read
+        ) -> tuple[int, dict[str, Note], set[str]]:
             ids = [r.id for r in rows if r.state == _DELIVERED and r.attempt == of]
             _to_front(rows, ids)
             return len(ids), {}, set()
