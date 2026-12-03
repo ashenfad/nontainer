@@ -59,12 +59,14 @@ import concurrent.futures
 import inspect
 import logging
 import random
+import secrets
 import threading
 import time
 import weakref
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, replace
+from functools import partial
 from typing import TYPE_CHECKING, Any, Literal
 
 from .errors import (
@@ -75,6 +77,14 @@ from .errors import (
     WorkspaceError,
 )
 from .ignore import Patterns, drop_ignored
+from .ledger import (
+    BEAT_EVERY,
+    ORPHAN_AFTER,
+    JobRow,
+    LedgerStore,
+    MemoryLedgerStore,
+    ReadAnswers,
+)
 from .protocol import SESSION_ID_RE, Answer, AsyncSessionRunner, Job, SessionRunner
 
 if TYPE_CHECKING:
@@ -219,6 +229,17 @@ class Sessions:
     is :meth:`wait`, and :meth:`answers` yields every answer as it
     lands.
 
+    **The job table is a ledger** (:mod:`nontainer.ledger`). By default
+    it is in memory and lasts as long as the helper. ``ledger=
+    store.ledger(ws.session)`` keeps it in the store instead: a helper
+    built later, in this process or another, finds the same jobs, their
+    answers and which of them were collected, and every helper on it
+    sees the others' jobs. A run in flight then holds a lease, renewed
+    every ``beat_every`` seconds; one not renewed for ``orphan_after``
+    seconds (its process died, or stopped) is reported as an answer
+    saying so, with the job ``orphaned``, and the child is free to be
+    resumed. A run that was only slow lands nothing once orphaned.
+
     Not a context the parent workspace owns: build it, and
     :meth:`close` it (or use it as a context manager) when the session
     ends. Closing joins the workers; the branches stay. While it is
@@ -235,8 +256,28 @@ class Sessions:
         chain: Iterable[str] = (),
         on_answer: "Callable[[str, Answer], None] | None" = None,
         loop: "asyncio.AbstractEventLoop | None" = None,
+        ledger: "LedgerStore | None" = None,
+        beat_every: float = BEAT_EVERY,
+        orphan_after: float = ORPHAN_AFTER,
     ) -> None:
+        if not 0 < beat_every < orphan_after:
+            raise ValueError(
+                f"beat_every ({beat_every}) must be positive and shorter than "
+                f"orphan_after ({orphan_after}), or every lease lapses between beats"
+            )
+        named = getattr(ledger, "session", None)
+        if named is not None and named != workspace.session:
+            raise SessionsError(
+                f"that ledger is session {named!r}'s, and these jobs are "
+                f"{workspace.session!r}'s: pass store.ledger({workspace.session!r})"
+            )
         self.on_answer = on_answer
+        self._ledger: LedgerStore = MemoryLedgerStore() if ledger is None else ledger
+        self._beat_every = beat_every
+        self._orphan_after = orphan_after
+        #: Who this helper is in the ledger: the owner its runs' leases
+        #: name, unique across processes.
+        self._owner = secrets.token_hex(6)
         self._ws = workspace
         self._runner = runner
         self._budget = budget
@@ -259,24 +300,13 @@ class Sessions:
         #: collectable or a job stops running without one (a cancel, a
         #: close), which is everything :meth:`wait` waits for.
         self._settled = threading.Condition(self._lock)
-        self._jobs: dict[str, Job] = {}
-        self._answers: dict[str, Answer] = {}
         self._futures: dict[str, Future] = {}
         self._children: dict[str, Workspace] = {}
-        self._base: dict[str, str | None] = {}
-        # child -> the ref its answer descends from, when it was forked
-        # from elsewhere: settled when the ask resolved the fork point,
-        # since a bare name read again later may mean something else
-        self._sources: dict[str, str] = {}
-        #: The jobs whose answer has landed and has not been collected
-        #: since it landed. A name goes in when an answer is recorded
-        #: and comes out when a caller collects it, through either
-        #: :meth:`result` or :meth:`take` — one mark, so a caller that
-        #: reads an answer between turns and a caller that takes them
-        #: mid-turn never see the same answer twice. A resume records
-        #: a new answer, which puts the name back.
-        self._uncollected: set[str] = set()
-        #: The branches with a run in flight, each held by the run that
+        #: Answers read so far, by run id. A run's answer is written once
+        #: and a run id is never reused, so this never goes stale.
+        self._answer_cache: dict[str, Answer] = {}
+        #: The branches with a run in flight in THIS helper, each held by
+        #: the run that
         #: reserved it. A branch runs one job at a time: the runner
         #: cannot be interrupted, so a second run on one branch would
         #: drive the child the first is still driving and land its
@@ -300,8 +330,22 @@ class Sessions:
         #: the lock, when :attr:`_settled` is notified.
         self._watchers: set[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = set()
         self._closed = False
+        self._stop_beating = threading.Event()
         with _OPEN_LOCK:
             _OPEN.setdefault(workspace, []).append(weakref.ref(self))
+        if self._ledger.shared:
+            threading.Thread(
+                target=_beat_while_open,
+                args=(weakref.ref(self), self._stop_beating, beat_every),
+                name="nontainer-sessions-beat",
+                daemon=True,
+            ).start()
+            self._reconcile()
+
+    @property
+    def ledger(self) -> "LedgerStore":
+        """The ledger this helper keeps its jobs in."""
+        return self._ledger
 
     @classmethod
     def of(cls, workspace: "Workspace") -> "Sessions | None":
@@ -328,10 +372,11 @@ class Sessions:
                 refs[:] = [r for r in refs if r() not in (None, self)]
 
     def __repr__(self) -> str:
-        with self._lock:
-            running = sum(1 for j in self._jobs.values() if j.status == "running")
-            total = len(self._jobs)
-        return f"<sessions of {self._ws.session!r}: {total} job(s), {running} running>"
+        rows = self._ledger.rows()
+        running = sum(1 for r in rows.values() if r.job.status == "running")
+        return (
+            f"<sessions of {self._ws.session!r}: {len(rows)} job(s), {running} running>"
+        )
 
     # -- the verbs -----------------------------------------------------
 
@@ -415,6 +460,7 @@ class Sessions:
         caller's own step.
         """
         self._check_open()
+        self._reconcile()
         runner = self._runner if runner is None else runner
         if _is_async(runner):
             self._adopt(self._given_loop or _running_loop())
@@ -433,6 +479,7 @@ class Sessions:
                 "to seed. A brief is content the task carries"
             )
         resuming = resume is not None
+        source = None
         if resume is not None:
             previous, origin = self._resumed(resume, fork_from)
             child_name, base = previous.name, None
@@ -456,9 +503,6 @@ class Sessions:
                     f"{origin[0]!r} names commit {exc}, which this store does "
                     "not hold, so there is nothing to fork"
                 ) from exc
-            if source is not None:
-                with self._lock:
-                    self._sources[child_name] = source
         job = Job(
             name=child_name,
             task=task,
@@ -475,6 +519,7 @@ class Sessions:
                 self._budget if budget is None else budget,
                 resuming=resuming,
                 runner=runner,
+                source=source,
             )
         except BaseException:
             # The branch was taken by another run between the check and
@@ -511,8 +556,9 @@ class Sessions:
 
     def list(self) -> list[Job]:
         """Every job this session has asked for, oldest first."""
-        with self._lock:
-            return sorted(self._jobs.values(), key=lambda j: (j.started, j.name))
+        self._reconcile()
+        jobs = [row.job for row in self._ledger.rows().values()]
+        return sorted(jobs, key=lambda j: (j.started, j.name))
 
     def result(self, name: str) -> Answer:
         """The answer for job ``name``.
@@ -531,34 +577,41 @@ class Sessions:
         is read every turn is never idle however long ago its run
         ended.
         """
-        with self._lock:
-            name = self._resolve(name)
-            job = self._jobs.get(name)
-            if job is None:
-                raise SessionsError(self._unknown(name))
-            if job.status == "running":
+        self._reconcile()
+        now = time.time()
+
+        def collect(rows: dict[str, JobRow], read: ReadAnswers) -> Any:
+            key = self._resolve(name, rows)
+            row = rows.get(key)
+            if row is None:
+                raise SessionsError(self._unknown(key, rows))
+            if row.job.status == "running":
                 raise JobRunning(
-                    f"job {name!r} is still running; ask again on a later turn "
+                    f"job {key!r} is still running; ask again on a later turn "
                     "(sessions list shows what is outstanding)"
                 )
-            if job.status == "expired":
+            if row.job.status == "expired":
                 raise BranchExpired(
-                    f"job {name!r} expired: its branch was swept after going "
+                    f"job {key!r} expired: its branch was swept after going "
                     "unread long enough for the retention sweep to take it, so "
                     "there is nothing left to read. Ask again (sessions ask), "
                     "and keep the next one (sessions keep) if it should "
                     "outlive that."
                 )
-            answer = self._answers.get(name)
+            answer = self._answer_of(row, read)
             if answer is None:
                 raise SessionsError(
-                    f"job {name!r} was cancelled, so its answer was discarded. "
+                    f"job {key!r} was cancelled, so its answer was discarded. "
                     f"The branch is still there as the delegate left it: "
-                    f"ws-git diff {name} shows what it had done."
+                    f"ws-git diff {key} shows what it had done."
                 )
-            self._uncollected.discard(name)
-            self._jobs[name] = replace(job, touched=time.time())
-            return answer
+            rows[key] = replace(
+                row, uncollected=False, job=replace(row.job, touched=now)
+            )
+            return answer, {}, set()
+
+        with self._lock:
+            return self._ledger.change(collect)
 
     def take(self) -> "list[tuple[str, Answer]]":
         """Every answer that landed and has not been collected yet, as
@@ -573,7 +626,8 @@ class Sessions:
 
         Collecting through this TOUCHES each job exactly as
         :meth:`result` does, and marks it collected, so an answer is
-        taken once. A job whose delegate is asked again (``resume``)
+        taken once — by one caller, however many helpers share the
+        ledger. A job whose delegate is asked again (``resume``)
         records a new answer and appears again — and a resume DISCARDS
         the previous answer, exactly as it does for ``result``: a job
         resumed before its answer was read has nothing to take until
@@ -581,22 +635,25 @@ class Sessions:
         answer was discarded, and an expired one drops out with its
         branch.
         """
+        self._reconcile()
+        if not self._ready(self._ledger.rows()):
+            return []  # nothing to take: no change, and so no write
         now = time.time()
-        taken: list[tuple[str, Answer]] = []
+
+        def collect(rows: dict[str, JobRow], read: ReadAnswers) -> Any:
+            taken: list[tuple[str, Answer]] = []
+            for key in self._ready(rows):
+                row = rows[key]
+                answer = self._answer_of(row, read)
+                rows[key] = replace(
+                    row, uncollected=False, job=replace(row.job, touched=now)
+                )
+                if answer is not None:
+                    taken.append((key, answer))
+            return taken, {}, set()
+
         with self._lock:
-            names = sorted(
-                self._uncollected,
-                key=lambda n: (self._jobs[n].finished or 0.0, n),
-            )
-            for name in names:
-                self._uncollected.discard(name)
-                job = self._jobs.get(name)
-                answer = self._answers.get(name)
-                if job is None or answer is None or job.status == "expired":
-                    continue
-                self._jobs[name] = replace(job, touched=now)
-                taken.append((name, answer))
-        return taken
+            return self._ledger.change(collect)
 
     def outstanding(self) -> list[str]:
         """The jobs this session has not heard the end of: still
@@ -606,14 +663,15 @@ class Sessions:
         given while the child's own delegates are outstanding is the
         child waiting for them, not its answer (see ``SessionRunner``).
         """
-        with self._lock:
-            names = [
-                name
-                for name, job in self._jobs.items()
-                if job.status == "running"
-                or (name in self._uncollected and job.status != "expired")
-            ]
-            return sorted(names, key=lambda n: (self._jobs[n].started, n))
+        self._reconcile()
+        rows = self._ledger.rows()
+        names = [
+            name
+            for name, row in rows.items()
+            if row.job.status == "running"
+            or (row.uncollected and row.job.status != "expired")
+        ]
+        return sorted(names, key=lambda n: (rows[n].job.started, n))
 
     def wait(self, timeout: float | None = None) -> list[str]:
         """Block until an answer is waiting to be collected, or until no
@@ -625,29 +683,35 @@ class Sessions:
         list means there is nothing to wait for (no job running and
         none answered), or that ``timeout`` seconds passed first, or
         that the helper closed. A job cancelled while this waits stops
-        counting as running, so a wait on it alone ends.
+        counting as running, so a wait on it alone ends. On a shared
+        ledger, where another process may land an answer, the ledger is
+        read again every :data:`POLL` seconds.
         """
         deadline = None if timeout is None else time.monotonic() + timeout
-        with self._settled:
-            while True:
-                ready = self._ready_locked()
-                if ready or not self._waiting_locked():
+        while True:
+            self._reconcile()
+            with self._settled:
+                rows = self._ledger.rows()
+                ready = self._ready(rows)
+                if ready or not self._waiting_locked(rows):
                     return ready
                 left = None if deadline is None else deadline - time.monotonic()
                 if left is not None and left <= 0:
                     return []
-                self._settled.wait(left)
+                self._settled.wait(self._nap(left))
 
     async def await_ready(self, timeout: float | None = None) -> list[str]:
         """:meth:`wait`, from a coroutine: it awaits, and blocks nothing."""
         loop = asyncio.get_running_loop()
         deadline = None if timeout is None else loop.time() + timeout
         while True:
+            self._reconcile()
             event = asyncio.Event()
             watcher = (loop, event)
             with self._lock:
-                ready = self._ready_locked()
-                if ready or not self._waiting_locked():
+                rows = self._ledger.rows()
+                ready = self._ready(rows)
+                if ready or not self._waiting_locked(rows):
                     return ready
                 self._watchers.add(watcher)
             try:
@@ -655,9 +719,9 @@ class Sessions:
                 if left is not None and left <= 0:
                     return []
                 try:
-                    await asyncio.wait_for(event.wait(), left)
+                    await asyncio.wait_for(event.wait(), self._nap(left))
                 except asyncio.TimeoutError:
-                    return []
+                    pass  # look again: the deadline, or a shared ledger's poll
             finally:
                 with self._lock:
                     self._watchers.discard(watcher)
@@ -679,7 +743,10 @@ class Sessions:
                     yield pair
                 if closed:
                     return
-                await event.wait()
+                try:
+                    await asyncio.wait_for(event.wait(), self._nap(None))
+                except asyncio.TimeoutError:
+                    pass  # a shared ledger: look again
             finally:
                 with self._lock:
                     self._watchers.discard(watcher)
@@ -691,20 +758,28 @@ class Sessions:
         with self._lock:
             return self._closed
 
-    def _ready_locked(self) -> list[str]:
-        """The jobs with an answer waiting, in landing order. Under the
-        lock."""
+    def _nap(self, left: float | None) -> float | None:
+        """How long one wait for news may last: ``left``, or no longer
+        than :data:`POLL` on a shared ledger, where news from another
+        process wakes nobody here."""
+        if not self._ledger.shared:
+            return left
+        return POLL if left is None else min(left, POLL)
+
+    @staticmethod
+    def _ready(rows: dict[str, JobRow]) -> list[str]:
+        """The jobs with an answer waiting, in landing order."""
         ready = [
             name
-            for name in self._uncollected
-            if self._jobs[name].status != "expired" and name in self._answers
+            for name, row in rows.items()
+            if row.uncollected and row.answered and row.job.status != "expired"
         ]
-        return sorted(ready, key=lambda n: (self._jobs[n].finished or 0.0, n))
+        return sorted(ready, key=lambda n: (rows[n].job.finished or 0.0, n))
 
-    def _waiting_locked(self) -> bool:
+    def _waiting_locked(self, rows: dict[str, JobRow]) -> bool:
         """Whether there is anything to wait for: a job running, on a
         helper still open. Under the lock."""
-        running = any(job.status == "running" for job in self._jobs.values())
+        running = any(row.job.status == "running" for row in rows.values())
         return running and not self._closed
 
     def _notify_locked(self) -> None:
@@ -726,10 +801,10 @@ class Sessions:
         the same value as ``forked_at``, and this is how a caller that
         holds only the job name asks for it.
         """
-        with self._lock:
-            if name not in self._jobs:
-                raise SessionsError(self._unknown(name))
-            return self._base.get(name)
+        rows = self._ledger.rows()
+        if name not in rows:
+            raise SessionsError(self._unknown(name, rows))
+        return rows[name].base
 
     def cancel(self, name: str) -> Job:
         """Stop caring about job ``name``; returns the job.
@@ -750,15 +825,24 @@ class Sessions:
                 it unchanged. There is nothing to undo in the second case: the
                 helper writes nothing to the child's branch either way.
         """
+        self._reconcile()
+        now = time.time()
+
+        def stop(rows: dict[str, JobRow], read: ReadAnswers) -> Any:
+            key = self._resolve(name, rows)
+            row = rows.get(key)
+            if row is None:
+                raise SessionsError(self._unknown(key, rows))
+            if row.job.status != "running":
+                return (key, row.job, False), {}, set()
+            job = replace(row.job, status="cancelled", finished=now)
+            rows[key] = replace(row, job=job)
+            return (key, job, True), {}, set()
+
         with self._lock:
-            name = self._resolve(name)
-            job = self._jobs.get(name)
-            if job is None:
-                raise SessionsError(self._unknown(name))
-            if job.status != "running":
+            name, job, stopped = self._ledger.change(stop)
+            if not stopped:
                 return job
-            job = replace(job, status="cancelled", finished=time.time())
-            self._jobs[name] = job
             self._notify_locked()
             future = self._futures.get(name)
             token = self._busy.get(name)
@@ -780,6 +864,8 @@ class Sessions:
                 if token is not None:
                     self._release_locked(name, token)
                 child = self._children.pop(name, None)
+            if token is not None:
+                self._drop_lease(name, token)
             if child is not None:
                 try:
                     child.close()
@@ -801,20 +887,25 @@ class Sessions:
         has already taken: its branch is gone, and recording a flag
         over nothing would read as a promise this cannot make.
         """
-        with self._lock:
-            name = self._resolve(name)
-            job = self._jobs.get(name)
-            if job is None:
-                raise SessionsError(self._unknown(name))
-            if job.status == "expired":
+        now = time.time()
+
+        def mark(rows: dict[str, JobRow], read: ReadAnswers) -> Any:
+            key = self._resolve(name, rows)
+            row = rows.get(key)
+            if row is None:
+                raise SessionsError(self._unknown(key, rows))
+            if row.job.status == "expired":
                 raise BranchExpired(
-                    f"job {name!r} expired: its branch was already swept, so "
+                    f"job {key!r} expired: its branch was already swept, so "
                     "there is nothing to keep. Ask again (sessions ask) and "
                     "keep the new job while its answer is fresh."
                 )
-            job = replace(job, kept=True, touched=time.time())
-            self._jobs[name] = job
-            return job
+            job = replace(row.job, kept=True, touched=now)
+            rows[key] = replace(row, job=job)
+            return job, {}, set()
+
+        with self._lock:
+            return self._ledger.change(mark)
 
     def sweep(self, idle: float, *, min_age: float = 3600) -> list[str]:
         """Delete the branches of jobs idle for ``idle`` seconds;
@@ -838,12 +929,14 @@ class Sessions:
         the fork point is recorded here rather than read off the
         branch.
 
-        **Only this helper's own jobs.** A delegate's own delegates —
-        ``<child>.<pet>`` — belong to the helper the runner built for
-        that child, and are that embedder's to sweep. Ownership is
-        recorded by the embedder that asked, never inferred from the
-        dot in a name: a human may create ``foo.notes`` beside ``foo``,
-        and a sweep that deleted by prefix would take it.
+        **Only this session's own jobs**: the ones in its ledger, which
+        on a shared ledger includes jobs other helpers asked for it. A
+        delegate's own delegates — ``<child>.<pet>`` — are in that
+        child's ledger, and are the helper the runner built for it to
+        sweep. Ownership is what the ledger records, never inferred from
+        the dot in a name: a human may create ``foo.notes`` beside
+        ``foo``, and a sweep that deleted by prefix would take it. A run
+        in flight anywhere holds its child, cancelled or not.
 
         ``min_age`` is :meth:`Store.delete`'s grace period for the
         orphan commits a deleted branch leaves behind.
@@ -855,28 +948,44 @@ class Sessions:
                 "session was not opened from a store, so there is no store to "
                 "delete them from"
             )
-        cutoff = time.time() - idle
-        # One critical section for the whole sweep, deletion included:
-        # the branches are chosen, taken and marked without the table
-        # being read or written in between, so a resume cannot start on
-        # a branch this is about to delete and then be recorded over as
-        # expired.
-        with self._lock:
+        self._reconcile()
+        now = time.time()
+        cutoff = now - idle
+
+        def mark(rows: dict[str, JobRow], read: ReadAnswers) -> Any:
             names = sorted(
                 name
-                for name, job in self._jobs.items()
-                if job.status not in ("running", "expired")
+                for name, row in rows.items()
+                if row.job.status not in ("running", "expired")
                 and name not in self._busy
-                and not job.kept
-                and job.touched <= cutoff
+                and not row.held(now, self._orphan_after)
+                and not row.job.kept
+                and row.job.touched <= cutoff
             )
-            if not names:
-                return []
-            store.delete(names, min_age=min_age)
+            before = {name: replace(rows[name]) for name in names}
             for name in names:
-                self._answers.pop(name, None)
-                self._uncollected.discard(name)
-                self._jobs[name] = replace(self._jobs[name], status="expired")
+                row = rows[name]
+                rows[name] = replace(
+                    row, uncollected=False, job=replace(row.job, status="expired")
+                )
+            return before, {}, set()
+
+        # The rows are marked expired first and the branches deleted
+        # second, all in one critical section: once marked, no resume
+        # here or in another process starts on a branch this is about to
+        # delete. A delete that fails puts the rows back as they were.
+        with self._lock:
+            before = self._ledger.change(mark)
+            if not before:
+                return []
+            names = sorted(before)
+            try:
+                store.delete(names, min_age=min_age)
+            except BaseException:
+                self._ledger.change(partial(_unexpire, before))
+                raise
+            # The answers go with the branches they describe.
+            self._ledger.change(partial(_drop_answers, names))
             return names
 
     # -- lifecycle -----------------------------------------------------
@@ -901,6 +1010,7 @@ class Sessions:
         self._unlist()
         concurrent.futures.wait(self._pending_runs())
         self._pool.shutdown(wait=True)
+        self._stop_beating.set()
         self._close_children()
 
     async def aclose(self) -> None:
@@ -918,6 +1028,7 @@ class Sessions:
             except BaseException:  # noqa: BLE001 - closing waits, it does not judge
                 pass
         await asyncio.to_thread(self._pool.shutdown, wait=True)
+        self._stop_beating.set()
         self._close_children()
 
     def _pending_runs(self) -> list[Future]:
@@ -952,7 +1063,7 @@ class Sessions:
                 "its workers are joined and no new job can be asked"
             )
 
-    def _resolve(self, name: str) -> str:
+    def _resolve(self, name: str, rows: dict[str, JobRow]) -> str:
         """The job ``name`` means: itself when a job has that name,
         else the child this session scoped under it.
 
@@ -961,14 +1072,119 @@ class Sessions:
         it gave works wherever a job's name is taken, rather than
         costing it a refusal that lists the full one."""
         name = str(name).strip()
-        if name in self._jobs:
+        if name in rows:
             return name
         scoped = f"{self._ws.session}{SEPARATOR}{name}"
-        return scoped if scoped in self._jobs else name
+        return scoped if scoped in rows else name
 
-    def _unknown(self, name: str) -> str:
-        known = ", ".join(sorted(self._jobs)) or "none"
+    def _unknown(self, name: str, rows: dict[str, JobRow]) -> str:
+        known = ", ".join(sorted(rows)) or "none"
         return f"no job named {name!r} on session {self._ws.session!r} (have: {known})"
+
+    def _run_id(self, token: int) -> str:
+        """The ledger's id for this helper's run ``token``: unique across
+        processes, because the owner is."""
+        return f"{self._owner}.{token}"
+
+    def _answer_of(self, row: JobRow, read: ReadAnswers) -> Answer | None:
+        """The answer kept for ``row``'s run, if it has one."""
+        if not row.answered:
+            return None
+        cached = self._answer_cache.get(row.run)
+        if cached is None:
+            cached = read([row.run]).get(row.run)
+            if cached is not None:
+                self._answer_cache[row.run] = cached
+        return cached
+
+    def _elsewhere(self, row: JobRow | None, now: float) -> bool:
+        """Whether a run in another helper holds ``row``'s child."""
+        return (
+            row is not None
+            and row.owner != self._owner
+            and row.held(now, self._orphan_after)
+        )
+
+    def _reconcile(self) -> None:
+        """Report the runs whose lease lapsed: a job still ``running``
+        whose owner stopped renewing it becomes ``orphaned``, with an
+        answer saying so that is collected like any other, and the
+        child is free again. Only on a shared ledger, where another
+        process's runs can be found; never this helper's own, which it
+        renews while they run.
+
+        Not under the lock: it notifies waiters and calls
+        ``on_answer``."""
+        if not self._ledger.shared:
+            return
+        now = time.time()
+        if not any(self._lapsed(row, now) for row in self._ledger.rows().values()):
+            return
+
+        def orphan(rows: dict[str, JobRow], read: ReadAnswers) -> Any:
+            found: list[tuple[str, Answer]] = []
+            added: dict[str, Answer] = {}
+            for name, row in rows.items():
+                if not self._lapsed(row, now):
+                    continue
+                answer = _orphan_answer(name, row)
+                rows[name] = replace(
+                    row,
+                    job=replace(row.job, status="orphaned", finished=now),
+                    answered=True,
+                    uncollected=True,
+                    owner=None,
+                )
+                added[row.run] = answer
+                found.append((name, answer))
+            return found, added, set()
+
+        found = self._ledger.change(orphan)
+        if not found:
+            return
+        with self._lock:
+            self._notify_locked()
+        for name, answer in found:
+            self._tell(name, answer)
+
+    def _lapsed(self, row: JobRow, now: float) -> bool:
+        return (
+            row.job.status == "running"
+            and row.owner != self._owner
+            and not row.held(now, self._orphan_after)
+        )
+
+    def _beat(self) -> None:
+        """Renew the lease on every run this helper has in flight."""
+        with self._lock:
+            if not self._busy:
+                return
+        now = time.time()
+
+        def renew(rows: dict[str, JobRow], read: ReadAnswers) -> Any:
+            for name, row in rows.items():
+                if row.owner == self._owner:
+                    rows[name] = replace(row, beat=now)
+            return None, {}, set()
+
+        self._ledger.change(renew)
+
+    def _drop_lease(self, name: str, token: int) -> None:
+        """Give up the lease run ``token`` held on ``name``, if it still
+        holds it. Never raises: the run is over either way, and a lease
+        left behind lapses."""
+        run = self._run_id(token)
+
+        def drop(rows: dict[str, JobRow], read: ReadAnswers) -> Any:
+            row = rows.get(name)
+            if row is not None and row.run == run and row.owner == self._owner:
+                rows[name] = replace(row, owner=None)
+            return None, {}, set()
+
+        try:
+            self._ledger.change(drop)
+        except Exception:  # noqa: BLE001 - the lease lapses on its own
+            _logger.warning("sessions: could not release %s", name, exc_info=True)
 
     def _fork(
         self,
@@ -1063,6 +1279,7 @@ class Sessions:
         *,
         resuming: bool = False,
         runner: "SessionRunner | AsyncSessionRunner | None" = None,
+        source: str | None = None,
     ) -> "tuple[Job, Future]":
         """Reserve the job's branch, install the job, put it on a
         worker; returns the job as installed and its future.
@@ -1081,6 +1298,8 @@ class Sessions:
         has kept it — is READ HERE, in the section that installs the
         replacement, so a ``keep`` that lands while the resume is being
         prepared is not overwritten by a copy taken a moment earlier.
+        On a shared ledger the same section refuses a child whose run
+        another helper holds.
         """
         name = job.name
         with self._lock:
@@ -1090,22 +1309,36 @@ class Sessions:
             self._check_open()
             if name in self._busy:
                 raise SessionsError(self._still_running(name))
-            if resuming:
-                current = self._jobs.get(name)
-                if current is not None:
-                    job = replace(
-                        job, kept=current.kept, origin=job.origin or current.origin
+            token = self._token + 1
+            run = self._run_id(token)
+            now = time.time()
+
+            def install(rows: dict[str, JobRow], read: ReadAnswers) -> Any:
+                current = rows.get(name)
+                if self._elsewhere(current, now):
+                    raise SessionsError(self._still_running(name))
+                installed, at, src = job, base, source
+                if resuming and current is not None:
+                    installed = replace(
+                        job,
+                        kept=current.job.kept,
+                        origin=job.origin or current.job.origin,
                     )
-                base = self._base.get(name, base)
-            self._token += 1
-            token = self._busy[name] = self._token
-            self._jobs[name] = job
-            # The previous answer goes with its uncollected mark: a
-            # resumed job has nothing to take until the new one lands.
-            self._answers.pop(name, None)
-            self._uncollected.discard(name)
+                    at, src = current.base, current.source
+                # The previous answer goes with its uncollected mark: a
+                # resumed job has nothing to take until the new one lands.
+                gone = (
+                    {current.run} if current is not None and current.answered else set()
+                )
+                rows[name] = JobRow(
+                    installed, run, base=at, source=src, owner=self._owner, beat=now
+                )
+                return (installed, at), {}, gone
+
+            job, base = self._ledger.change(install)
+            self._token = token
+            self._busy[name] = token
             self._children[name] = child
-            self._base[name] = base
             # Scheduled in the same section, so a cancel never finds the
             # branch reserved without the run's future: both only
             # schedule, and the run itself starts by waiting on this lock.
@@ -1114,15 +1347,17 @@ class Sessions:
                 if _is_async(runner):
                     assert self._loop is not None
                     future = asyncio.run_coroutine_threadsafe(
-                        self._awork(name, job.task, budget, token, runner), self._loop
+                        self._awork(name, job.task, budget, token, runner, base),
+                        self._loop,
                     )
                 else:
                     future = self._pool.submit(
-                        self._work, name, job.task, budget, token, runner
+                        self._work, name, job.task, budget, token, runner, base
                     )
             except BaseException:
                 self._children.pop(name, None)
                 self._release_locked(name, token)
+                self._drop_lease(name, token)
                 raise
             self._futures[name] = future
         return job, future
@@ -1136,9 +1371,11 @@ class Sessions:
         )
 
     def _release(self, name: str, token: int) -> None:
-        """Give up a branch — if this run is the one still holding it."""
+        """Give up a branch — if this run is the one still holding it —
+        here and in the ledger."""
         with self._lock:
             self._release_locked(name, token)
+        self._drop_lease(name, token)
 
     def _release_locked(self, name: str, token: int) -> None:
         """:meth:`_release` for a caller already under the lock.
@@ -1164,15 +1401,17 @@ class Sessions:
         naming a different fork point is refused rather than quietly
         answered by the child at hand.
         """
+        rows = self._ledger.rows()
+        resume = self._resolve(resume, rows)
+        row = rows.get(resume)
         with self._lock:
-            resume = self._resolve(resume)
-            job = self._jobs.get(resume)
             # Whether a run is in flight, which is not what the job's
             # status says: ``cancel`` marks a job cancelled at once and
             # the runner it cannot interrupt goes on driving the child.
-            running = resume in self._busy
-        if job is None:
-            raise SessionsError(self._unknown(resume))
+            running = resume in self._busy or self._elsewhere(row, time.time())
+        if row is None:
+            raise SessionsError(self._unknown(resume, rows))
+        job = row.job
         if job.status == "expired":
             raise BranchExpired(
                 f"{resume!r} expired: its branch was swept, so there is "
@@ -1313,7 +1552,13 @@ class Sessions:
             return None
 
     def _work(
-        self, name: str, task: str, budget: Any, token: int, runner: Any
+        self,
+        name: str,
+        task: str,
+        budget: Any,
+        token: int,
+        runner: Any,
+        base: str | None = None,
     ) -> Answer:
         """The worker body: run, then land. Never raises.
 
@@ -1322,7 +1567,7 @@ class Sessions:
         runner's failure as ``failed`` with the exception's text, and a
         failure to land the answer as the answer plus what went wrong.
         """
-        extra = self._extra(name, runner)
+        extra = self._extra(runner, base)
         try:
             try:
                 out = runner.run(self._session_of(name), task, budget=budget, **extra)
@@ -1341,14 +1586,20 @@ class Sessions:
             self._release(name, token)
 
     async def _awork(
-        self, name: str, task: str, budget: Any, token: int, runner: Any
+        self,
+        name: str,
+        task: str,
+        budget: Any,
+        token: int,
+        runner: Any,
+        base: str | None = None,
     ) -> Answer:
         """:meth:`_work` for an async runner, on the helper's loop: the
         run awaits a slot (``max_workers``), and the landing, which does
         store work, runs on a thread. A cancel stops the run (see
         :meth:`cancel`); its answer is then discarded as any cancelled
         job's is. Never raises."""
-        extra = self._extra(name, runner)
+        extra = self._extra(runner, base)
         with self._lock:
             current = asyncio.current_task()
             if current is not None:
@@ -1371,14 +1622,13 @@ class Sessions:
                 self._tasks.pop(token, None)
             self._release(name, token)
 
-    def _extra(self, name: str, runner: Any) -> dict[str, Any]:
+    def _extra(self, runner: Any, base: str | None) -> dict[str, Any]:
         """The fork point, for a runner whose signature accepts it: an
         embedder's runner written without the parameter gets the call it
         was written for."""
         if not _accepts_forked_at(runner):
             return {}
-        with self._lock:
-            return {"forked_at": self._base.get(name)}
+        return {"forked_at": base}
 
     def _settle(self, name: str, task: str, answer: Answer, token: int) -> Answer:
         """Land the run's answer and announce it. Never raises: a failure
@@ -1410,6 +1660,10 @@ class Sessions:
             if token not in self._recorded:
                 return
             self._recorded.discard(token)
+        self._tell(name, answer)
+
+    def _tell(self, name: str, answer: Answer) -> None:
+        """Call ``on_answer``. Never raises."""
         callback = self.on_answer
         if callback is None:
             return
@@ -1437,17 +1691,23 @@ class Sessions:
         """
         with self._lock:
             child = self._children.pop(name, None)
-            base = self._base.get(name)
-            cancelled = self._jobs[name].status == "cancelled"
         if child is None:
             # a cancel freed the run before it began, and its handle with
             # it: the answer is discarded, as any cancelled job's is
             return answer
         try:
-            if cancelled:
-                # Discarded, and the branch left exactly as the
-                # delegate left it.
+            row = self._ledger.rows().get(name)
+            if (
+                row is None
+                or row.run != self._run_id(token)
+                or row.job.status != "running"
+            ):
+                # Cancelled (discarded, and the branch left exactly as
+                # the delegate left it), or no longer this run's to
+                # land: _record says which, and records nothing.
+                self._record(name, answer, token)
                 return answer
+            base = row.base
             self._commit_remainder(name, child)
             commit = self._landed(child)
             answer = replace(
@@ -1456,7 +1716,7 @@ class Sessions:
                 branch=child.session,
                 changed=self._changed(base, child),
                 uncommitted=self._uncommitted(child),
-                provenance=self._provenance(answer, child, name, base, commit),
+                provenance=self._provenance(answer, child, row, commit),
             )
             self._record(name, answer, token)
             return answer
@@ -1606,8 +1866,7 @@ class Sessions:
         self,
         answer: Answer,
         child: "Workspace",
-        name: str,
-        base: str | None,
+        row: JobRow,
         commit: str | None,
     ) -> dict:
         """Where the answer came from. The runner's own record (model,
@@ -1627,9 +1886,8 @@ class Sessions:
         session and ``session@commit`` has no honest session half for
         it.
         """
-        with self._lock:
-            job = self._jobs[name]
-        source = self._descends_from(job, base)
+        job = row.job
+        source = self._descends_from(row)
         hop = [source] if source else []
         if commit:
             hop.append(f"{child.session}@{commit}")
@@ -1660,45 +1918,130 @@ class Sessions:
         head = self._parent_head(reader)
         return head is not None and find(commit, head) == commit
 
-    def _descends_from(self, job: Job, base: str | None) -> str | None:
+    def _descends_from(self, row: JobRow) -> str | None:
         """The ref a job's answer descends FROM."""
-        if job.origin is not None:
+        if row.job.origin is not None:
             # what the ask resolved, not the name read again now: a tag
             # or session made or removed during the run would change it
-            with self._lock:
-                return self._sources.get(job.name, job.origin[1])
-        return f"{self._ws.session}@{base}" if base else None
+            return row.source or row.job.origin[1]
+        return f"{self._ws.session}@{row.base}" if row.base else None
 
     def _record(self, name: str, answer: Answer, token: int) -> None:
         """Store the answer and close the job out.
 
         Cancellation wins: a job the caller stopped caring about does
         not un-cancel because its runner finished a moment later. The
-        check and the write are one critical section, which is the
+        check and the write are one change to the ledger, which is the
         whole of the race — nothing is written to the child's branch,
         so there is nothing else for a cancel to be too late for.
+
+        So does losing the lease. A run lands its answer only while the
+        job's row still names it as the owner: a run that was orphaned
+        while it was slow (another helper found its lease lapsed and
+        reported the job) lands nothing, and its answer is logged and
+        dropped rather than written over that report.
         """
-        with self._lock:
-            job = self._jobs[name]
-            if job.status == "cancelled":
-                return
-            # Released with the answer, in the same critical section
-            # that records it: a caller that reads a finished status
-            # can give the child its next task at once, and nothing
-            # after this point touches the job's table rows.
-            self._release_locked(name, token)
-            self._answers[name] = answer
-            self._uncollected.add(name)
-            self._recorded.add(token)
-            self._notify_locked()
-            self._jobs[name] = replace(
-                job,
-                status=answer.status,
-                ref=answer.ref,
-                finished=time.time(),
-                changed=dict(answer.changed),
-                uncommitted=answer.uncommitted,
+        run = self._run_id(token)
+        now = time.time()
+
+        def land(rows: dict[str, JobRow], read: ReadAnswers) -> Any:
+            row = rows.get(name)
+            if row is None or row.run != run:
+                return "superseded", {}, set()
+            if row.job.status == "cancelled":
+                return "cancelled", {}, set()
+            if row.owner != self._owner or row.job.status != "running":
+                return "fenced", {}, set()
+            rows[name] = replace(
+                row,
+                job=replace(
+                    row.job,
+                    status=answer.status,
+                    ref=answer.ref,
+                    finished=now,
+                    changed=dict(answer.changed),
+                    uncommitted=answer.uncommitted,
+                ),
+                answered=True,
+                uncollected=True,
+                owner=None,
             )
+            return "recorded", {run: answer}, set()
+
+        with self._lock:
+            outcome = self._ledger.change(land)
+            if outcome == "recorded":
+                # Released with the answer, in the same critical section
+                # that records it: a caller that reads a finished status
+                # can give the child its next task at once.
+                self._release_locked(name, token)
+                self._answer_cache[run] = answer
+                self._recorded.add(token)
+                self._notify_locked()
+        if outcome in ("fenced", "superseded"):
+            _logger.warning(
+                "sessions: %s answered after its run lost the lease (the job was "
+                "reported orphaned); the answer is dropped: %r",
+                name,
+                answer,
+            )
+
+
+def _beat_while_open(
+    ref: "weakref.ref[Sessions]", stop: threading.Event, every: float
+) -> None:
+    """A shared ledger's heartbeat: renew the helper's leases every
+    ``every`` seconds until it closes, or nobody holds it any more. It
+    holds the helper weakly, so a helper dropped without a close is
+    not kept alive by its own heartbeat."""
+    while not stop.wait(every):
+        helper = ref()
+        if helper is None:
+            return
+        try:
+            helper._beat()
+        except Exception:  # noqa: BLE001 - the next beat tries again
+            _logger.warning("sessions: a lease renewal failed", exc_info=True)
+        del helper
+
+
+def _orphan_answer(name: str, row: JobRow) -> Answer:
+    """What the parent reads for a run whose lease lapsed."""
+    return Answer(
+        text=(
+            f"{name} stopped without answering: the process running it ended, "
+            "or stopped renewing its hold on the job, before it finished. Its "
+            "branch holds whatever it did by then."
+        ),
+        status="failed",
+        branch=name,
+        provenance={"orphaned": True, "started": row.job.started},
+    )
+
+
+def _unexpire(
+    before: "dict[str, JobRow]", rows: "dict[str, JobRow]", read: ReadAnswers
+) -> Any:
+    """Put rows a sweep marked back as they were, for a sweep whose
+    delete failed."""
+    for name, old in before.items():
+        row = rows.get(name)
+        if row is not None and row.run == old.run and row.job.status == "expired":
+            rows[name] = old
+    return None, {}, set()
+
+
+def _drop_answers(
+    names: "list[str]", rows: "dict[str, JobRow]", read: ReadAnswers
+) -> Any:
+    """Drop the answers of rows a sweep expired: their branches are gone."""
+    gone: set[str] = set()
+    for name in names:
+        row = rows.get(name)
+        if row is not None and row.job.status == "expired" and row.answered:
+            gone.add(row.run)
+            rows[name] = replace(row, answered=False)
+    return None, {}, gone
 
 
 # ======================================================================
@@ -1901,6 +2244,8 @@ def render_jobs(jobs: "list[Job]") -> str:
             # Pointing at `sessions result` here would name a verb that
             # refuses: the answer went with the branch.
             line += "  (branch swept; sessions ask to run it again)"
+        elif job.status == "orphaned":
+            line += f"  (its run stopped; sessions resume {job.name} to go on)"
         else:
             paths = sum(len(v) for v in job.changed.values())
             line += f"  ({paths} path(s); sessions result {job.name})"
@@ -1953,6 +2298,15 @@ def render_answer(answer: Answer) -> str:
     parent decides, in the terminal.
     """
     name = answer.branch or "the delegate"
+    if answer.provenance.get("orphaned"):
+        # No run finished, so nothing was landed or described: the
+        # branch is as the run left it, and resuming continues it.
+        return (
+            f"{answer.text.rstrip()}\n\n-- {name} orphaned\n"
+            f"next: ws-git diff {name} --stat (what it got done), then "
+            f'sessions ask with resume="{name}" to have it carry on, or '
+            "ask afresh"
+        )
     seed = answer.changed.get("seed", ())
     elsewhere = answer.changed.get("elsewhere", ())
     lines = [answer.text.rstrip(), "", f"-- {name} {answer.status} at {answer.ref}"]

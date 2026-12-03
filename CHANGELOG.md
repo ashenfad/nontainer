@@ -12,6 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`InboxStore`, the seam for where an inbox keeps its notes**: `MemoryInboxStore` (the default), `KvInboxStore` over any kvgit KV store, or one of your own via `Inbox(store=...)`.
 - **`Inbox.put(id=)` is idempotent**: a retry gets the note already there; a settled note's producer id is remembered for `settled_ttl` (`SETTLED_TTL`, seven days).
 - **Inbox attempts**: `inbox.attempt`, `begin()`, `claim()`, and `attempt=` on `drain`, `deliver_now`, `delivered`, `settle` and `requeue`; a claim races a tool result's delivery and each note goes to exactly one.
+- **A delegating session's job ledger can be kept in the store** (#239): `Sessions(ws, runner, ledger=store.ledger(ws.session))` keeps jobs, answers and what was collected across restarts and processes.
+- **Runs on a shared ledger hold leases**: a run whose process stops renewing its lease is reported with the new `orphaned` job status, and a late answer from it is dropped.
+- **`LedgerStore`, the seam for where `Sessions` keeps its jobs**: `MemoryLedgerStore` (the default), `KvLedgerStore` over any kvgit KV store, or one of your own.
 - **An inbox note may be an `event`** (`Inbox.put(text, kind="event", label=source)`): something outside the session reporting what happened, framed as untrusted data from its source rather than as the principal or the mechanism.
 
 ### Changed

@@ -23,7 +23,8 @@ primitives.
 ```python
 from nontainer.sessions import Sessions
 
-sessions = Sessions(ws, runner, *, budget=None, max_workers=4, chain=(), on_answer=None, loop=None)
+sessions = Sessions(ws, runner, *, budget=None, max_workers=4, chain=(), on_answer=None, loop=None,
+                    ledger=None, beat_every=30, orphan_after=300)
 sessions.ask(task, *, name=None, paths=None, inherit=None,
              fork_from=None, resume=None, wait=False, budget=None,
              runner=None) -> Job | Answer
@@ -303,11 +304,13 @@ naming the way forward, which is to ask again and `keep` the next one.
 `base(name)` still answers: the fork point is recorded in the job
 table, not read off the branch.
 
-**The sweep takes only this helper's own jobs.** A delegate's own
-delegates (`analyst.otter.finch`) belong to the helper the runner built
-for that child, and are that embedder's to sweep. Ownership is what an
-embedder recorded, never what a name looks like — a human may create
-`analyst.notes` beside `analyst`, and a sweep by prefix would take it.
+**The sweep takes only this session's own jobs**: the ones in its
+ledger, which on a [shared ledger](#the-job-table-a-ledger) includes
+jobs other helpers asked for it. A delegate's own delegates
+(`analyst.otter.finch`) are in that child's ledger, and are the helper
+the runner built for it to sweep. Ownership is what the ledger records,
+never what a name looks like — a human may create `analyst.notes`
+beside `analyst`, and a sweep by prefix would take it.
 
 ### `SessionRunner` (the loop seam)
 
@@ -398,7 +401,8 @@ serialization format every later verb takes.
 Job(name, task, status, ref, started, finished, touched, changed, kept,
     uncommitted, origin)
 # status: nontainer.JobStatus — running | answered | declined | capped
-#         | cancelled | failed | expired (its branch was swept)
+#         | cancelled | failed | orphaned (its run's process stopped;
+#         shared ledger only) | expired (its branch was swept)
 # touched: when the caller last dealt with it — what sweep() measures
 # origin: (the fork point as spelled, its commit) — None when the
 #         child was forked from the asking session
@@ -426,16 +430,50 @@ touched and `changed["elsewhere"]` is empty.** The grouping is a
 narrowing's answer, and an ungrouped delegate is not one that changed
 nothing.
 
-**The job table lives as long as the `Sessions` object.** It is
-process-local — nothing about a job is written to the store, so a
-restart, a second process, or a `Sessions` built fresh over the same
-workspace starts with no jobs and no answers. What survives is what
-the store holds: the child's branch, exactly as the delegate left it.
-`store.sessions()` lists it, `ws-git diff <branch>` and
-`ws.diff(...)` read it, `store.open(branch)` opens it, and
-`ws.index.merge` or `ws.take(branch, paths)` takes the work. So the recovery after
-a restart is the branch, never the job: an embedder that needs job
-records to outlive its process writes them where its own state lives.
+<a id="the-job-table-a-ledger"></a>
+**The job table is a ledger** (`nontainer.ledger`), and by default it
+lives as long as the `Sessions` object: nothing about a job is written
+to the store, so a restart or a helper built fresh starts with no jobs.
+What survives then is the child's branch, exactly as the delegate left
+it (`store.sessions()` lists it, `ws-git diff <branch>` reads it).
+
+`ledger=store.ledger(ws.session)` keeps the table in the store instead,
+beside its branches and outside every one, like a [shared
+inbox](api.md#a-shared-inbox):
+
+```python
+sessions = Sessions(ws, runner, ledger=store.ledger(ws.session))
+```
+
+A helper built later, in this process or another, then finds the same
+jobs, answers and collection state: an answer `take()` or `result()`
+collected once stays collected, across restarts and across every
+helper on the ledger. `sweep` takes what the ledger records, and
+deleting the session deletes its ledger.
+
+**Leases.** Once two processes see one job, neither can tell a run in
+flight elsewhere from one whose process died. So on a shared ledger a
+run holds a lease: its row names the helper running it and carries a
+beat it renews every `beat_every` seconds. A `running` job whose lease
+has gone `orphan_after` seconds without a beat is **orphaned**: the
+first helper to notice marks it so and records an answer saying what
+happened, which arrives as any answer does (`on_answer`, `take`,
+`answer_notes`), once, however many helpers notice. The branch holds
+whatever the run got done, and `ask(resume=name)` gives it a new turn
+there; nothing replays the lost run. A helper never orphans its own
+runs, and a child whose run another helper holds cannot be resumed
+until that run ends, cancelled or not.
+
+The lease is also a fencing token. A run lands its answer only while
+the job's row still names it, so a run that was merely slow (its
+process paused past `orphan_after`) and was orphaned meanwhile lands
+nothing: its answer is logged and dropped rather than written over
+the orphan report.
+
+`nontainer.ledger.LedgerStore` is the seam for a backend of an
+embedder's own, held to the contract in `tests/test_ledger.py`:
+`MemoryLedgerStore` is the default, `KvLedgerStore(kv, session)` keeps
+one in any kvgit key-value store.
 
 Declining and running out of budget **resolve**: the caller reads a
 status, never catches an exception. `JobRunning`, `BranchExpired` and

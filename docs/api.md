@@ -31,6 +31,7 @@ to import it from:
 | `nontainer.traces` | a stored conversation rendered as files: the neutral run shape, `TraceSource`, `Trace` ([below](#nontainertraces--a-conversation-rendered-as-files)) |
 | `nontainer.sessions` | `Sessions`, `until_settled`, `auntil_settled`, `Settled`, `answer_notes` ([Delegation](#delegation-nontainersessions)) |
 | `nontainer.inbox` | `Inbox`, `Note`, `render`, `split`; `InboxStore` and its two stores, `MemoryInboxStore` and `KvInboxStore` ([shared inbox](#a-shared-inbox)) |
+| `nontainer.ledger` | `LedgerStore`, where `Sessions` keeps its jobs, and its two stores, `MemoryLedgerStore` and `KvLedgerStore`; `JobRow`, `BEAT_EVERY`, `ORPHAN_AFTER` ([the job ledger](sessions.md#the-job-table-a-ledger)) |
 | `nontainer.compaction` | the `Fold` record, `record`, `folds`, `in_force`, and the helpers a loop may fold with |
 | `nontainer.conformance` | the harness corpus: `run`, `check`, `applies`, `Harness`; scenarios in `.corpus` and `.harness` ([extending.md](extending.md#a-harness--the-loop-that-drives-a-session)) |
 | `nontainer.adapters.agno_db` | `KvgitSessionDb`, `KvgitStoreDb`, `fork_session` — agno session storage over a store |
@@ -61,6 +62,7 @@ store.exists(session) -> bool
 store.fork(src, dst, *, at=None, inherit="full", paths=None, **open_kwargs) -> Workspace
 store.delete(sessions, *, min_age=3600) -> None
 store.inbox(session, **settings) -> Inbox  # the session's shared inbox
+store.ledger(session) -> KvLedgerStore     # its shared delegate ledger
 store.resolve(ref, *, root=None, **settings) -> Workspace   # frozen, at
                                           # session@commit; close it
 store.scratch(ref, name, **open_kwargs) -> Workspace   # a new session,
@@ -148,7 +150,8 @@ publication's, the read anchor) cannot be named for teardown; a
 publication goes with `unpublish`. It dispatches by backend to the
 layout `open` built —
 `kvgit` deletes the named branches from `<path>/kvgit`, and with each
-branch the session-scoped tags it owns and its shared inbox, leaving
+branch the session-scoped tags it owns, its shared inbox and its
+delegate ledger, leaving
 store-scoped tags alone, since that scope exists so a publication
 outlives its session;
 `agentfs` unlinks the `<path>/<session>.db` files. Plural because a
@@ -2879,8 +2882,11 @@ in [sessions.md](sessions.md). The surface:
 ```python
 Sessions(ws, runner, *, budget=None, max_workers=4, chain=(),
          on_answer=None,            # (name, answer) once each lands; settable
-         loop=None)                 # an async runner's loop; default: the one
+         loop=None,                 # an async runner's loop; default: the one
                                     # the helper is built in
+         ledger=None,               # store.ledger(ws.session): jobs that outlive
+                                    # the helper; default in memory
+         beat_every=30, orphan_after=300)   # a shared ledger's leases
 helper.ask(task, *, name=None, paths=None, inherit=None, fork_from=None,
            resume=None, wait=False, budget=None,
            runner=None) -> Job | Answer   # runner: this job's, not the helper's
@@ -2893,6 +2899,7 @@ await helper.await_ready(timeout=None) -> list[str]
 async for name, answer in helper.answers(): ...   # each as it lands, until closed
 helper.cancel(name) -> Job   # answer discarded; an async run is stopped too
 helper.keep(name); helper.base(name); helper.sweep(idle, *, min_age=3600)
+helper.ledger -> LedgerStore # where its jobs are kept
 helper.closed -> bool        # close() has begun; waits on it end at once
 helper.close(); await helper.aclose()
 Sessions.of(ws) -> Sessions | None    # the helper open over ws, the latest built

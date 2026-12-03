@@ -62,9 +62,14 @@ def age(sessions, name, seconds):
     wants an old job either sleeps or says when the job was last
     touched. This says it.
     """
-    with sessions._lock:
-        job = sessions._jobs[name]
-        sessions._jobs[name] = replace(job, touched=time.time() - seconds)
+    then = time.time() - seconds
+
+    def rewind(rows, read):
+        row = rows[name]
+        rows[name] = replace(row, job=replace(row.job, touched=then))
+        return None, {}, set()
+
+    sessions.ledger.change(rewind)
 
 
 def test_a_finished_unkept_job_past_idle_is_swept(parent, store):
