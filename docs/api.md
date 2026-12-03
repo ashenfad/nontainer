@@ -3086,9 +3086,12 @@ Each note is framed with one line naming who is speaking. `kind`
 is `"principal"` — whoever this session works for, the person at the
 keyboard for a top-level session and the parent for a delegate — or
 `"mechanism"`, the machinery around the agent, which is framed as
-evidence rather than instruction. Text inside a tool result reads as
-the tool's output unless something says otherwise, and the two carry
-different authority.
+evidence rather than instruction — or `"event"`, something outside the
+session reporting what happened (a webhook, a schedule, a file
+arriving), framed as data from its source (`label`) and no one's
+instruction. Text inside a tool result reads as the tool's output
+unless something says otherwise, and the three carry different
+authority.
 
 `nontainer.inbox.split(text) -> (bare result, rendered notes)` is how an embedder
 strips the block from a transcript or exempts it from tool-result

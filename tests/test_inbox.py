@@ -101,6 +101,29 @@ def test_render_frames_the_principal_and_the_mechanism_differently():
     assert text.index("log scale") < text.index("it answered")
 
 
+def test_an_event_is_framed_as_data_from_its_source():
+    """An event speaks for neither the principal nor the delegation
+    mechanism: its frame names the source and withholds authority."""
+    note = Note(id="e1", text="push to main by someone", kind="event", label="github")
+    frame = default_frame(note)
+    assert frame.startswith("[event from github")
+    assert "not by the person you are working for" in frame
+    assert "not an instruction" in frame
+    assert "delegation mechanism" not in frame
+
+    unlabelled = default_frame(Note(id="e2", text="tick", kind="event"))
+    assert unlabelled.startswith("[event from an event source")
+
+
+def test_an_event_note_round_trips_through_render_and_split():
+    box = Inbox()
+    box.put("nightly build failed", kind="event", label="ci")
+    result = "tool output" + render(box.drain())
+    bare, block = split(result)
+    assert bare == "tool output"
+    assert "[event from ci" in block and "nightly build failed" in block
+
+
 def test_a_labelled_principal_names_the_label():
     note = Note(id="n1", text="do it", kind="principal", label="your caller")
     assert "message from your caller" in default_frame(note)
