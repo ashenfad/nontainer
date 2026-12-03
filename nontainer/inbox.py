@@ -529,6 +529,9 @@ class Inbox:
         #: (monotonic): the ones it renews while within ``max_hold``,
         #: and never recovers.
         self._held: dict[str, float] = {}
+        #: Notified after every change this object makes, so a
+        #: :meth:`wait` in this process hears a put at once.
+        self._news = threading.Condition()
         self._beating = False
         self._beat_lock = threading.Lock()
 
@@ -611,7 +614,11 @@ class Inbox:
             forget(rows, removed)
             return result, added, (removed | forgotten) - set(added)
 
-        return self.store.change(change)
+        try:
+            return self.store.change(change)
+        finally:
+            with self._news:
+                self._news.notify_all()
 
     def _notes(self, rows: "Iterable[InboxRow]") -> list[Note]:
         """The notes behind ``rows``, in their order."""
@@ -675,6 +682,43 @@ class Inbox:
             self.recover()
             rows = self.store.rows()
         return self._notes(r for r in rows if r.state == _PENDING)
+
+    def wait(
+        self, timeout: "float | None" = None, *, poll: float = 0.5
+    ) -> "list[Note]":
+        """Block until a note is pending, or ``timeout`` seconds pass;
+        returns what is pending (``[]`` on a timeout). Delivers nothing.
+
+        A put through this object wakes it at once. Notes another
+        process puts on a shared store wake nobody here, so the store is
+        read again every ``poll`` seconds; an embedder with a push
+        channel of its own (PostgreSQL's LISTEN, a message bus) can wait
+        on that and call :meth:`pending` instead."""
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while True:
+            # Read under the condition: a change notifies under it too,
+            # so a put between this read and the wait below still wakes
+            # the wait.
+            with self._news:
+                found = self.pending()
+                if found:
+                    return found
+                left = None if deadline is None else deadline - time.monotonic()
+                if left is not None and left <= 0:
+                    return []
+                nap = left
+                if self.store.shared:
+                    nap = poll if left is None else min(left, poll)
+                self._news.wait(nap)
+
+    async def await_pending(
+        self, timeout: "float | None" = None, *, poll: float = 0.5
+    ) -> "list[Note]":
+        """:meth:`wait`, from a coroutine: it waits on a thread, so the
+        loop is not blocked."""
+        import asyncio
+
+        return await asyncio.to_thread(self.wait, timeout, poll=poll)
 
     def withdraw(self, note_id: str) -> bool:
         """Drop a pending note; ``True`` when it was still pending.

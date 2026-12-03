@@ -2402,33 +2402,52 @@ def until_settled(
     ``poll`` seconds, since a note from the delegate's caller counts too;
     then it wakes the delegate to read what came.
 
-    ``max_wakes`` bounds the woken turns. Once they are spent it stops
-    waiting and returns the last reply, with what was left outstanding:
-    :attr:`Settled.text` names the unread delegates. A ``sessions`` that
-    closes while its delegates still run ends the wait the same way.
+    What wakes it is :class:`nontainer.wake.Wake`'s policy, with
+    ``max_wakes`` as the budget and no refill: a delegate's principal is
+    its parent, so every woken turn counts, a note from the parent's
+    included. Once they are spent it stops waiting and returns the last
+    reply, with what was left outstanding: :attr:`Settled.text` names the
+    unread delegates. A ``sessions`` that closes while its delegates
+    still run ends the wait the same way.
 
     What else a turn is (nudges, what counts as a reply, budgets) is the
     runner's: this is only the waiting every runner needs, done once.
     """
+    from .wake import Message, Spent, Wake, Woken
+
+    policy = Wake(max_wakes, refill=False)
     reply = run_turn(prompt)
     wakes = 0
     while True:
-        pending = bool(inbox is not None and inbox.pending())
-        outstanding = sessions.outstanding() if sessions is not None else []
-        if not pending and not outstanding:
-            return Settled(reply, wakes)
-        if wakes >= max_wakes:
-            return _spent(reply, wakes, outstanding, inbox)
         ready = sessions.wait(timeout=0) if sessions is not None else []
-        if not pending and not ready:
-            assert sessions is not None
-            if sessions.closed:
-                # Nothing will come: a closed helper's waits end at once.
-                return _spent(reply, wakes, outstanding, inbox)
-            sessions.wait(timeout=poll)
+        decision = policy.next(inbox, answers_waiting=bool(ready))
+        if isinstance(decision, (Message, Woken)):
+            reply = run_turn(None)
+            wakes += 1
             continue
-        reply = run_turn(None)
-        wakes += 1
+        outstanding = sessions.outstanding() if sessions is not None else []
+        if isinstance(decision, Spent):
+            return _spent(reply, wakes, outstanding, inbox)
+        if not outstanding:
+            return Settled(reply, wakes)
+        assert sessions is not None
+        if policy.left == 0 or sessions.closed:
+            # Nothing that comes could wake it: spent, or a closed
+            # helper, whose waits end at once.
+            return _spent(reply, wakes, outstanding, inbox)
+        _nap(sessions, inbox, poll)
+
+
+def _nap(sessions: "Sessions", inbox: "Inbox | None", poll: float) -> None:
+    """Wait up to ``poll`` seconds for news: an answer, while a delegate
+    runs; otherwise a note (what is outstanding is then an answer a turn
+    elsewhere is reading)."""
+    if any(job.status == "running" for job in sessions.list()):
+        sessions.wait(timeout=poll)
+    elif inbox is not None:
+        inbox.wait(timeout=poll)
+    else:
+        time.sleep(poll)
 
 
 async def auntil_settled(
@@ -2442,24 +2461,32 @@ async def auntil_settled(
 ) -> Settled:
     """:func:`until_settled`, from a coroutine: ``run_turn`` is awaited,
     and so is the wait for an answer."""
+    from .wake import Message, Spent, Wake, Woken
+
+    policy = Wake(max_wakes, refill=False)
     reply = await run_turn(prompt)
     wakes = 0
     while True:
-        pending = bool(inbox is not None and inbox.pending())
-        outstanding = sessions.outstanding() if sessions is not None else []
-        if not pending and not outstanding:
-            return Settled(reply, wakes)
-        if wakes >= max_wakes:
-            return _spent(reply, wakes, outstanding, inbox)
         ready = sessions.wait(timeout=0) if sessions is not None else []
-        if not pending and not ready:
-            assert sessions is not None
-            if sessions.closed:
-                return _spent(reply, wakes, outstanding, inbox)
-            await sessions.await_ready(timeout=poll)
+        decision = policy.next(inbox, answers_waiting=bool(ready))
+        if isinstance(decision, (Message, Woken)):
+            reply = await run_turn(None)
+            wakes += 1
             continue
-        reply = await run_turn(None)
-        wakes += 1
+        outstanding = sessions.outstanding() if sessions is not None else []
+        if isinstance(decision, Spent):
+            return _spent(reply, wakes, outstanding, inbox)
+        if not outstanding:
+            return Settled(reply, wakes)
+        assert sessions is not None
+        if policy.left == 0 or sessions.closed:
+            return _spent(reply, wakes, outstanding, inbox)
+        if any(job.status == "running" for job in sessions.list()):
+            await sessions.await_ready(timeout=poll)
+        elif inbox is not None:
+            await inbox.await_pending(timeout=poll)
+        else:
+            await asyncio.sleep(poll)
 
 
 def _spent(

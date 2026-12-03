@@ -282,6 +282,34 @@ def test_a_delegate_is_woken_by_an_answer_note(store, parent):
     assert settled.reply == "read it" and seen == ["did polish"]
 
 
+def test_settling_waits_out_an_answer_another_turn_is_reading(store, parent):
+    """An answer delivered under another attempt is outstanding until
+    that turn settles it, with no delegate running to wait on: the loop
+    waits on the inbox rather than spinning."""
+    inbox = Inbox()
+    with Sessions(parent, Echo(store), inbox=inbox) as helper:
+        job = helper.ask("polish")
+        landed(helper, job.name)
+        elsewhere = Inbox(store=inbox.store)
+        elsewhere.drain()  # another turn is reading the answer
+        looks = []
+        real = helper.outstanding
+
+        def counted():
+            looks.append(1)
+            return real()
+
+        helper.outstanding = counted
+        threading.Timer(0.3, elsewhere.settle).start()
+        started = time.monotonic()
+        settled = until_settled(
+            lambda prompt: "done", helper, inbox, prompt="go", poll=0.05
+        )
+    assert settled.reply == "done" and settled.wakes == 0
+    assert time.monotonic() - started >= 0.3
+    assert len(looks) < 30  # a wait each look, not a spin
+
+
 def test_an_inbox_is_the_sessions_own(store, parent):
     with pytest.raises(SessionsError, match="store.inbox\\('analyst'\\)"):
         Sessions(parent, Echo(store), inbox=store.inbox("someone-else"))

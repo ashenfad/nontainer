@@ -386,8 +386,11 @@ inbox every half second, since a note counts too) and runs a woken
 turn, `run_turn(None)`, which the runner opens with `turn.opening()`
 (`await turn.aopening()` from a coroutine): the inbox's notes and the
 answers its sources hand over, rendered. Once nothing is pending, the
-last reply is the answer. `max_wakes` bounds the woken turns, and when
-they run out it answers with what it has: `Settled.unread` names the
+last reply is the answer. `max_wakes` bounds the woken turns, a
+parent's note included (the loop runs the [wake
+policy](api.md#the-wake-policy) with no refill), and when they run out,
+or when nothing that could still come would wake it, it answers with
+what it has: `Settled.unread` names the
 delegates not yet heard from, and `Settled.text` says so in the answer.
 A helper that closes while its delegates still run ends the wait the
 same way. `Settled` holds the last `reply`, the `wakes` taken, the

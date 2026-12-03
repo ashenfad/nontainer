@@ -31,6 +31,7 @@ to import it from:
 | `nontainer.traces` | a stored conversation rendered as files: the neutral run shape, `TraceSource`, `Trace` ([below](#nontainertraces--a-conversation-rendered-as-files)) |
 | `nontainer.sessions` | `Sessions`, `until_settled`, `auntil_settled`, `Settled`, `answer_notes` ([Delegation](#delegation-nontainersessions)) |
 | `nontainer.inbox` | `Inbox`, `Note`, `render`, `split`; `InboxStore` and its two stores, `MemoryInboxStore` and `KvInboxStore` ([shared inbox](#a-shared-inbox)) |
+| `nontainer.wake` | `Wake`, the wake policy for what a session does once a turn ends, and its decisions `Idle`, `Message`, `Woken`, `Spent` ([the wake policy](#the-wake-policy)) |
 | `nontainer.ledger` | `LedgerStore`, where `Sessions` keeps its jobs, and its two stores, `MemoryLedgerStore` and `KvLedgerStore`; `JobRow`, `BEAT_EVERY`, `ORPHAN_AFTER` ([the job ledger](sessions.md#the-job-table-a-ledger)) |
 | `nontainer.compaction` | the `Fold` record, `record`, `folds`, `in_force`, and the helpers a loop may fold with |
 | `nontainer.conformance` | the harness corpus: `run`, `check`, `applies`, `Harness`; scenarios in `.corpus` and `.harness` ([extending.md](extending.md#a-harness--the-loop-that-drives-a-session)) |
@@ -2925,7 +2926,44 @@ is made from.
 `until_settled` runs a delegate's turns (`run_turn(None)` is a woken
 turn, opened with `turn.opening()`) until neither its own delegates nor
 a note in its inbox is outstanding, within `max_wakes` or until the
-helper closes.
+helper closes. It is built on the [wake policy](#the-wake-policy), with
+`max_wakes` as a budget no note refills.
+
+<a id="the-wake-policy"></a>
+### The wake policy (`nontainer.wake`)
+
+What a session does once a turn ends, decided from its inbox without a
+loop: the embedder runs the turn it is told to.
+
+```python
+wake = Wake(budget=10, *, refill=True)   # budget 0: waking off
+wake.heard()                  # the principal spoke: on again, budget refilled
+wake.ended(status)            # cancelled / failed / interrupted turns waking off
+decision = wake.next(inbox, *, answers_waiting=False)
+# Idle()                      nothing waiting, or waking is off
+# Message(notes)              the principal said something: the next turn's
+#                             message (.text), answers first; refills the budget
+# Woken(notes)                answers or events alone: a woken turn, one of the
+#                             budget's
+# Spent(notes, say)           budget gone; say is true once per refill
+```
+
+The rules are the ones a studio lands on: a message from the principal
+(the person, or a delegate's parent) starts the next turn and refills
+the budget; delegate answers and events alone wake the agent, at most
+`budget` times before the principal speaks; and a turn that did not
+complete stays stopped, queued messages included, until the principal
+speaks again. Deciding delivers nothing; the turn that follows does,
+opening with `turn.opening()`, which settles the notes with the turn.
+`refill=False` is for a principal that is not a person: every turn
+counts, so nothing that keeps leaving notes keeps the loop going.
+`answers_waiting` counts answers outside the inbox, from a helper built
+without one.
+
+`inbox.wait(timeout)` blocks until a note is pending, which is how an
+idle session hears there is something to decide: a put through the
+same object wakes it at once, and a shared store is read again every
+`poll` seconds, since another process's put wakes nobody here.
 
 ## Errors (`nontainer`)
 
@@ -3097,6 +3135,8 @@ inbox.attempt -> str                       # the current attempt (below)
 inbox.begin(attempt=None) -> str           # requeue the current one, start another
 inbox.claim() -> (attempt, notes)          # pending notes into a fresh attempt
 inbox.recover() -> int                     # abandoned deliveries back to the front
+inbox.wait(timeout=None, *, poll=0.5) -> list[Note]   # until something is pending
+await inbox.await_pending(timeout=None, *, poll=0.5)
 inbox.render(notes) -> str                 # with this inbox's frame
 inbox.announce(notes, *, allow_async)      # tells on_delivered
 inbox.on_delivered = lambda notes: ...     # awaited by adeliver / aopening if awaitable
