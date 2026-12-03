@@ -43,13 +43,16 @@ import json
 import logging
 import re
 import secrets
+import threading
 import time
+import weakref
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal, Protocol, runtime_checkable
 
 from ._kvdoc import KvDocument, MemoryDocument, compact_json, drop_prefixes
 from .errors import WorkspaceError
+from .ledger import BEAT_EVERY, ORPHAN_AFTER
 from .protocol import Answer
 
 _logger = logging.getLogger(__name__)
@@ -247,7 +250,8 @@ class InboxRow:
     """The attempt a delivered note belongs to; ``None`` otherwise."""
 
     at: float
-    """When the note last changed state, unix epoch seconds."""
+    """When the note last changed state, unix epoch seconds; for a
+    delivered note, when its attempt's holder last renewed it."""
 
     named: bool
     """Whether its producer chose the id, which then outlives settling
@@ -455,6 +459,16 @@ class Inbox:
     what is pending into a fresh attempt without touching the current
     one: the host's half of a race with a tool result, where each note
     goes to exactly one of them.
+
+    **Leases.** A turn can die with notes delivered under its attempt:
+    its process crashed, and nothing will settle or requeue them. So an
+    inbox object holds the attempts it delivers under, and on a shared
+    store renews them every ``beat_every`` seconds while it does. A
+    delivery whose attempt nobody renewed for ``orphan_after`` seconds is
+    abandoned, and :meth:`recover` puts it back at the front of the
+    queue; on a shared store :meth:`drain`, :meth:`claim` and
+    :meth:`pending` do that themselves. A note is then delivered again
+    rather than lost, even if the dead turn's model had read it.
     """
 
     def __init__(
@@ -464,6 +478,8 @@ class Inbox:
         on_delivered: "Callable[[list[Note]], Any] | None" = None,
         settled_ttl: float = SETTLED_TTL,
         store: "InboxStore | None" = None,
+        beat_every: float = BEAT_EVERY,
+        orphan_after: float = ORPHAN_AFTER,
     ) -> None:
         """``frame`` replaces the default one-line framing (see
         :func:`default_frame`). ``on_delivered`` is called with the
@@ -475,14 +491,27 @@ class Inbox:
         brings its own. ``settled_ttl`` is how long a settled note
         whose id its producer chose is remembered (:data:`SETTLED_TTL`).
         ``store`` is where the notes are kept (:class:`InboxStore`);
-        this process's memory unless one is given.
+        this process's memory unless one is given. ``beat_every`` and
+        ``orphan_after`` are the leases on deliveries (see above).
         """
+        if not 0 < beat_every < orphan_after:
+            raise ValueError(
+                f"beat_every ({beat_every}) must be positive and shorter than "
+                f"orphan_after ({orphan_after}), or every lease lapses between beats"
+            )
         self.frame = frame
         self.on_delivered = on_delivered
         self.settled_ttl = settled_ttl
         self.store: InboxStore = store if store is not None else MemoryInboxStore()
+        self.beat_every = beat_every
+        self.orphan_after = orphan_after
         self._attempt = _mint("a")
         self._async_callback_warned = False
+        #: The attempts this object has delivered under and not yet
+        #: settled or requeued: the ones it renews, and never recovers.
+        self._held: set[str] = set()
+        self._beating = False
+        self._beat_lock = threading.Lock()
 
     @classmethod
     def shared(
@@ -493,6 +522,8 @@ class Inbox:
         frame: "Callable[[Note], str] | None" = None,
         on_delivered: "Callable[[list[Note]], Any] | None" = None,
         settled_ttl: float = SETTLED_TTL,
+        beat_every: float = BEAT_EVERY,
+        orphan_after: float = ORPHAN_AFTER,
     ) -> Inbox:
         """The inbox ``name`` in ``kv``, a kvgit key-value store (its
         ``Disk`` keeps it in SQLite, its ``Postgres`` in PostgreSQL):
@@ -508,6 +539,8 @@ class Inbox:
             on_delivered=on_delivered,
             settled_ttl=settled_ttl,
             store=KvInboxStore(kv, name),
+            beat_every=beat_every,
+            orphan_after=orphan_after,
         )
 
     @property
@@ -614,8 +647,13 @@ class Inbox:
         return self._change(decide)
 
     def pending(self) -> "list[Note]":
-        """Queued and not yet delivered, in arrival order."""
-        return self._notes(r for r in self.store.rows() if r.state == _PENDING)
+        """Queued and not yet delivered, in arrival order. On a shared
+        store, an abandoned delivery is recovered first, so it counts."""
+        rows = self.store.rows()
+        if self.store.shared and self._abandoned(rows, time.time()):
+            self.recover()
+            rows = self.store.rows()
+        return self._notes(r for r in rows if r.state == _PENDING)
 
     def withdraw(self, note_id: str) -> bool:
         """Drop a pending note; ``True`` when it was still pending.
@@ -648,11 +686,14 @@ class Inbox:
         this runs on every tool call the agent makes.
         """
         to = attempt if attempt is not None else self._attempt
+        lazy = self.store.shared
 
         def decide(
             rows: list[InboxRow],
             read: Read,
         ) -> tuple[list[Note], dict[str, Note], set[str]]:
+            if lazy:
+                _to_front(rows, self._abandoned(rows, time.time()))
             # The bodies are read inside the change, not after it: once
             # the rows are written, another caller may settle these
             # notes and forget their bodies before a later read, and a
@@ -670,7 +711,10 @@ class Inbox:
                 taken.append(note)
             return taken, {}, set()
 
-        return self._change(decide)
+        taken = self._change(decide)
+        if taken:
+            self._hold(to)
+        return taken
 
     def claim(self) -> "tuple[str, list[Note]]":
         """Take every pending note into a fresh attempt; returns that
@@ -736,7 +780,9 @@ class Inbox:
             rows.append(InboxRow(note.id, _DELIVERED, to, note.created, False))
             return note, {note.id: note}, set()
 
-        return self._change(decide)
+        made = self._change(decide)
+        self._hold(to)
+        return made
 
     def delivered(self, *, attempt: "str | None" = None) -> "list[Note]":
         """Delivered but not yet settled, in queue order: every
@@ -766,6 +812,7 @@ class Inbox:
             return None, {}, set()
 
         self._change(decide)
+        self._held.discard(of)
 
     def restore(self, notes: "list[Note]") -> None:
         """Put these just-delivered notes back at the head of the queue.
@@ -806,7 +853,77 @@ class Inbox:
             _to_front(rows, ids)
             return len(ids), {}, set()
 
+        moved = self._change(decide)
+        self._held.discard(of)
+        return moved
+
+    def recover(self) -> int:
+        """Put every abandoned delivery back at the FRONT of the queue;
+        returns how many notes moved.
+
+        A delivery is abandoned when its attempt is not one this object
+        holds and nobody has renewed it for ``orphan_after`` seconds: the
+        turn that took it died before settling or requeueing, and no
+        process will. Its notes go back ahead of anything queued since,
+        as a requeue's do, and are delivered again. On a shared store,
+        :meth:`drain`, :meth:`claim` and :meth:`pending` recover as they
+        go; on one in memory, where nothing renews a lease, only a call
+        to this does.
+        """
+
+        def decide(
+            rows: list[InboxRow], read: Read
+        ) -> tuple[int, dict[str, Note], set[str]]:
+            ids = self._abandoned(rows, time.time())
+            _to_front(rows, ids)
+            return len(ids), {}, set()
+
         return self._change(decide)
+
+    def _abandoned(self, rows: "list[InboxRow]", now: float) -> "list[str]":
+        """The ids delivered under an attempt nobody holds any more."""
+        held = set(self._held)
+        return [
+            row.id
+            for row in rows
+            if row.state == _DELIVERED
+            and row.attempt not in held
+            and now - row.at >= self.orphan_after
+        ]
+
+    def _hold(self, attempt: str) -> None:
+        """Hold ``attempt``: renew its deliveries while this object lives,
+        on a shared store, where another process could recover them."""
+        self._held.add(attempt)
+        if not self.store.shared:
+            return
+        with self._beat_lock:
+            if self._beating:
+                return
+            self._beating = True
+        threading.Thread(
+            target=_beat_while_alive,
+            args=(weakref.ref(self), self.beat_every),
+            name="nontainer-inbox-beat",
+            daemon=True,
+        ).start()
+
+    def _beat(self) -> None:
+        """Renew every delivery under an attempt this object holds."""
+        held = set(self._held)
+        if not held:
+            return
+
+        def decide(
+            rows: list[InboxRow], read: Read
+        ) -> tuple[None, dict[str, Note], set[str]]:
+            now = time.time()
+            for row in rows:
+                if row.state == _DELIVERED and row.attempt in held:
+                    row.at = now
+            return None, {}, set()
+
+        self._change(decide)
 
     def render(self, notes: "list[Note]") -> str:
         """:func:`render`, with this inbox's framing applied."""
@@ -850,6 +967,23 @@ class Inbox:
                 "tool entrypoints are async)."
             )
         return None
+
+
+def _beat_while_alive(ref: "weakref.ref[Inbox]", every: float) -> None:
+    """A shared inbox object's heartbeat: renew its deliveries every
+    ``every`` seconds for as long as anyone holds the object. It holds
+    the object weakly, so an inbox dropped is not kept alive by it, and
+    its deliveries lapse."""
+    while True:
+        time.sleep(every)
+        inbox = ref()
+        if inbox is None:
+            return
+        try:
+            inbox._beat()
+        except Exception:  # noqa: BLE001 - the next beat tries again
+            _logger.warning("inbox: a lease renewal failed", exc_info=True)
+        del inbox
 
 
 def _to_front(rows: list[InboxRow], ids: "list[str]") -> None:

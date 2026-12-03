@@ -3082,7 +3082,8 @@ pending, for the embedder to start the next turn with. `tk.inbox` is an
 `Inbox` (`nontainer.inbox`, no agno import) unless one is passed in:
 
 ```python
-inbox = Inbox(*, frame=None, on_delivered=None, settled_ttl=SETTLED_TTL, store=None)
+inbox = Inbox(*, frame=None, on_delivered=None, settled_ttl=SETTLED_TTL, store=None,
+              beat_every=30, orphan_after=300)   # leases on deliveries (below)
 note = inbox.put(text, *, id=None, kind="principal", label="", job=None, answer=None)
                                            # id=: a retry returns the note already there
 inbox.deliver_now(text, *, kind=..., label=..., job=None, answer=None,
@@ -3094,6 +3095,7 @@ inbox.restore(notes)                       # just-drained notes back to the queu
 inbox.attempt -> str                       # the current attempt (below)
 inbox.begin(attempt=None) -> str           # requeue the current one, start another
 inbox.claim() -> (attempt, notes)          # pending notes into a fresh attempt
+inbox.recover() -> int                     # abandoned deliveries back to the front
 inbox.render(notes) -> str                 # with this inbox's frame
 inbox.announce(notes, *, allow_async)      # tells on_delivered
 inbox.on_delivered = lambda notes: ...     # awaited by adeliver / aopening if awaitable
@@ -3124,6 +3126,20 @@ ends claims it, then makes the claim current with `begin(attempt)`
 when that turn starts (so the turn's end settles it), or hands it back
 with `requeue(attempt=...)`. A tool result delivering at the same
 moment races the claim, and each note goes to exactly one of them.
+
+**Leases on deliveries.** A turn can die holding notes it delivered:
+its process crashed, and nothing will settle or requeue its attempt.
+So an `Inbox` object holds the attempts it delivers under until it
+settles or requeues them, and on a shared store renews them every
+`beat_every` seconds while it lives (a heartbeat thread that holds the
+object weakly). A delivery nobody renewed for `orphan_after` seconds is
+abandoned, and `recover()` puts its notes back at the front of the
+queue, as a requeue would; on a shared store `drain`, `claim` and
+`pending` recover as they go, so the next tool result or woken turn in
+any process delivers them. An object never recovers its own attempts.
+Delivery after a crash is therefore at least once: a note the dead
+turn's model had read is read again rather than lost. In memory,
+where nothing renews a lease, only an explicit `recover()` does.
 
 **Ids.** `put(id=...)` names the note, so a producer that retries
 after losing the acknowledgment gets the note back, in whatever state
