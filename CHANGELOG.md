@@ -17,11 +17,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`LedgerStore`, the seam for where `Sessions` keeps its jobs**: `MemoryLedgerStore` (the default), `KvLedgerStore` over any kvgit KV store, or one of your own.
 - **A delegate's answer lands in its parent's inbox as a note**: `Sessions(..., inbox=)` puts each answer there as it lands, and the note's state says whether it reached the parent; the agno toolkit's helper uses `tk.inbox`.
 - **Inbox deliveries hold leases** (`beat_every`, `orphan_after`): a shared inbox renews the attempts it delivers under, and `inbox.recover()` puts a delivery whose turn died, or made no progress for `max_hold`, back at the front of the queue; `drain`, `claim` and `pending` do it themselves on a shared store.
+- **`nontainer.wake`, the wake policy**: `Wake(budget).next(inbox)` says what comes after a turn (`Idle`, `Message`, `Woken`, `Spent`): a principal message starts the next turn and refills the budget, answers and events alone wake within it, and a turn that did not complete stays stopped.
+- **`inbox.wait(timeout)` and `await_pending`** block until a note is pending, polling a shared store for other processes' puts.
 - **An inbox note may be an `event`** (`Inbox.put(text, kind="event", label=source)`): something outside the session reporting what happened, framed as untrusted data from its source rather than as the principal or the mechanism.
 
 ### Changed
 - **Breaking: `Inbox.settle()` and `requeue()` act on the inbox object's current attempt**, not every delivery; a caller that never names an attempt sees no change. The agno toolkit's `begin_turn` calls `inbox.begin()`.
 - **`answer_notes` returns nothing for a helper with an inbox**, whose answers are already notes there.
+- **`until_settled` runs on the wake policy**: a note from the parent counts against `max_wakes` as a woken turn always did, and the loop stops waiting once nothing that could come would wake it.
 - **Inbox note ids are random tokens** rather than `n1`, `n2`, so they stay unique across processes.
 
 ### Fixed
