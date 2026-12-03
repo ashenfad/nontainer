@@ -1746,7 +1746,7 @@ def test_a_finished_run_releases_only_its_own_hold_on_the_child(parent, store):
         runner.release, runner.hold = first_ran, ("first",)
         first = sessions.ask("first")
         future = sessions._futures[first.name]
-        child = sessions._children[first.name]
+        child = sessions._children[sessions._busy[first.name]]
         real_close = child.close
         child.close = lambda: (closing.wait(5), real_close())[1]
 

@@ -259,6 +259,7 @@ class Sessions:
         ledger: "LedgerStore | None" = None,
         beat_every: float = BEAT_EVERY,
         orphan_after: float = ORPHAN_AFTER,
+        inbox: "Inbox | None" = None,
     ) -> None:
         if not 0 < beat_every < orphan_after:
             raise ValueError(
@@ -271,7 +272,22 @@ class Sessions:
                 f"that ledger is session {named!r}'s, and these jobs are "
                 f"{workspace.session!r}'s: pass store.ledger({workspace.session!r})"
             )
+        if inbox is not None:
+            named = inbox.name
+            if named is not None and named != workspace.session:
+                raise SessionsError(
+                    f"that inbox is session {named!r}'s, and these answers are "
+                    f"for {workspace.session!r}: pass "
+                    f"store.inbox({workspace.session!r})"
+                )
+            if ledger is not None and ledger.shared and not inbox.store.shared:
+                raise SessionsError(
+                    "a shared ledger needs a shared inbox: another helper on "
+                    "the ledger would record answers into an inbox this "
+                    "process cannot see. Pass store.inbox(session) too"
+                )
         self.on_answer = on_answer
+        self._inbox = inbox
         self._ledger: LedgerStore = MemoryLedgerStore() if ledger is None else ledger
         self._beat_every = beat_every
         self._orphan_after = orphan_after
@@ -301,7 +317,13 @@ class Sessions:
         #: close), which is everything :meth:`wait` waits for.
         self._settled = threading.Condition(self._lock)
         self._futures: dict[str, Future] = {}
-        self._children: dict[str, Workspace] = {}
+        #: The child handle each run opened, by run token: a run closes
+        #: its own and never one a later run on the same branch opened.
+        self._children: dict[int, Workspace] = {}
+        #: The async runs, by token, and those a cancel stopped before
+        #: they began: one of those returns at once when it starts.
+        self._async_runs: set[int] = set()
+        self._stillborn: set[int] = set()
         #: The branches with a run in flight in THIS helper, each held by
         #: the run that
         #: reserved it. A branch runs one job at a time: the runner
@@ -337,12 +359,18 @@ class Sessions:
                 name="nontainer-sessions-beat",
                 daemon=True,
             ).start()
-            self._reconcile()
+        self._reconcile()
 
     @property
     def ledger(self) -> "LedgerStore":
         """The ledger this helper keeps its jobs in."""
         return self._ledger
+
+    @property
+    def inbox(self) -> "Inbox | None":
+        """The inbox answers are put into as they land, if the helper
+        was given one."""
+        return self._inbox
 
     @classmethod
     def of(cls, workspace: "Workspace") -> "Sessions | None":
@@ -608,10 +636,15 @@ class Sessions:
             rows[key] = replace(
                 row, uncollected=False, job=replace(row.job, touched=now)
             )
-            return answer, {}, set()
+            return (answer, key, row.run if row.noted else None), {}, set()
 
         with self._lock:
-            return self._ledger.change(collect)
+            answer, key, noted = self._ledger.change(collect)
+        if noted is not None:
+            # Read here, so not delivered too; a note already delivered
+            # is the caller's in its turn, and stays.
+            self._withdraw(key, noted)
+        return answer
 
     def take(self) -> "list[tuple[str, Answer]]":
         """Every answer that landed and has not been collected yet, as
@@ -620,9 +653,11 @@ class Sessions:
         The push half of delivery, for a caller that wants to hand
         answers to the parent the moment they exist rather than
         waiting for it to ask: an embedder polls this where it can
-        reach the model — nontainer's agno adapter drains it into the
-        next tool result. Taking never blocks; ``on_answer`` and
+        reach the model. Taking never blocks; ``on_answer`` and
         :meth:`wait` are how a caller learns there is something to take.
+        For a helper with an inbox, the answers are notes there already,
+        delivered when it is drained; taking one withdraws its note
+        while the note is still pending, so it is not delivered too.
 
         Collecting through this TOUCHES each job exactly as
         :meth:`result` does, and marks it collected, so an answer is
@@ -636,14 +671,33 @@ class Sessions:
         branch.
         """
         self._reconcile()
-        if not self._ready(self._ledger.rows()):
+        states = self._note_states()
+        rows = self._ledger.rows()
+        ready = self._ready(rows, states)
+        if not ready:
             return []  # nothing to take: no change, and so no write
+        # An answer that is a note is taken by withdrawing the note: the
+        # inbox settles a race with a tool result delivering it, and the
+        # withdrawal is this caller's alone. Any other is taken in the
+        # ledger change below, which settles a race between helpers.
+        withdrawn = {
+            name
+            for name in ready
+            if states is not None
+            and rows[name].noted
+            and self._withdraw(name, rows[name].run)
+        }
+        runs = {name: rows[name].run for name in ready}
         now = time.time()
 
         def collect(rows: dict[str, JobRow], read: ReadAnswers) -> Any:
             taken: list[tuple[str, Answer]] = []
-            for key in self._ready(rows):
-                row = rows[key]
+            for key in ready:
+                row = rows.get(key)
+                if row is None or row.run != runs[key] or not row.answered:
+                    continue
+                if key not in withdrawn and (row.noted or not row.uncollected):
+                    continue
                 answer = self._answer_of(row, read)
                 rows[key] = replace(
                     row, uncollected=False, job=replace(row.job, touched=now)
@@ -664,12 +718,13 @@ class Sessions:
         child waiting for them, not its answer (see ``SessionRunner``).
         """
         self._reconcile()
+        states = self._note_states()
         rows = self._ledger.rows()
         names = [
             name
             for name, row in rows.items()
             if row.job.status == "running"
-            or (row.uncollected and row.job.status != "expired")
+            or self._unheard(name, row, states, pending_only=False)
         ]
         return sorted(names, key=lambda n: (rows[n].job.started, n))
 
@@ -692,7 +747,7 @@ class Sessions:
             self._reconcile()
             with self._settled:
                 rows = self._ledger.rows()
-                ready = self._ready(rows)
+                ready = self._ready(rows, self._note_states())
                 if ready or not self._waiting_locked(rows):
                     return ready
                 left = None if deadline is None else deadline - time.monotonic()
@@ -710,7 +765,7 @@ class Sessions:
             watcher = (loop, event)
             with self._lock:
                 rows = self._ledger.rows()
-                ready = self._ready(rows)
+                ready = self._ready(rows, self._note_states())
                 if ready or not self._waiting_locked(rows):
                     return ready
                 self._watchers.add(watcher)
@@ -767,12 +822,15 @@ class Sessions:
         return POLL if left is None else min(left, POLL)
 
     @staticmethod
-    def _ready(rows: dict[str, JobRow]) -> list[str]:
-        """The jobs with an answer waiting, in landing order."""
+    def _ready(
+        rows: dict[str, JobRow], states: "dict[str, str] | None" = None
+    ) -> list[str]:
+        """The jobs with an answer waiting, in landing order: with an
+        inbox, an answer whose note is still pending."""
         ready = [
             name
             for name, row in rows.items()
-            if row.uncollected and row.answered and row.job.status != "expired"
+            if Sessions._unheard(name, row, states, pending_only=True)
         ]
         return sorted(ready, key=lambda n: (rows[n].job.finished or 0.0, n))
 
@@ -847,31 +905,41 @@ class Sessions:
             future = self._futures.get(name)
             token = self._busy.get(name)
             task = None if token is None else self._tasks.get(token)
+            stillborn = task is None and token in self._async_runs
+            if stillborn:
+                # An async run not yet begun. Its future cannot say so
+                # (a coroutine's future cancels even once it runs), so
+                # the run is marked, under the lock it begins under, and
+                # returns at once when it starts.
+                self._stillborn.add(token)
+        if stillborn:
+            self._stop_unbegun(name, token)
+            return job
         if task is not None and self._loop is not None:
             # An async run is stopped, not just disowned: it ends through
             # its own path, which discards the answer and frees the
             # branch.
             self._loop.call_soon_threadsafe(task.cancel)
             return job
-        if future is not None and future.cancel():
-            # It bit: the worker never started, so no run will land for
-            # this job and none will release what it reserved. The
-            # branch is free for another task, and the handle taken for
-            # the run that will not happen is closed here — the branch
-            # itself is untouched, as it is for a cancel that comes too
-            # late.
-            with self._lock:
-                if token is not None:
-                    self._release_locked(name, token)
-                child = self._children.pop(name, None)
-            if token is not None:
-                self._drop_lease(name, token)
-            if child is not None:
-                try:
-                    child.close()
-                except Exception:  # noqa: BLE001 - the cancel wins
-                    pass
+        if future is not None and future.cancel() and token is not None:
+            # It bit: the worker never started.
+            self._stop_unbegun(name, token)
         return job
+
+    def _stop_unbegun(self, name: str, token: int) -> None:
+        """Free what a run a cancel stopped before it began reserved: no
+        run will land for it, and none will release the branch. The
+        handle taken for it is closed; the branch itself is untouched,
+        as it is for a cancel that comes too late."""
+        with self._lock:
+            self._release_locked(name, token)
+            child = self._children.pop(token, None)
+        self._drop_lease(name, token)
+        if child is not None:
+            try:
+                child.close()
+            except Exception:  # noqa: BLE001 - the cancel wins
+                pass
 
     def keep(self, name: str) -> Job:
         """Promote job ``name`` out of the retention sweep; returns it.
@@ -984,6 +1052,9 @@ class Sessions:
             except BaseException:
                 self._ledger.change(partial(_unexpire, before))
                 raise
+            for name, row in before.items():
+                if row.noted:
+                    self._withdraw(name, row.run)
             # The answers go with the branches they describe.
             self._ledger.change(partial(_drop_answers, names))
             return names
@@ -1101,20 +1172,32 @@ class Sessions:
         )
 
     def _reconcile(self) -> None:
-        """Report the runs whose lease lapsed: a job still ``running``
-        whose owner stopped renewing it becomes ``orphaned``, with an
-        answer saying so that is collected like any other, and the
-        child is free again. Only on a shared ledger, where another
-        process's runs can be found; never this helper's own, which it
-        renews while they run.
+        """Bring the ledger up to date before a verb reads it.
+
+        On a shared ledger, report the runs whose lease lapsed: a job
+        still ``running`` whose owner stopped renewing it becomes
+        ``orphaned``, with an answer saying so that is collected like
+        any other, and the child is free again. Never this helper's own
+        runs, which it renews while they run.
+
+        With an inbox, put every answer not yet there into it as a
+        note: an orphan's, and one whose put a crash cut off.
 
         Not under the lock: it notifies waiters and calls
         ``on_answer``."""
-        if not self._ledger.shared:
-            return
+        found = self._orphan_lapsed() if self._ledger.shared else []
+        posted = self._post_unnoted()
+        if found or posted:
+            with self._lock:
+                self._notify_locked()
+        for name, answer in found:
+            self._tell(name, answer)
+
+    def _orphan_lapsed(self) -> "list[tuple[str, Answer]]":
+        """Mark every lapsed run orphaned; the answers recorded for them."""
         now = time.time()
         if not any(self._lapsed(row, now) for row in self._ledger.rows().values()):
-            return
+            return []
 
         def orphan(rows: dict[str, JobRow], read: ReadAnswers) -> Any:
             found: list[tuple[str, Answer]] = []
@@ -1128,19 +1211,111 @@ class Sessions:
                     job=replace(row.job, status="orphaned", finished=now),
                     answered=True,
                     uncollected=True,
+                    noted=False,
                     owner=None,
                 )
                 added[row.run] = answer
                 found.append((name, answer))
             return found, added, set()
 
-        found = self._ledger.change(orphan)
-        if not found:
-            return
-        with self._lock:
-            self._notify_locked()
-        for name, answer in found:
-            self._tell(name, answer)
+        return self._ledger.change(orphan)
+
+    def _post_unnoted(self) -> bool:
+        """Put every uncollected answer the inbox lacks into it; whether
+        any was put."""
+        if self._inbox is None:
+            return False
+        rows = self._ledger.rows()
+        due = [
+            (name, row)
+            for name, row in rows.items()
+            if row.answered
+            and row.uncollected
+            and not row.noted
+            and row.job.status != "expired"
+        ]
+        if not due:
+            return False
+        answers = self._ledger.answers([row.run for _, row in due])
+        posted = False
+        for name, row in due:
+            answer = answers.get(row.run)
+            if answer is not None and self._post(name, row.run, answer):
+                posted = True
+        return posted
+
+    def _post(self, name: str, run: str, answer: Answer) -> bool:
+        """Put run ``run``'s answer into the inbox as a note, then mark
+        the row noted; whether the note stands.
+
+        Two steps, because the ledger and the inbox are two stores: the
+        answer is recorded first, and a put a crash cuts off is made
+        again (the note's id makes that idempotent). A row collected
+        meanwhile (``take`` or ``result`` before the note existed) gets
+        no note: the one just put is withdrawn. Never raises."""
+        note_id = _note_id(name, run)
+        try:
+            self._inbox.put(  # type: ignore[union-attr]
+                render_answer(answer),
+                id=note_id,
+                kind="mechanism",
+                label=f"delegate {name}",
+                job=name,
+                answer=answer,
+            )
+        except Exception:  # noqa: BLE001 - the next verb puts it again
+            _logger.warning("sessions: could not note %s's answer", name, exc_info=True)
+            return False
+
+        def mark(rows: dict[str, JobRow], read: ReadAnswers) -> Any:
+            row = rows.get(name)
+            if row is None or row.run != run or not row.uncollected:
+                return False, {}, set()
+            if not row.noted:
+                rows[name] = replace(row, noted=True)
+            return True, {}, set()
+
+        try:
+            stands = self._ledger.change(mark)
+        except Exception:  # noqa: BLE001 - a later put finds the note there
+            _logger.warning("sessions: could not mark %s noted", name, exc_info=True)
+            return True
+        if not stands:
+            self._withdraw(name, run)
+        return stands
+
+    def _withdraw(self, name: str, run: str) -> bool:
+        """Take run ``run``'s answer note back out of the inbox while it
+        is pending; whether it was. Never raises."""
+        if self._inbox is None:
+            return False
+        try:
+            return self._inbox.withdraw(_note_id(name, run))
+        except Exception:  # noqa: BLE001 - a stray note says what it is
+            _logger.warning(
+                "sessions: could not withdraw %s's note", name, exc_info=True
+            )
+            return False
+
+    def _note_states(self) -> "dict[str, str] | None":
+        """Every note's state in the inbox, by id; ``None`` without one."""
+        if self._inbox is None:
+            return None
+        return {row.id: row.state for row in self._inbox.store.rows()}
+
+    @staticmethod
+    def _unheard(
+        name: str, row: JobRow, states: "dict[str, str] | None", *, pending_only: bool
+    ) -> bool:
+        """Whether ``row``'s answer is still to reach its caller: landed,
+        not collected, and, once it is a note, that note pending (or,
+        unless ``pending_only``, delivered and not yet settled)."""
+        if not (row.answered and row.uncollected and row.job.status != "expired"):
+            return False
+        if states is None or not row.noted:
+            return True
+        state = states.get(_note_id(name, row.run))
+        return state == "pending" or (not pending_only and state == "delivered")
 
     def _lapsed(self, row: JobRow, now: float) -> bool:
         return (
@@ -1356,9 +1531,13 @@ class Sessions:
                     raise
             if stale:
                 self._ledger.change(partial(_drop_runs, stale))
+                if previous is not None and previous.noted:
+                    # The previous answer is discarded, so its note too,
+                    # if it has not been delivered yet.
+                    self._withdraw(name, previous.run)
             self._token = token
             self._busy[name] = token
-            self._children[name] = child
+            self._children[token] = child
             # Scheduled in the same section, so a cancel never finds the
             # branch reserved without the run's future: both only
             # schedule, and the run itself starts by waiting on this lock.
@@ -1366,6 +1545,7 @@ class Sessions:
             try:
                 if _is_async(runner):
                     assert self._loop is not None
+                    self._async_runs.add(token)
                     future = asyncio.run_coroutine_threadsafe(
                         self._awork(name, job.task, budget, token, runner, base),
                         self._loop,
@@ -1375,7 +1555,8 @@ class Sessions:
                         self._work, name, job.task, budget, token, runner, base
                     )
             except BaseException:
-                self._children.pop(name, None)
+                self._children.pop(token, None)
+                self._async_runs.discard(token)
                 self._release_locked(name, token)
                 self._drop_lease(name, token)
                 if resuming:
@@ -1599,7 +1780,7 @@ class Sessions:
         extra = self._extra(runner, base)
         try:
             try:
-                out = runner.run(self._session_of(name), task, budget=budget, **extra)
+                out = runner.run(name, task, budget=budget, **extra)
                 answer = out if isinstance(out, Answer) else Answer(text=str(out))
             except BaseException as exc:  # noqa: BLE001 - the job must resolve
                 answer = Answer(text=_error_text(exc), status="failed")
@@ -1630,6 +1811,11 @@ class Sessions:
         job's is. Never raises."""
         extra = self._extra(runner, base)
         with self._lock:
+            if token in self._stillborn:
+                # Cancelled before it began; the cancel freed it.
+                self._stillborn.discard(token)
+                self._async_runs.discard(token)
+                return Answer(text="the run was stopped", status="failed")
             current = asyncio.current_task()
             if current is not None:
                 self._tasks[token] = current
@@ -1638,7 +1824,7 @@ class Sessions:
                 assert self._slots is not None
                 async with self._slots:
                     out = await runner.run(  # type: ignore[misc]
-                        self._session_of(name), task, budget=budget, **extra
+                        name, task, budget=budget, **extra
                     )
                 answer = out if isinstance(out, Answer) else Answer(text=str(out))
             except asyncio.CancelledError:
@@ -1649,6 +1835,7 @@ class Sessions:
         finally:
             with self._lock:
                 self._tasks.pop(token, None)
+                self._async_runs.discard(token)
             self._release(name, token)
 
     def _extra(self, runner: Any, base: str | None) -> dict[str, Any]:
@@ -1701,10 +1888,6 @@ class Sessions:
         except Exception:  # noqa: BLE001 - the job is settled either way
             _logger.warning("sessions: on_answer raised for %s", name, exc_info=True)
 
-    def _session_of(self, name: str) -> str:
-        with self._lock:
-            return self._children[name].session
-
     def _land(self, name: str, task: str, answer: Answer, token: int) -> Answer:
         """Describe what the delegate did and record the answer.
 
@@ -1719,7 +1902,7 @@ class Sessions:
         job keeps a store open for nothing.
         """
         with self._lock:
-            child = self._children.pop(name, None)
+            child = self._children.pop(token, None)
         if child is None:
             # a cancel freed the run before it began, and its handle with
             # it: the answer is discarded, as any cancelled job's is
@@ -2005,6 +2188,10 @@ class Sessions:
                 # can give the child its next task at once.
                 self._release_locked(name, token)
                 self._recorded.add(token)
+                if self._inbox is not None:
+                    # Noted before anyone is woken, so a waiter that
+                    # looks at the inbox finds the answer there.
+                    self._post(name, run, answer)
                 self._notify_locked()
         if outcome in ("fenced", "superseded"):
             _logger.warning(
@@ -2075,6 +2262,12 @@ def _restore_row(
         else:
             rows[name] = previous
     return None, {}, set()
+
+
+def _note_id(name: str, run: str) -> str:
+    """The inbox note id for run ``run``'s answer: one note per run,
+    however many times it is put."""
+    return f"answer:{name}:{run}"
 
 
 def _drop_runs(runs: "set[str]", rows: "dict[str, JobRow]", read: ReadAnswers) -> Any:
@@ -2314,6 +2507,10 @@ def answer_notes(helper: Any, inbox: Inbox) -> list[Note]:
     """Every delegate answer that has landed since the last collection,
     as notes being delivered (``inbox.deliver_now``), in landing order.
 
+    Nothing, for a helper built with an inbox (``Sessions(...,
+    inbox=)``): its answers are put there as notes the moment they land,
+    and draining the inbox delivers them.
+
     ``helper`` is the session's :class:`Sessions` (anything with its
     ``take()``). A delegate's answer is framed as the mechanism rather
     than the principal, because that is what it is: prose another model
@@ -2327,6 +2524,8 @@ def answer_notes(helper: Any, inbox: Inbox) -> list[Note]:
     A turn takes this as a source: ``ws.turn(..., sources=[lambda inbox:
     answer_notes(helper, inbox)])``.
     """
+    if getattr(helper, "inbox", None) is not None:
+        return []
     return [
         inbox.deliver_now(
             render_answer(answer),

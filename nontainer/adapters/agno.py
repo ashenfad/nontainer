@@ -696,8 +696,10 @@ class WorkspaceTools(Toolkit):
 
     def _collect(self) -> "list[Note]":
         """Everything to deliver with this tool result: the queued
-        notes, then any delegate answer that has landed since the last
-        collection (:func:`~nontainer.sessions.answer_notes`)."""
+        notes, which hold the delegate answers of a helper the toolkit
+        built (it puts them in ``tk.inbox`` as they land), then those of a
+        helper built without an inbox
+        (:func:`~nontainer.sessions.answer_notes`)."""
         notes = self.inbox.drain()
         if self.sessions is None:
             return notes
@@ -831,9 +833,11 @@ class WorkspaceTools(Toolkit):
         forks of this session. No runner, no tool: an agent that cannot
         delegate is never told about delegation. Which ACTIONS a
         deployment allows is the embedder's policy on top of this.
-        The built helper is on the toolkit as ``tk.sessions``; pass a
-        ``Sessions`` yourself when you need to close it (closing joins
-        the delegate workers and leaves their branches).
+        The built helper is on the toolkit as ``tk.sessions``, and puts
+        its answers into ``tk.inbox`` as they land; pass a ``Sessions``
+        yourself when you need to close it (closing joins the delegate
+        workers and leaves their branches), with ``inbox=tk.inbox`` (or
+        the inbox you pass here) for the same delivery.
 
         ``vision``: whether the driving model accepts image input.
         With ``False``, ``view_image`` isn't registered and ``test_app``
@@ -904,6 +908,7 @@ class WorkspaceTools(Toolkit):
             terminal_primer=terminal_primer,
             python_primer=python_primer,
             vision=vision,
+            inbox=self.inbox,
         )
         self._toolset = toolset
         # The toolset's fence is the toolkit's: end_turn commits under

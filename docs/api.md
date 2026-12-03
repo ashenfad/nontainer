@@ -2383,8 +2383,9 @@ session, and a workspace has one open at a time (another refuses with
 Notes reach the model on tool results: call `turn.deliver(result)` on
 each one before the model sees it, and it appends what is queued in the
 inbox, then whatever each of `sources` adds (pass
-`lambda inbox: nontainer.sessions.answer_notes(helper, inbox)` for a
-session's delegate answers). The notes are delivered, not settled,
+`lambda inbox: nontainer.sessions.answer_notes(helper, inbox)` for the
+answers of a helper built without an inbox; one built with
+`inbox=` puts them in the inbox itself). The notes are delivered, not settled,
 until the turn ends; notes that cannot be appended stay queued for the
 next result. The inbox's `on_delivered` hears of each delivery.
 
@@ -2886,7 +2887,8 @@ Sessions(ws, runner, *, budget=None, max_workers=4, chain=(),
                                     # the helper is built in
          ledger=None,               # store.ledger(ws.session): jobs that outlive
                                     # the helper; default in memory
-         beat_every=30, orphan_after=300)   # a shared ledger's leases
+         beat_every=30, orphan_after=300,   # a shared ledger's leases
+         inbox=None)                # answers put there as notes as they land
 helper.ask(task, *, name=None, paths=None, inherit=None, fork_from=None,
            resume=None, wait=False, budget=None,
            runner=None) -> Job | Answer   # runner: this job's, not the helper's
@@ -2908,7 +2910,8 @@ until_settled(run_turn, sessions=None, inbox=None, *, prompt,
               max_wakes=10, poll=0.5) -> Settled
 await auntil_settled(...)                   # run_turn awaited
 Settled(reply, wakes=0, unread=(), notes=0) # .text names the unread delegates
-answer_notes(helper, inbox) -> list[Note]   # landed answers as delivered notes
+answer_notes(helper, inbox) -> list[Note]   # landed answers as delivered notes;
+                                            # none for a helper with an inbox
 ```
 
 An async runner (`run` is `async def`, typed `AsyncSessionRunner`) runs

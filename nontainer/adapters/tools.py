@@ -199,6 +199,8 @@ class Toolset:
     whether the model takes images: without it there is no
     ``view_image``, and ``test_app`` returns its screenshots as paths
     only. The primers extend the terminal and python descriptions.
+    ``inbox`` is the one a helper built from a runner puts its answers
+    into as they land (``Sessions(inbox=)``).
     """
 
     def __init__(
@@ -211,6 +213,7 @@ class Toolset:
         terminal_primer: str | None = None,
         python_primer: str | None = None,
         vision: bool = True,
+        inbox: Any = None,
     ) -> None:
         self.workspace = workspace
         self.lock = threading.Lock()
@@ -225,7 +228,7 @@ class Toolset:
             self.sessions = (
                 sessions
                 if isinstance(sessions, Sessions)
-                else Sessions(workspace, sessions)
+                else Sessions(workspace, sessions, inbox=inbox)
             )
 
         apps_config = apps.config if apps is not None else None

@@ -24,7 +24,7 @@ primitives.
 from nontainer.sessions import Sessions
 
 sessions = Sessions(ws, runner, *, budget=None, max_workers=4, chain=(), on_answer=None, loop=None,
-                    ledger=None, beat_every=30, orphan_after=300)
+                    ledger=None, beat_every=30, orphan_after=300, inbox=None)
 sessions.ask(task, *, name=None, paths=None, inherit=None,
              fork_from=None, resume=None, wait=False, budget=None,
              runner=None) -> Job | Answer
@@ -259,17 +259,32 @@ lock, so code that asks a delegate and waits for it (`wait=True`, or
 `outstanding()` lists the jobs not yet heard the end of: still running,
 or answered and not collected.
 
-Delivering an answer is still the embedder's too. The agno adapter's
-inbox (the [API reference](api.md) has the wiring) is one way: with
-`tool_hooks` bound it calls `take()` at every tool result and delivers
-the answers there — mid-turn rather than on the next one — framed as
-the delegation mechanism speaking rather than as the person the agent
-works for. `inbox.on_delivered` is where an embedder records that
-delivery. A harness on the turn API does the same with a source:
-`ws.turn(run_id, inbox=inbox, sources=[lambda inbox:
-answer_notes(sessions, inbox)])` hands each landed answer over on the
-next `turn.deliver(...)` as a mechanism note, and the agno toolkit's
-delivery is built on it.
+**Answers as inbox notes.** `Sessions(..., inbox=inbox)` puts every
+answer into the parent's [inbox](api.md#a-shared-inbox) the moment it
+lands, as a `mechanism` note (the delegation mechanism speaking, not the
+person the agent works for) under the id `answer:<child>:<run>`.
+Delivery is then the inbox's: a tool result drains it (mid-turn rather
+than on the next turn), a woken turn opens with it (`turn.opening()`),
+and the turn's end settles it. An orphan's report arrives the same way.
+
+The note's state is then whether the answer has reached the parent:
+`wait()` and `take()` see an answer whose note is still pending,
+`outstanding()` one whose note is pending or delivered and not yet
+settled. `take()` and `result()` withdraw a note still pending, so an
+answer is never handed over twice, and a resume or a sweep withdraws
+the note of the answer it discards. The answer is recorded first and
+noted second, since the ledger and the inbox are two stores; a put a
+crash cuts off is made again by the next verb, and the id makes it
+idempotent. On a shared ledger the inbox must be shared too
+(`store.inbox(ws.session)`), or answers another process records would
+go to an inbox this one cannot see.
+
+The agno toolkit builds its helper this way, with `tk.inbox`; a helper
+passed to it built without an inbox is delivered through `take()` at
+each tool result instead. A harness on the turn API with such a helper
+does the same with a source: `ws.turn(run_id, inbox=inbox,
+sources=[lambda inbox: answer_notes(sessions, inbox)])`.
+`answer_notes` has nothing for a helper with an inbox.
 
 ### Retention: an idle TTL the embedder sweeps
 

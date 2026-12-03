@@ -15,11 +15,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A delegating session's job ledger can be kept in the store** (#239): `Sessions(ws, runner, ledger=store.ledger(ws.session))` keeps jobs, answers and what was collected across restarts and processes.
 - **Runs on a shared ledger hold leases**: a run whose process stops renewing its lease is reported with the new `orphaned` job status, and a late answer from it is dropped.
 - **`LedgerStore`, the seam for where `Sessions` keeps its jobs**: `MemoryLedgerStore` (the default), `KvLedgerStore` over any kvgit KV store, or one of your own.
+- **A delegate's answer lands in its parent's inbox as a note**: `Sessions(..., inbox=)` puts each answer there as it lands, and the note's state says whether it reached the parent; the agno toolkit's helper uses `tk.inbox`.
 - **An inbox note may be an `event`** (`Inbox.put(text, kind="event", label=source)`): something outside the session reporting what happened, framed as untrusted data from its source rather than as the principal or the mechanism.
 
 ### Changed
 - **Breaking: `Inbox.settle()` and `requeue()` act on the inbox object's current attempt**, not every delivery; a caller that never names an attempt sees no change. The agno toolkit's `begin_turn` calls `inbox.begin()`.
+- **`answer_notes` returns nothing for a helper with an inbox**, whose answers are already notes there.
 - **Inbox note ids are random tokens** rather than `n1`, `n2`, so they stay unique across processes.
+
+### Fixed
+- **Cancelling an async delegate run just as it began no longer wedges its job**: the cancel could free a run that had in fact started, which then took the next run's child handle and left that job running forever.
 
 ## 0.17.0 - 2026-11-30
 
