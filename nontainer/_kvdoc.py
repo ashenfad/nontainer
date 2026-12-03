@@ -1,0 +1,181 @@
+"""One small JSON document plus write-once bodies, changed atomically.
+
+The shape the shared inbox and the delegate ledger both have: a state
+value that every change reads and rewrites (rows in order, a few
+fields each), and bodies too large to rewrite with it (a note's text,
+a delegate's answer), each written once under an id and removed with
+the row that names it.
+
+:class:`KvDocument` keeps one in a kvgit key-value store, beside the
+store's own keys and outside every branch: every change reads the
+state, lets the caller decide, and writes back with a compare-and-swap
+expecting the bytes it read, adding and removing bodies in the same
+batch. So a change is atomic across threads, processes and hosts on
+every backend kvgit has (SQLite, PostgreSQL, memory).
+:class:`MemoryDocument` is the same contract in this process, under an
+ordinary lock.
+
+``decide(state, read)`` gets a copy of the state to edit in place and
+``read(ids)``, which reads bodies from inside the change; it returns
+``(result, bodies added by id, ids removed)``. It may run more than
+once, when another writer gets there first, and nothing is written
+when it raises.
+"""
+
+from __future__ import annotations
+
+import json
+import random
+import threading
+import time
+from collections.abc import Callable, Iterable
+from typing import Any, Generic, TypeVar
+
+from .errors import WorkspaceError
+
+S = TypeVar("S")
+B = TypeVar("B")
+
+#: How many times a change another writer overtook is retried before
+#: giving up.
+CHANGE_ATTEMPTS = 50
+
+Read = Callable[[Iterable[str]], "dict[str, Any]"]
+Decide = Callable[[Any, Read], "tuple[Any, dict[str, Any], set[str]]"]
+
+
+class MemoryDocument(Generic[S, B]):
+    """The document in this process. ``copy`` copies the state, so a
+    caller's edits never reach the held one until the change ends."""
+
+    def __init__(self, empty: S, copy: Callable[[S], S]) -> None:
+        self._lock = threading.Lock()
+        self._copy = copy
+        self._state = empty
+        self._bodies: dict[str, B] = {}
+
+    def state(self) -> S:
+        with self._lock:
+            return self._copy(self._state)
+
+    def bodies(self, ids: Iterable[str]) -> dict[str, B]:
+        with self._lock:
+            return self._read_held(ids)
+
+    def _read_held(self, ids: Iterable[str]) -> dict[str, B]:
+        """:meth:`bodies` for a caller already holding the lock."""
+        return {i: self._bodies[i] for i in ids if i in self._bodies}
+
+    def change(self, decide: Decide) -> Any:
+        with self._lock:
+            state = self._copy(self._state)
+            result, added, removed = decide(state, self._read_held)
+            self._state = state
+            self._bodies.update(added)
+            for body_id in removed:
+                if body_id not in added:
+                    self._bodies.pop(body_id, None)
+            return result
+
+
+class KvDocument(Generic[S, B]):
+    """The document in a kvgit key-value store, under ``prefix``:
+    ``prefix + "state"`` holds the state and ``prefix + body_dir + id``
+    each body.
+
+    ``encode``/``decode`` turn the state into bytes and back, and must
+    be deterministic: a change that leaves the encoding as it was
+    writes nothing. ``dump``/``load`` do the same for a body. ``what``
+    names the document in an error.
+    """
+
+    def __init__(
+        self,
+        kv: Any,
+        prefix: str,
+        *,
+        body_dir: str,
+        empty: Callable[[], S],
+        encode: Callable[[S], bytes],
+        decode: Callable[[bytes], S],
+        dump: Callable[[B], bytes],
+        load: Callable[[bytes], B],
+        what: str,
+    ) -> None:
+        self._kv = kv
+        self._state_key = prefix + "state"
+        self._body_prefix = prefix + body_dir
+        self._empty = empty
+        self._encode = encode
+        self._decode = decode
+        self._dump = dump
+        self._load = load
+        self._what = what
+
+    def _body_key(self, body_id: str) -> str:
+        return self._body_prefix + body_id
+
+    def _read(self) -> tuple[bytes | None, S]:
+        raw = self._kv.get(self._state_key)
+        if raw is None:
+            return None, self._empty()
+        return raw, self._decode(raw)
+
+    def state(self) -> S:
+        return self._read()[1]
+
+    def bodies(self, ids: Iterable[str]) -> dict[str, B]:
+        # Read every time rather than cached: once a row is forgotten
+        # another process may write a new body under the same id.
+        keys = {self._body_key(i): i for i in ids}
+        if not keys:
+            return {}
+        found = self._kv.get_many(list(keys))
+        return {keys[k]: self._load(raw) for k, raw in found.items() if raw is not None}
+
+    def change(self, decide: Decide) -> Any:
+        for attempt in range(CHANGE_ATTEMPTS):
+            raw, state = self._read()
+            before = self._encode(state)
+            result, added, removed = decide(state, self.bodies)
+            after = self._encode(state)
+            if after == before and not added and not removed:
+                return result
+            expected: dict[str, bytes | None] = {self._state_key: raw}
+            writes = {self._state_key: after}
+            # A body may already sit under an added id: one whose row
+            # was forgotten in this very change. No row holds it any
+            # more, so it is replaced, expecting the bytes it holds now.
+            existing = (
+                self._kv.get_many([self._body_key(i) for i in added]) if added else {}
+            )
+            for body_id, body in added.items():
+                key = self._body_key(body_id)
+                expected[key] = existing.get(key)
+                writes[key] = self._dump(body)
+            removes = [self._body_key(i) for i in removed if i not in added]
+            if self._kv.cas_many(expected, writes, removes):
+                return result
+            # Another writer landed between the read and the write. Back
+            # off a little, at random, so writers retrying together
+            # spread out instead of colliding again.
+            time.sleep(random.uniform(0, min(0.05, 0.001 * 2**attempt)))
+        raise WorkspaceError(
+            f"The {self._what} at {self._state_key!r} kept changing under this "
+            f"call: {CHANGE_ATTEMPTS} attempts, each overtaken by another "
+            "writer. Nothing was written."
+        )
+
+
+def compact_json(data: Any) -> bytes:
+    """``data`` as compact JSON bytes, the same bytes every time."""
+    return json.dumps(data, separators=(",", ":")).encode()
+
+
+def drop_prefixes(kv: Any, prefixes: Iterable[str]) -> None:
+    """Remove every key under these prefixes from ``kv``."""
+    keys: list[str] = []
+    for prefix in prefixes:
+        keys.extend(kv.keys(prefix))
+    if keys:
+        kv.remove_many(keys)
