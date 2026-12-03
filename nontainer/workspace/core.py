@@ -295,6 +295,8 @@ class Workspace:
         # for the workspace() helper's, whose store was built for it
         # alone. Forks carry _store but never this.
         self._owns_store = False
+        # This session's shared inbox, opened on first use by inbox().
+        self._inbox: "Inbox | None" = None
         # The store tag a frozen snapshot was opened at, stamped by the
         # store. Such a snapshot is read through a borrowed branch, so
         # its session names no origin: the tag is its identity, and
@@ -684,6 +686,26 @@ class Workspace:
         it means.
         """
         return self._store
+
+    def inbox(self) -> "Inbox":
+        """This session's shared inbox (``store.inbox(session)``): one
+        object per workspace, opened on first use, so every caller in
+        this process delivers under the same attempt.
+
+        Its ``frame`` and ``on_delivered`` are attributes to set on it.
+        A workspace no store opened has none to share, and raises
+        :class:`~nontainer.NotSupportedError`; so does a store whose
+        backend keeps no shared inbox.
+        """
+        if self._inbox is None:
+            if self._store is None:
+                raise NotSupportedError(
+                    "This workspace was built straight from a provider, so no "
+                    "store holds a shared inbox for it. Open it from a Store, "
+                    "or use an in-memory Inbox()."
+                )
+            self._inbox = self._store.inbox(self.session)
+        return self._inbox
 
     @property
     def provider(self) -> WorkspaceProvider:

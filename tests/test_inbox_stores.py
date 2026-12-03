@@ -1,0 +1,380 @@
+"""The inbox's contract, on every store it ships with.
+
+Each test runs against three stores: this process's memory (the
+default), a kvgit in-memory key-value store, and a nontainer store on
+disk (kvgit's SQLite). ``open_inbox()`` returns a new ``Inbox`` object
+on the SAME notes each time it is called, the way a second worker
+would open it, so a test can tell one object's attempts from
+another's. A store of an embedder's own is held to the same contract
+by adding it to ``STORES``.
+
+The cross-process tests at the end use the disk store only: two
+spawned processes, each with its own ``Store`` and ``Inbox``.
+"""
+
+from __future__ import annotations
+
+import multiprocessing
+import threading
+from collections.abc import Callable
+
+import pytest
+from kvgit.kv.memory import Memory
+
+from nontainer.errors import NotSupportedError
+from nontainer.inbox import (
+    Inbox,
+    InboxStore,
+    KvInboxStore,
+    MemoryInboxStore,
+)
+from nontainer.protocol import Answer
+from nontainer.store import Store
+
+
+def _memory(tmp_path, **kw) -> Callable[[], Inbox]:
+    store = MemoryInboxStore()
+    return lambda: Inbox(store=store, **kw)
+
+
+def _kv(tmp_path, **kw) -> Callable[[], Inbox]:
+    kv = Memory()
+    return lambda: Inbox(store=KvInboxStore(kv, "s"), **kw)
+
+
+def _disk(tmp_path, **kw) -> Callable[[], Inbox]:
+    path = str(tmp_path / "store")
+    return lambda: Store(path).inbox("s", **kw)
+
+
+STORES = {"memory": _memory, "kv": _kv, "disk": _disk}
+
+
+@pytest.fixture(params=sorted(STORES))
+def make(request, tmp_path):
+    """A factory taking Inbox settings and returning ``open_inbox``."""
+    return lambda **kw: STORES[request.param](tmp_path, **kw)
+
+
+@pytest.fixture
+def open_inbox(make):
+    return make()
+
+
+def test_every_store_is_an_inbox_store(open_inbox):
+    assert isinstance(open_inbox().store, InboxStore)
+
+
+def test_notes_keep_arrival_order_across_objects(open_inbox):
+    a, b = open_inbox(), open_inbox()
+    a.put("first")
+    b.put("second")
+    a.put("third")
+    assert [n.text for n in b.pending()] == ["first", "second", "third"]
+    assert [n.text for n in a.drain()] == ["first", "second", "third"]
+    assert b.pending() == []
+
+
+def test_a_retried_put_returns_the_note_already_there(open_inbox):
+    a, b = open_inbox(), open_inbox()
+    first = a.put("use Boston instead", id="msg-1")
+    again = b.put("use Boston instead", id="msg-1")
+    assert again == first
+    assert [n.id for n in a.pending()] == ["msg-1"]
+
+    a.drain()
+    # delivered now: the retry still finds it, and queues nothing
+    assert b.put("use Boston instead", id="msg-1") == first
+    assert a.pending() == []
+    assert [n.id for n in a.delivered()] == ["msg-1"]
+
+
+def test_an_id_reused_for_a_different_note_is_refused(open_inbox):
+    inbox = open_inbox()
+    inbox.put("use Boston instead", id="msg-1")
+    with pytest.raises(ValueError, match="different text"):
+        inbox.put("use Denver instead", id="msg-1")
+    with pytest.raises(ValueError, match="different kind"):
+        inbox.put("use Boston instead", id="msg-1", kind="event")
+    assert [n.text for n in inbox.pending()] == ["use Boston instead"]
+
+
+@pytest.mark.parametrize("bad", ["", "has space", "tab\there", "x" * 201, 7])
+def test_a_note_id_must_be_a_short_printable_token(open_inbox, bad):
+    with pytest.raises(ValueError):
+        open_inbox().put("hi", id=bad)
+
+
+def test_a_settled_named_note_is_remembered(open_inbox):
+    inbox = open_inbox()
+    inbox.put("once", id="msg-1")
+    inbox.drain()
+    inbox.settle()
+    # a producer retrying after the note settled must not queue it again
+    inbox.put("once", id="msg-1")
+    assert inbox.pending() == [] and inbox.delivered() == []
+
+
+def test_a_settled_named_note_is_forgotten_after_its_ttl(make):
+    inbox = make(settled_ttl=0)()
+    inbox.put("once", id="msg-1")
+    inbox.drain()
+    inbox.settle()
+    inbox.put("once", id="msg-1")
+    assert [n.id for n in inbox.pending()] == ["msg-1"]
+
+
+def test_a_minted_note_is_forgotten_once_settled(open_inbox):
+    inbox = open_inbox()
+    inbox.put("one")
+    inbox.drain()
+    inbox.settle()
+    assert inbox.store.rows() == []
+
+
+def test_a_withdrawn_named_note_does_not_come_back(open_inbox):
+    inbox = open_inbox()
+    inbox.put("never mind", id="msg-1")
+    assert inbox.withdraw("msg-1") is True
+    inbox.put("never mind", id="msg-1")
+    assert inbox.pending() == []
+    assert inbox.withdraw("msg-1") is False
+
+
+def test_settle_and_requeue_touch_only_their_own_attempt(open_inbox):
+    """Two workers delivering from one inbox: one throwing its attempt
+    away must not take back what the other delivered."""
+    tool, other = open_inbox(), open_inbox()
+    tool.put("for the tool")
+    tool.drain()
+    other.put("for the other")
+    other.drain()
+
+    assert other.requeue() == 1
+    assert [n.text for n in tool.pending()] == ["for the other"]
+    assert [n.text for n in tool.delivered(attempt=tool.attempt)] == ["for the tool"]
+
+    tool.settle()
+    assert [n.text for n in other.delivered()] == []
+    assert [n.text for n in other.pending()] == ["for the other"]
+
+
+def test_requeue_puts_delivered_notes_ahead_of_newer_ones(open_inbox):
+    inbox = open_inbox()
+    inbox.put("early")
+    inbox.drain()
+    inbox.put("late")
+    assert inbox.requeue() == 1
+    assert [n.text for n in inbox.pending()] == ["early", "late"]
+
+
+def test_restore_puts_just_these_notes_back_in_the_order_given(open_inbox):
+    inbox = open_inbox()
+    earlier = inbox.put("delivered earlier")
+    inbox.drain()
+    a = inbox.put("a")
+    b = inbox.put("b")
+    inbox.put("queued since")
+    notes = inbox.drain()
+    inbox.restore([b, a])
+    assert [n.text for n in inbox.pending()] == ["b", "a"]
+    assert {n.id for n in inbox.delivered()} == {earlier.id, notes[2].id}
+
+
+def test_begin_puts_back_what_the_last_attempt_delivered(open_inbox):
+    inbox = open_inbox()
+    first = inbox.attempt
+    inbox.put("seen by a thrown-away attempt")
+    inbox.drain()
+    second = inbox.begin()
+    assert second != first and inbox.attempt == second
+    assert [n.text for n in inbox.pending()] == ["seen by a thrown-away attempt"]
+    inbox.drain()
+    assert [n.text for n in inbox.delivered(attempt=second)] == [
+        "seen by a thrown-away attempt"
+    ]
+
+
+def test_a_claim_is_its_own_attempt_until_begun(open_inbox):
+    host = open_inbox()
+    host.put("for the follow-up")
+    current = host.attempt
+    attempt, notes = host.claim()
+    assert attempt != current and host.attempt == current
+    assert [n.text for n in notes] == ["for the follow-up"]
+
+    # the turn that ended before the claim settles nothing of it
+    host.settle()
+    assert [n.text for n in host.delivered(attempt=attempt)] == ["for the follow-up"]
+
+    # the follow-up turn adopts the claim, and its end settles it
+    host.begin(attempt)
+    host.settle()
+    assert host.delivered() == []
+
+
+def test_a_claim_not_taken_up_can_be_handed_back(open_inbox):
+    host = open_inbox()
+    host.put("wait for the human")
+    attempt, _ = host.claim()
+    assert host.requeue(attempt=attempt) == 1
+    assert [n.text for n in host.pending()] == ["wait for the human"]
+
+
+def test_deliver_now_belongs_to_the_attempt(open_inbox):
+    inbox = open_inbox()
+    note = inbox.deliver_now("an answer", kind="mechanism", label="delegate otter")
+    assert [n.id for n in inbox.delivered(attempt=inbox.attempt)] == [note.id]
+    assert inbox.requeue() == 1
+    assert [n.id for n in inbox.pending()] == [note.id]
+
+
+def test_a_note_keeps_its_fields_and_answer(open_inbox):
+    answer = Answer(
+        text="rates are monthly",
+        status="answered",
+        ref="s.otter@abc123",
+        branch="s.otter",
+        changed={"seed": ("notes.md",), "elsewhere": ()},
+        artifacts=(("chart", "out/chart.png"),),
+        provenance={"chain": ["s", "s.otter"]},
+    )
+    a, b = open_inbox(), open_inbox()
+    put = a.put(
+        "it answered",
+        kind="mechanism",
+        label="delegate otter",
+        job="otter",
+        answer=answer,
+    )
+    got = b.pending()[0]
+    assert got == put
+    assert got.answer == answer
+    assert got.created == put.created
+
+
+def test_tool_delivery_and_a_claim_never_both_take_a_note(open_inbox):
+    """#351's race, in threads: each note goes to exactly one side."""
+    tool, host = open_inbox(), open_inbox()
+    for i in range(100):
+        note = tool.put(f"note {i}")
+        barrier = threading.Barrier(2)
+        got: dict[str, list[str]] = {}
+
+        def drain() -> None:
+            barrier.wait()
+            got["tool"] = [n.id for n in tool.drain()]
+
+        def claim() -> None:
+            barrier.wait()
+            got["host"] = [n.id for n in host.claim()[1]]
+
+        threads = [threading.Thread(target=drain), threading.Thread(target=claim)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        assert sorted(got["tool"] + got["host"]) == [note.id], i
+
+
+# -- the session's inbox on a store ---------------------------------------------
+
+
+def test_a_session_inbox_is_shared_by_workspaces_on_the_store(tmp_path):
+    store = Store(tmp_path / "store")
+    with store.open("s") as ws:
+        ws.inbox().put("hello", id="msg-1")
+        assert ws.inbox() is ws.inbox()
+    other = Store(tmp_path / "store")
+    assert [n.id for n in other.inbox("s").pending()] == ["msg-1"]
+
+
+def test_deleting_a_session_deletes_its_inbox(tmp_path):
+    store = Store(tmp_path / "store")
+    with store.open("s"):
+        pass
+    store.inbox("s").put("hello")
+    store.inbox("t").put("kept")
+    store.delete("s")
+    assert store.inbox("s").pending() == []
+    assert [n.text for n in store.inbox("t").pending()] == ["kept"]
+
+
+def test_a_store_without_a_kvgit_backend_has_no_shared_inbox(tmp_path):
+    with pytest.raises(NotSupportedError):
+        Store(tmp_path / "store", backend="agentfs").inbox("s")
+
+
+def test_an_inbox_needs_a_session_name(tmp_path):
+    with pytest.raises(ValueError, match="session id"):
+        Store(tmp_path / "store").inbox("@store/x")
+
+
+# -- across processes -------------------------------------------------------------
+#
+# disk_only: a spawned worker opens its own Store, and the suite's
+# PostgreSQL run patches Store in this process only, so under it the
+# workers would open the store on disk while the test reads PostgreSQL.
+
+
+def _spawn() -> multiprocessing.context.SpawnContext:
+    return multiprocessing.get_context("spawn")
+
+
+@pytest.mark.disk_only
+def test_two_processes_putting_one_id_make_one_note(tmp_path):
+    from inbox_workers import put_ids
+
+    path = str(tmp_path / "store")
+    Store(path).inbox("s")  # create the store before the race
+    ctx = _spawn()
+    ids = [f"msg-{i}" for i in range(40)]
+    barrier = ctx.Barrier(2)
+    procs = [ctx.Process(target=put_ids, args=(path, ids, barrier)) for _ in range(2)]
+    for p in procs:
+        p.start()
+    for p in procs:
+        p.join(60)
+        assert p.exitcode == 0
+    assert [n.id for n in Store(path).inbox("s").pending()] == ids
+
+
+@pytest.mark.disk_only
+def test_tool_delivery_races_a_claim_across_processes(tmp_path):
+    """#351's conformance test: a producer puts notes while one process
+    delivers them with tool results and another claims them for a
+    follow-up turn. Every note goes to exactly one of the two, and
+    reopening the inbox shows which attempt took it."""
+    from inbox_workers import put_ids, take
+
+    path = str(tmp_path / "store")
+    Store(path).inbox("s")
+    ctx = _spawn()
+    ids = [f"msg-{i}" for i in range(150)]
+    barrier = ctx.Barrier(3)
+    done = ctx.Event()
+    out = ctx.Queue()
+    takers = [
+        ctx.Process(target=take, args=(path, role, barrier, done, out))
+        for role in ("tool", "host")
+    ]
+    producer = ctx.Process(target=put_ids, args=(path, ids, barrier, 0.002))
+    for p in (*takers, producer):
+        p.start()
+    producer.join(60)
+    assert producer.exitcode == 0
+    done.set()
+    results = dict(out.get(timeout=60) for _ in takers)
+    for p in takers:
+        p.join(60)
+        assert p.exitcode == 0
+
+    taken = results["tool"] + results["host"]
+    assert sorted(i for i, _ in taken) == sorted(ids)
+    assert len({i for i, _ in taken}) == len(ids)
+
+    reopened = Store(path).inbox("s")
+    rows = {row.id: row for row in reopened.store.rows()}
+    for note_id, attempt in taken:
+        assert rows[note_id].state == "delivered"
+        assert rows[note_id].attempt == attempt
