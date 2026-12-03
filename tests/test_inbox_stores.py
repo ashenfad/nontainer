@@ -518,6 +518,29 @@ def test_a_turn_that_keeps_draining_keeps_its_lease(make_shared):
         time.sleep(0.05)
 
 
+@pytest.mark.parametrize("make_shared", ["kv", "disk"], indirect=True)
+def test_an_adopted_claim_is_held_by_its_adopter(make_shared):
+    """A host claims, another object's turn adopts the claim and works
+    on, and the claimer goes away: the adopter renews the delivery."""
+    import gc
+
+    open_inbox = make_shared(**LEASE)
+    claimer, adopter, other = open_inbox(), open_inbox(), open_inbox()
+    claimer.put("read by the adopted turn")
+    attempt, notes = claimer.claim()
+    assert len(notes) == 1
+    adopter.begin(attempt)
+    del claimer
+    gc.collect()
+    deadline = time.time() + LEASE["orphan_after"] * 4
+    while time.time() < deadline:
+        assert adopter.drain() == []  # the turn's tool results go on
+        assert other.recover() == 0
+        time.sleep(0.05)
+    adopter.settle()
+    assert other.recover() == 0 and other.pending() == []
+
+
 def test_max_hold_must_be_positive():
     with pytest.raises(ValueError, match="max_hold"):
         Inbox(max_hold=0)

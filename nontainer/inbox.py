@@ -765,6 +765,11 @@ class Inbox:
         """
         self.requeue()
         self._attempt = attempt if attempt is not None else _mint("a")
+        if attempt is not None:
+            # Adopted, perhaps from a claim another object made: this
+            # object's turn is the one reading its notes now, so it
+            # renews them whether or not the claimer lives on.
+            self._hold(attempt)
         return self._attempt
 
     def deliver_now(
