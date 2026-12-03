@@ -302,9 +302,6 @@ class Sessions:
         self._settled = threading.Condition(self._lock)
         self._futures: dict[str, Future] = {}
         self._children: dict[str, Workspace] = {}
-        #: Answers read so far, by run id. A run's answer is written once
-        #: and a run id is never reused, so this never goes stale.
-        self._answer_cache: dict[str, Answer] = {}
         #: The branches with a run in flight in THIS helper, each held by
         #: the run that
         #: reserved it. A branch runs one job at a time: the runner
@@ -1090,12 +1087,7 @@ class Sessions:
         """The answer kept for ``row``'s run, if it has one."""
         if not row.answered:
             return None
-        cached = self._answer_cache.get(row.run)
-        if cached is None:
-            cached = read([row.run]).get(row.run)
-            if cached is not None:
-                self._answer_cache[row.run] = cached
-        return cached
+        return read([row.run]).get(row.run)
 
     def _elsewhere(self, row: JobRow | None, now: float) -> bool:
         """Whether a run in another helper holds ``row``'s child."""
@@ -1317,6 +1309,11 @@ class Sessions:
                 current = rows.get(name)
                 if self._elsewhere(current, now):
                     raise SessionsError(self._still_running(name))
+                # Checked again here, in the change that installs the run:
+                # a sweep, here or in another helper, may have expired the
+                # child since the resume looked, and be deleting its branch.
+                if resuming and (current is None or current.job.status == "expired"):
+                    raise BranchExpired(self._swept(name))
                 installed, at, src = job, base, source
                 if resuming and current is not None:
                     installed = replace(
@@ -1413,12 +1410,7 @@ class Sessions:
             raise SessionsError(self._unknown(resume, rows))
         job = row.job
         if job.status == "expired":
-            raise BranchExpired(
-                f"{resume!r} expired: its branch was swept, so there is "
-                "nothing to resume — a resume continues a child, and the "
-                "child is the branch. Ask afresh (sessions ask), and keep "
-                "the next one (sessions keep) if it should outlive the sweep."
-            )
+            raise BranchExpired(self._swept(resume))
         if running:
             raise SessionsError(self._still_running(resume))
         if fork_from is not None:
@@ -1437,6 +1429,15 @@ class Sessions:
                     f"ask afresh from {given!r}"
                 )
         return job, job.origin
+
+    def _swept(self, name: str) -> str:
+        """Why a swept child cannot be resumed."""
+        return (
+            f"{name!r} expired: its branch was swept, so there is "
+            "nothing to resume — a resume continues a child, and the "
+            "child is the branch. Ask afresh (sessions ask), and keep "
+            "the next one (sessions keep) if it should outlive the sweep."
+        )
 
     def _reopen(self, name: str) -> "Workspace":
         """A second handle on a branch this session forked earlier.
@@ -1975,7 +1976,6 @@ class Sessions:
                 # that records it: a caller that reads a finished status
                 # can give the child its next task at once.
                 self._release_locked(name, token)
-                self._answer_cache[run] = answer
                 self._recorded.add(token)
                 self._notify_locked()
         if outcome in ("fenced", "superseded"):

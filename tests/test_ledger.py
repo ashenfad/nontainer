@@ -20,7 +20,7 @@ from dataclasses import replace
 import pytest
 from kvgit.kv.memory import Memory
 
-from nontainer import SessionsError, Store
+from nontainer import BranchExpired, SessionsError, Store
 from nontainer.errors import NotSupportedError
 from nontainer.ledger import (
     JobRow,
@@ -462,6 +462,29 @@ def test_a_restarted_helper_sweeps_what_the_ledger_records(helpers, store):
     assert job.name not in store.sessions()
     assert status(helpers(), job.name) == "expired"
     assert second.ledger.answers([second.ledger.rows()[job.name].run]) == {}
+
+
+def test_a_resume_overtaken_by_a_sweep_is_refused(helpers, store):
+    """A resume checks the child first and installs its run after; a
+    sweep in another helper that expires the child in between must win,
+    or the run would start on a branch being deleted."""
+    first = helpers()
+    job = first.ask("one")
+    landed(first, job.name)
+    sweeper = helpers()
+    age(sweeper, job.name, 120)
+    resumer = helpers()
+    reopen = resumer._reopen
+
+    def reopen_then_sweep(name):
+        child = reopen(name)
+        assert sweeper.sweep(idle=60, min_age=0) == [job.name]
+        return child
+
+    resumer._reopen = reopen_then_sweep
+    with pytest.raises(BranchExpired):
+        resumer.ask("two", resume=job.name)
+    assert status(resumer, job.name) == "expired"
 
 
 def test_a_failed_sweep_puts_the_jobs_back(helpers, store, monkeypatch):
