@@ -3083,7 +3083,8 @@ pending, for the embedder to start the next turn with. `tk.inbox` is an
 
 ```python
 inbox = Inbox(*, frame=None, on_delivered=None, settled_ttl=SETTLED_TTL, store=None,
-              beat_every=30, orphan_after=300)   # leases on deliveries (below)
+              beat_every=30, orphan_after=300,   # leases on deliveries (below)
+              max_hold=3600)             # longest gap between a turn's drains
 note = inbox.put(text, *, id=None, kind="principal", label="", job=None, answer=None)
                                            # id=: a retry returns the note already there
 inbox.deliver_now(text, *, kind=..., label=..., job=None, answer=None,
@@ -3140,6 +3141,14 @@ any process delivers them. An object never recovers its own attempts.
 Delivery after a crash is therefore at least once: a note the dead
 turn's model had read is read again rather than lost. In memory,
 where nothing renews a lease, only an explicit `recover()` does.
+
+The heartbeat proves the process is alive, not that its turn is
+moving, so renewal is capped: an attempt that makes no progress for
+`max_hold` seconds (`MAX_HOLD`, an hour) stops being renewed and lapses
+like a dead one. Progress is a drain under the attempt, even an empty
+one, or a note delivered under it; a turn drains at every tool result,
+so the cap is the longest a single tool call may run before the turn
+counts as stuck. `max_hold=None` lifts it.
 
 **Ids.** `put(id=...)` names the note, so a producer that retries
 after losing the acknowledgment gets the note back, in whatever state

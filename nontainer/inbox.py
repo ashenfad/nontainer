@@ -203,6 +203,12 @@ def split(text: str) -> "tuple[str, str]":
 #: can retry with an id it never had.
 SETTLED_TTL = 7 * 24 * 3600.0
 
+#: How long, in seconds, an attempt may go without progress (a drain,
+#: however empty, or a note delivered under it) before its holder stops
+#: renewing its lease: a turn stuck that long counts as dead, though
+#: its process lives.
+MAX_HOLD = 3600.0
+
 #: The longest note id a producer may supply.
 MAX_ID_LENGTH = 200
 
@@ -469,6 +475,12 @@ class Inbox:
     queue; on a shared store :meth:`drain`, :meth:`claim` and
     :meth:`pending` do that themselves. A note is then delivered again
     rather than lost, even if the dead turn's model had read it.
+
+    The heartbeat proves the process is alive, not that the turn is
+    moving, so renewal is capped: an attempt with no progress for
+    ``max_hold`` seconds (a drain at a tool result, even an empty one,
+    or a note delivered under it) is no longer renewed, and lapses like
+    a dead one. ``None`` lifts the cap.
     """
 
     def __init__(
@@ -480,6 +492,7 @@ class Inbox:
         store: "InboxStore | None" = None,
         beat_every: float = BEAT_EVERY,
         orphan_after: float = ORPHAN_AFTER,
+        max_hold: "float | None" = MAX_HOLD,
     ) -> None:
         """``frame`` replaces the default one-line framing (see
         :func:`default_frame`). ``on_delivered`` is called with the
@@ -492,24 +505,30 @@ class Inbox:
         whose id its producer chose is remembered (:data:`SETTLED_TTL`).
         ``store`` is where the notes are kept (:class:`InboxStore`);
         this process's memory unless one is given. ``beat_every`` and
-        ``orphan_after`` are the leases on deliveries (see above).
+        ``orphan_after`` are the leases on deliveries, and ``max_hold``
+        caps how long one goes on without progress (see above).
         """
         if not 0 < beat_every < orphan_after:
             raise ValueError(
                 f"beat_every ({beat_every}) must be positive and shorter than "
                 f"orphan_after ({orphan_after}), or every lease lapses between beats"
             )
+        if max_hold is not None and max_hold <= 0:
+            raise ValueError(f"max_hold must be positive, or None: {max_hold}")
         self.frame = frame
         self.on_delivered = on_delivered
         self.settled_ttl = settled_ttl
         self.store: InboxStore = store if store is not None else MemoryInboxStore()
         self.beat_every = beat_every
         self.orphan_after = orphan_after
+        self.max_hold = max_hold
         self._attempt = _mint("a")
         self._async_callback_warned = False
         #: The attempts this object has delivered under and not yet
-        #: settled or requeued: the ones it renews, and never recovers.
-        self._held: set[str] = set()
+        #: settled or requeued, each with when it last made progress
+        #: (monotonic): the ones it renews while within ``max_hold``,
+        #: and never recovers.
+        self._held: dict[str, float] = {}
         self._beating = False
         self._beat_lock = threading.Lock()
 
@@ -524,6 +543,7 @@ class Inbox:
         settled_ttl: float = SETTLED_TTL,
         beat_every: float = BEAT_EVERY,
         orphan_after: float = ORPHAN_AFTER,
+        max_hold: "float | None" = MAX_HOLD,
     ) -> Inbox:
         """The inbox ``name`` in ``kv``, a kvgit key-value store (its
         ``Disk`` keeps it in SQLite, its ``Postgres`` in PostgreSQL):
@@ -541,6 +561,7 @@ class Inbox:
             store=KvInboxStore(kv, name),
             beat_every=beat_every,
             orphan_after=orphan_after,
+            max_hold=max_hold,
         )
 
     @property
@@ -712,7 +733,9 @@ class Inbox:
             return taken, {}, set()
 
         taken = self._change(decide)
-        if taken:
+        if taken or to in self._held:
+            # Progress for the attempt, even with nothing to deliver: a
+            # turn drains at every tool result it gets.
             self._hold(to)
         return taken
 
@@ -812,7 +835,7 @@ class Inbox:
             return None, {}, set()
 
         self._change(decide)
-        self._held.discard(of)
+        self._held.pop(of, None)
 
     def restore(self, notes: "list[Note]") -> None:
         """Put these just-delivered notes back at the head of the queue.
@@ -854,7 +877,7 @@ class Inbox:
             return len(ids), {}, set()
 
         moved = self._change(decide)
-        self._held.discard(of)
+        self._held.pop(of, None)
         return moved
 
     def recover(self) -> int:
@@ -882,7 +905,7 @@ class Inbox:
 
     def _abandoned(self, rows: "list[InboxRow]", now: float) -> "list[str]":
         """The ids delivered under an attempt nobody holds any more."""
-        held = set(self._held)
+        held = set(self._held)  # every one, renewed or not
         return [
             row.id
             for row in rows
@@ -892,9 +915,10 @@ class Inbox:
         ]
 
     def _hold(self, attempt: str) -> None:
-        """Hold ``attempt``: renew its deliveries while this object lives,
-        on a shared store, where another process could recover them."""
-        self._held.add(attempt)
+        """Hold ``attempt``, which has just made progress: renew its
+        deliveries while this object lives, on a shared store, where
+        another process could recover them."""
+        self._held[attempt] = time.monotonic()
         if not self.store.shared:
             return
         with self._beat_lock:
@@ -909,8 +933,15 @@ class Inbox:
         ).start()
 
     def _beat(self) -> None:
-        """Renew every delivery under an attempt this object holds."""
-        held = set(self._held)
+        """Renew every delivery under an attempt this object holds that
+        has made progress within ``max_hold``."""
+        now = time.monotonic()
+        cap = self.max_hold
+        held = {
+            attempt
+            for attempt, last in list(self._held.items())
+            if cap is None or now - last < cap
+        }
         if not held:
             return
 
