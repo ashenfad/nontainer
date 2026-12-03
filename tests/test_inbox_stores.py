@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import multiprocessing
 import threading
+import time
 from collections.abc import Callable
 
 import pytest
@@ -122,6 +123,21 @@ def test_a_settled_named_note_is_forgotten_after_its_ttl(make):
     inbox.settle()
     inbox.put("once", id="msg-1")
     assert [n.id for n in inbox.pending()] == ["msg-1"]
+
+
+def test_a_named_note_can_be_put_again_once_its_window_passes(make):
+    """The settled row is forgotten in the same change that puts the id
+    again, so the old body must give way to the new one."""
+    inbox = make(settled_ttl=0.05)()
+    inbox.put("once", id="msg-1")
+    inbox.drain()
+    inbox.settle()
+    inbox.put("once", id="msg-1")
+    assert inbox.pending() == []  # still inside the window
+    time.sleep(0.1)
+    again = inbox.put("a different note now", id="msg-1")
+    assert [n.text for n in inbox.pending()] == ["a different note now"]
+    assert inbox.pending()[0] == again
 
 
 def test_a_minted_note_is_forgotten_once_settled(open_inbox):
