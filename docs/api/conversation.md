@@ -71,7 +71,7 @@ Trace(runs, *, session, commit, harness, changes=None, since=None, new=())
     .files() -> dict[str, str]
 ```
 
-The design is [curation's](../curation.md#traces-as-files). A source
+The design is [curation's](../roadmap/curation.md#traces-as-files). A source
 parses one stored run, in its harness's format, into the neutral shape,
 doing no I/O; `Trace` renders every file from that shape, so a trace
 reads the same whichever harness wrote it. Token counts are kept as the

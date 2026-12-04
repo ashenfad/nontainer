@@ -95,17 +95,17 @@ four mechanisms. None is a size-triggered summary of past turns:
 | Offload (`agno.offload`) | Moves oversized tool results to files | Tool results only |
 | Session summaries | Re-summarises the session after every run, into the system prompt | Adds to the context rather than replacing anything, costs a model call per run, and changes the system prompt every run |
 
-agno [PR #9873](https://github.com/agno-agi/agno/pull/9873) ("auto
-compaction with a searchable archive") is close to this design: a
-derived view over an append-only transcript, a run-based tail and a
-size trigger. It is open and unreviewed as of this writing. If it lands,
-the agno adapter could hand the agno side to it. The reasons to have
-our own anyway:
+agno's own compaction (`Agent(compaction=True)`, since agno 3.1.2,
+from [PR #9873](https://github.com/agno-agi/agno/pull/9873)) is close
+to this design: a derived view over an append-only transcript, a
+run-based tail and a size trigger, with a `CompactionRecord` that
+removing restores the full conversation. The agno adapter could hand
+the agno side to it. The reasons to have our own anyway:
 
 - **It isn't agno-only.** Other harnesses get the same behaviour.
 - **Records version with the workspace,** so rewind and fork already do
-  the right thing (below). #9873 keeps them in an agno db table beside
-  the conversation.
+  the right thing (below). agno keeps its records in an
+  `agno_compactions` table beside the conversation.
 - **Room for chaptering** later, with no new mechanism.
 
 ## Where the records live
@@ -337,7 +337,7 @@ each summary, and the originals stay browsable as files under
 - **Records:** chapters are folds with `first` set, plus a name.
 - **Folding:** the agent's own model, with the agex chapter prompt.
 - **Originals as files:** the trace projection
-  ([curation](curation.md#traces-as-files), `nontainer.traces`)
+  ([curation](roadmap/curation.md#traces-as-files), `nontainer.traces`)
   already renders a conversation's runs as files, and would serve
   chapters too.
 

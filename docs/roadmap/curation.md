@@ -313,7 +313,7 @@ commits something it never wrote. Home sessions avoid that by having
 no agent. Workers cannot — installing a skill writes into their tree
 — so install and upgrade land as commits in the agent's graph, keyed
 to the skill's paths, the way a host `ws.index.merge` or
-`ws.index.apply` already does ([design notes](design.md#ws-git-is-a-fiction-over-the-stores-history)).
+`ws.index.apply` already does ([design notes](../design.md#ws-git-is-a-fiction-over-the-stores-history)).
 
 How the paper's parts map:
 
@@ -701,8 +701,8 @@ A pass, illustrated:
 
 ```
 $ cat index.md
-- [openpyxl-formulas-unevaluated](patterns/openpyxl-formulas-unevaluated.md): load_workbook(data_only=True) reads formulas as None until Excel has saved the file; compute in pandas, or keep the formulas.
-- [csv-sniffing-fails-on-semicolons](patterns/csv-sniffing-fails-on-semicolons.md): …
+- [openpyxl-formulas-unevaluated](../patterns/openpyxl-formulas-unevaluated.md): load_workbook(data_only=True) reads formulas as None until Excel has saved the file; compute in pandas, or keep the formulas.
+- [csv-sniffing-fails-on-semicolons](../patterns/csv-sniffing-fails-on-semicolons.md): …
 
 $ ws-git worktree list
 worktree corpus/analyst-42: analyst-42@a3f9c2e (read-only; trace: 23 runs, 4 new)
@@ -877,7 +877,7 @@ rules — that kept the strong model from writing whole scripts. A
 function is called, not obeyed.
 
 **Where library code comes from.** `helpers/` is one session's code
-plane ([design notes](design.md#script-model-not-a-persistent-repl));
+plane ([design notes](../design.md#script-model-not-a-persistent-repl));
 `skills/<name>/` is the shared one. A library usually starts as
 somebody's helper. The maintainer's grep finds the same workaround in
 three sessions' `helpers/`, the traces say why each was written, and
