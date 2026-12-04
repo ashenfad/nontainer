@@ -1952,22 +1952,24 @@ class Sessions:
 
     def _settle(self, name: str, task: str, answer: Answer, token: int) -> Answer:
         """Land the run's answer and announce it. Never raises: a failure
-        to land is the answer plus what went wrong."""
-        try:
-            with self._as_worker():
+        to land is the answer plus what went wrong. The thread counts as
+        a worker throughout, ``on_answer`` included: a close in flight
+        joins it, so a close from the callback must not wait on that."""
+        with self._as_worker():
+            try:
                 settled = self._land(name, task, answer, token)
-        except BaseException as exc:  # noqa: BLE001 - the landing must resolve
-            settled = replace(
-                answer,
-                status="failed",
-                text=(
-                    f"{answer.text}\n\n[the delegate answered, and its work "
-                    f"could not be landed: {_error_text(exc)}]"
-                ),
-                branch=name,
-            )
-            self._record(name, settled, token)
-        self._announce(name, settled, token)
+            except BaseException as exc:  # noqa: BLE001 - the landing must resolve
+                settled = replace(
+                    answer,
+                    status="failed",
+                    text=(
+                        f"{answer.text}\n\n[the delegate answered, and its work "
+                        f"could not be landed: {_error_text(exc)}]"
+                    ),
+                    branch=name,
+                )
+                self._record(name, settled, token)
+            self._announce(name, settled, token)
         return settled
 
     def _announce(self, name: str, answer: Answer, token: int) -> None:

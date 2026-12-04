@@ -595,6 +595,17 @@ def _closing(sessions):
     return first
 
 
+def _joined(sessions, first):
+    """Whether the first close finished. If it is stuck behind a worker
+    that waits on it, release that wait so the test fails rather than
+    the worker pool hanging the process at exit."""
+    first.join(10)
+    if first.is_alive():
+        sessions._close_done.set()
+        return False
+    return True
+
+
 def test_a_second_close_waits_for_the_one_in_flight(parent, store):
     """Once close returns, no worker is still landing an answer, so the
     store is safe to close: a close that returned while another was
@@ -650,9 +661,55 @@ def test_a_run_that_closes_its_helper_mid_close_does_not_wait_on_itself(parent, 
     job = sessions.ask("go")
     first = _closing(sessions)
     runner.gate.set()
-    first.join(10)
-    assert not first.is_alive(), "the run waited on the close joining it"
+    assert _joined(sessions, first), "the run waited on the close joining it"
     assert sessions.result(job.name).status == "answered"
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_an_on_answer_that_closes_mid_close_does_not_wait_on_itself(
+    parent, store, asynchronous
+):
+    """``on_answer`` runs on the thread that landed the answer, which a
+    close in flight joins: a close from the callback must not wait on it."""
+    sessions: Sessions
+    called = threading.Event()
+
+    def on_answer(name, answer):
+        sessions.close()
+        called.set()
+
+    if asynchronous:
+
+        class Runner:
+            def __init__(self):
+                self.gate = threading.Event()
+
+            async def run(self, session, task, *, budget=None):
+                await asyncio.to_thread(self.gate.wait, 10)
+                return f"done: {task}"
+
+    else:
+        Runner = Gate  # noqa: N806 - the runner class for this case
+
+    runner = Runner()
+    loop = asyncio.new_event_loop() if asynchronous else None
+    ticking = None
+    if loop is not None:
+        ticking = threading.Thread(target=loop.run_forever, daemon=True)
+        ticking.start()
+    try:
+        sessions = Sessions(parent, runner, on_answer=on_answer, loop=loop)
+        job = sessions.ask("go")
+        first = _closing(sessions)
+        runner.gate.set()
+        assert _joined(sessions, first), "on_answer waited on the close joining it"
+        assert called.is_set()
+        assert sessions.result(job.name).status == "answered"
+    finally:
+        if loop is not None:
+            loop.call_soon_threadsafe(loop.stop)
+            ticking.join(10)
+            loop.close()
 
 
 def test_several_delegates_run_at_once(parent, store):
