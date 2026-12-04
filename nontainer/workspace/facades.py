@@ -323,10 +323,10 @@ class WorkspaceFiles:
         same reason (a guest is given the root's subtree and nothing
         else).
 
-        One more thing it shares with a mount: while anything is
-        attached the working directory belongs to the composition, so
-        a session committed in that state reopens at its root rather
-        than where its agent was standing.
+        An attachment belongs to this handle and is not reopened with
+        the session: a session committed while something is attached
+        reopens where its agent was standing, or at its root if that
+        was inside the attachment.
 
         ``trace=True`` mounts the conversation stored at the same commit
         beside the files, at ``<at>/.trace``, rendered as markdown

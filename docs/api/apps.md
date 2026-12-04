@@ -19,7 +19,8 @@ that surface the one an extension of your own can build on too.
 ```python
 enable_apps(ws, config: AppsConfig | None = None) -> AppRuntime
     # builds handler sandboxes + registers the `ws-curl` terminal builtin
-    # (injected commands, or the `ws-*` ferry on guests)
+    # (injected commands, or the `ws-*` ferry on guests), and the
+    # `ws-pytest` / `ws-vitest` unit-test verbs beside it
     # idempotent, and a fork of a workspace with an app is already
     # wired: the child rebuilds the loop bound to itself as part of the
     # fork, so this hands back that runtime and the config of the first
@@ -198,23 +199,28 @@ Request(method, path, params, headers, body, json)
     # type means int passes for float and integral float for int;
     # bools are never numbers.
 Response(status=200, body=None, headers={})
+    # status: an integer from 100 to 599; any other is refused like an
+    # unencodable return: 500 + BAD RETURN.
     # header keys may be any casing; normalized (lowercased) on the
     # wire, where an agent-set Content-Type wins over the inferred
     # type. Serving allowlists the rest: content-type, cache-control,
-    # vary, etag, last-modified, content-disposition, location, and any
-    # x-* custom header. Everything else is dropped — set-cookie,
-    # access-control-allow-*, content-security-policy, x-frame-options
-    # are the embedder's to set, not the app's, and the proxy commands
-    # x-accel-* / x-sendfile / x-lighttpd-send-file are refused out of
-    # the x-* namespace so a handler cannot reach an internal location
-    # through a server in front.
-HttpError(status, message)
-    # status (here and on Response) must be an integer from 100 to 599;
-    # any other is refused like an unencodable return: 500 + BAD RETURN.
+    # vary, etag, last-modified, content-disposition, location,
+    # accept-ranges, content-range, and any x-* custom header.
+    # Everything else is dropped — set-cookie, access-control-allow-*,
+    # content-security-policy are the embedder's to set, not the app's —
+    # and x-frame-options and the proxy commands x-accel-* / x-sendfile
+    # / x-lighttpd-send-file are refused out of the x-* namespace, the
+    # last so a handler cannot reach an internal location through a
+    # server in front.
+HttpError(status, message="")
+    # status must be an error, 400 to 599 (a success is a Response);
+    # any other is refused the same way: 500 + BAD RETURN.
 ```
 
-Liberal returns: dict/list → JSON · str → text · bytes → blob ·
-`Response` → as specified · None → 204. The encoding runs inside the
+Liberal returns: dict/list → JSON · str → text · bytes → blob · a
+table (DataFrame, Series, Arrow) → JSON rows, or an Arrow stream when
+the request's `Accept` asks for one · `Response` → as specified ·
+None → 204. The encoding runs inside the
 sandbox the handler ran in, and only `(status, content type, headers,
 body bytes)` crosses back, so every executor answers with the same
 bytes (see apps.md, "Where the response is encoded"). GET handlers run against a
@@ -225,9 +231,13 @@ dispatch. Logs: `/workspace/app/logs/api.log`.
 `test_app` actions: `{"click": sel}` · `{"type": [sel, text]}` ·
 `{"select": [sel, value]}` (option value, then visible label) ·
 `{"read": sel}` · `{"eval": js}` · `{"assert": js}` (retries ~2s) ·
+`{"press": key}` (real key presses; a list, `"hold": ms`, `"on": sel`) ·
 `{"goto": "about.html"}` (a page in the app, relative) ·
-`{"screenshot": true}` (→ `/workspace/app/screenshots/`) · `{"wait": ms}`.
-Viewports: `"desktop"`/`"tablet"`/`"mobile"` or `{width, height}`.
+`{"screenshot": true}` (→ `/workspace/app/screenshots/`; with
+`"grid"` and `"label"`, shots sharing a grid come back as one tiled
+image) · `{"wait": ms}` (at most `action_timeout_ms`).
+Viewports: `"desktop"`/`"tablet"`/`"mobile"`/`"hd"` (1920×1080),
+`"WIDTHxHEIGHT"`, or `{"width": W, "height": H}`.
 
 ## Unit tests (`ws-pytest` and `ws-vitest`)
 
@@ -244,6 +254,8 @@ from nontainer.wspytest import register_wspytest, run_pytest, render_report
 
 register_wspytest(ws)                  # the `ws-pytest` terminal verb
 report = run_pytest(ws, argv=())       # the record; argv is the verb's own
+                                       # (cwd=: what paths resolve against;
+                                       # default the workspace's cwd)
 print(render_report(report, verbosity=0, tb="short"))   # the terminal text
 ```
 
@@ -280,15 +292,15 @@ TestReport(tool, ok, collected, passed, failed, errors, skipped,
     #   nothing and a failing test all exit 1
     # notes: what the run refused to do silently — a test file under
     #   app/ (which publishes), a conftest.py nobody reads, a .test.js
-    #   under app/api/ that could not load, a blocked request. Every
-    #   vitest run ends with the note that its browser is host-side
+    #   under app/api/ that could not load, a blocked request
     # stdout: handler stdout (pytest) · the page console (vitest)
 
 TestOutcome(name, file, line, status, duration=0.0, message=None,
             traceback=None, frames=())
     # name is the test's id: "tests/test_scores.py::test_limit" for
     #   pytest, "tests/util.test.js > add > adds" for vitest
-    # status: passed | failed | error
+    # status: passed | failed | error, and skipped for vitest's
+    #   .skip / .todo / .skipIf and the tests .only leaves out
     # traceback: pytest's short traceback / vitest's stack, agent frames
     #   only
     # frames: the same failure as data — TestFrame(path, line, function,
@@ -328,8 +340,8 @@ TestResponse(status, content, content_type, headers)
     .text · .json · .ok
 ```
 
-`nontainer.apps.contract.HANDLER_CONTRACT` is the tuple of names a
-handler may use without importing them (`Request`, `Response`,
+`nontainer.apps.contract.HANDLER_CONTRACT` is the tuple of classes a
+handler may name without importing them (`Request`, `Response`,
 `HttpError`): dispatch binds them for a request, and `ws-pytest` puts
 them in scope of the test and of every handler module composed into it
 — the ones a test `call`s, and the ones it imports.
@@ -365,8 +377,9 @@ mint_token(nbytes: int = 32) -> str    # capability-grade token
 Serving is **stateless and read-only**: `resolve` is called per request
 (cache inside it if expensive; the router does not close its result),
 and handlers may read the workspace + call `host_objects` but cannot
-mutate the VFS (a write → 500). Requests run **concurrently** (fresh
-read-only sandbox each — no cache, no lock, no lifecycle). Mutable app
+mutate the VFS (a write → 500). Requests run **concurrently**, each on
+a read-only sandbox of its own — no session cache, no per-session lock,
+no lifecycle. Mutable app
 state goes to an external store via `host_objects`. Rate limiting is an
 edge concern.
 

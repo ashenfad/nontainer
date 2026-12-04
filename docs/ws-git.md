@@ -21,9 +21,9 @@ register_wsgit(ws)        # -> True: the shell answers `ws-git` now
 Until someone calls it the agent gets `ws-git: command not found`. It
 answers whether the agent can type the verb, so a False means the
 executor can carry no terminal builtin at all rather than that this
-call came second. The
-verbs need a provider with `caps.index` (kvgit has it); anywhere else
-every verb refuses by name.
+call came second. The verbs need a provider with `caps.index` (kvgit
+has it); anywhere else every verb but `help` refuses, naming
+`caps.index`.
 
 ## The verbs
 
@@ -39,7 +39,7 @@ Git's spelling is on the left, what it does here on the right.
 | `status [--porcelain \| -s \| --short]` | what is staged, what is modified, what a merge left marked |
 | `diff [--cached] [--check] [--stat] [[--] paths...]` | unified diff against your last commit; `--stat` a summary per file |
 | `diff <session> [--stat] [[--] paths...]` | what that session changed since the two last met, which is what `merge <session>` brings (git's `A...B`), grouped by what it was sent to do; for a session forked from a state you don't hold, what it changed since it began |
-| `diff <tag>` | your tree against the commit a store tag names |
+| `diff <tag>` | the commit a store tag names, against your last commit |
 | `log [-n N \| -N] [--oneline] [--all] [-S <string>]` | your own commits, newest first, one line each |
 | `log <session>` | another session's commits |
 | `log <tag>` | the commits the tagged state holds |
@@ -153,9 +153,9 @@ The rows are measured against **your last ws-git commit**, never the
 store's head, so the commits the workspace makes as you work leave your
 index and your modified files exactly where they were.
 
-`--porcelain` is accepted and changes nothing: the porcelain shape is
-the only shape, so the flag is there for an agent that types it out of
-habit.
+`--porcelain`, `-s` and `--short` are accepted and change nothing: the
+short shape is the only shape, so the flags are there for an agent that
+types them out of habit.
 
 ## Refs and short ids
 
@@ -180,7 +180,7 @@ business:
   commits, and `show <session>@<commit>` shows one.
 - **`<session>@<commit>`** — one exact state on one session: this commit
   on this branch. `cherry-pick` requires this form, and
-  `worktree add` and `show` accept it.
+  `worktree add`, `show` and `checkout <ref> -- <paths>` accept it.
 - **a tag** — a name you gave one of your own commits with `ws-git tag`.
   It is a ref wherever a ref is taken, and `<session>@<tag>` reads
   another session's bookmark the way `<session>@<commit>` reads one of
@@ -226,14 +226,15 @@ $ ws-git worktree add review typo
 ws-git: unknown session or store tag 'typo': this store holds no session and no store tag of that name (ws-git branch lists the sessions; a store tag is a name given to a commit so that it outlives its session)
 ```
 
-`ws-git tag` lists the bookmarks of the session it is typed in, so the
-refusal points there only for your own. Another session's log is the
-listing for both of its spellings: a log line carries the commit and
-decorates the tags on it.
- A word that names neither a commit nor a session
-is refused too: `diff` calls it an ambiguous argument rather than
-reading it as a pathspec that matches nothing, since silence there means
-"no differences" and would answer a mistyped session name with an
+For your own session the refusal names `ws-git log` and `ws-git tag`.
+`ws-git tag` lists only the bookmarks of the session it is typed in, so
+for another session it names that session's log, which lists both: a
+log line carries the commit and decorates the tags on it.
+
+`diff` refuses a word that names no session, no store tag and nothing
+in your tree, calling it an ambiguous argument rather than reading it
+as a pathspec that matches nothing. Silence there means "no
+differences", and would answer a mistyped session name with an
 apparent all-clear.
 
 ## Tags
@@ -271,9 +272,12 @@ your index and your commit graph, in your session:
   chose points into your log, and your log is not the one the delegate
   has.
 
-One name it will not take beyond a name already in use: one spelled
-like a commit id (seven or more hex characters), which is what lets a
-tag be read before a hash with nothing ambiguous about it.
+Besides a name already in use, it refuses a name spelled like a commit
+id (seven or more hex characters), which is what lets a tag be read
+before a hash with nothing ambiguous about it, and a name git would not
+take as a ref: one starts with a letter, a digit or `_`, may go on with
+`.`, `-` and `/` as well, holds no `..`, and ends in neither `.` nor
+`/`.
 
 The host half is `ws.index.tags`: `add(name, *, at=None, force=False)`,
 `list()`, `info(name)` and `delete(name)` — the four verbs `ws.tags`
@@ -349,10 +353,11 @@ ever goes up, so no stash is ever renamed under you.
 
 ## What a merge carries, and what a fork starts with
 
-Everything ws-git knows about *your* session — your head, your staged
-set, your tags, the stash you took, the commit an outstanding merge
-landed on, and the view the session was given — is one record on your
-branch, and two rules cover all of it.
+Everything ws-git keeps about *your* session — your head, your staged
+set, your tags and the commit an outstanding merge landed on — is one
+record on your branch. The view the session was given is a second
+record beside it, and your stashes are branches of their own. Two rules
+cover all of it.
 
 **A merge takes yours.** `ws-git merge <session>` brings that session's
 files and nothing else, and not all of those. Some paths are never
@@ -361,9 +366,9 @@ authoring output (the app runtime's `app/logs` and test_app's
 `app/screenshots`), and whatever the embedder's ignore patterns name.
 A merge or cherry-pick keeps your own copies of those, and `status`,
 `diff` and `commit` never list or take them; `add` refuses one by name
-and says why. They stay on the branch that
-wrote them, where the agent that took a capture can read it, and a
-path checkout that names one outright still takes it. Your tags stay yours and none of its arrive;
+and says why. They stay on the branch that wrote them, where the agent
+that took a capture can read it, and a path checkout that names one
+outright still takes it. Your tags stay yours and none of its arrive;
 its stashes are its own, on its own branch and numbered there; the
 merge `merge --abort` finds is the one you started, never one the
 source left outstanding; and merging a delegate that was given a narrow
@@ -376,8 +381,8 @@ there is empty until it commits. A fork is measured from the tree it
 started from: right after the fork `status` is clean, and its first
 commit takes only what it changed. A session that is no fork reads,
 before its first commit, the way a repo does: everything it can see is
-modified. It
-inherits the files, and a view only when it is forked with `--paths`:
+modified. It inherits the files, and a view only when it is forked with
+`--paths`:
 a fork of a narrowed session that is handed the whole tree sees the
 whole tree.
 
@@ -567,8 +572,9 @@ it, and no `status` or `diff` row can ever name a file in it, which is
 why `status` ends with a `worktrees:` block: a directory full of files
 that never show as modified is otherwise a puzzle.
 
-`worktree add` refuses a directory that already holds something, a
-directory inside a worktree already up, and this session's own name.
+`worktree add` refuses a path where a file already is, a directory that
+is not empty, a directory inside a worktree already up, and this
+session's own name.
 
 ### The conversation beside the files
 
@@ -693,6 +699,12 @@ A merge commit reverts to **ours** — the side it was made from, the way
 Where the change is already in your tree, nothing is committed and the
 verb says so. Both verbs refuse work you have not committed, and refuse
 while a merge is still outstanding.
+
+In `ws-git log` a revert reads `Revert "<subject>"`, and a cherry-pick
+keeps the subject the other session wrote and says whose it was
+(`two from helper@c274c81`). Each records where its change came from as
+a soft reference, never as a parent: applying one commit's change does
+not make that commit's history yours.
 
 ## Bringing a delegate's work back
 
@@ -850,8 +862,8 @@ e0ec0be strip the user
 **Your work is durable before you commit it.** ws-git withholds nothing
 from the store while you compose and never suspends the workspace's own
 committing, so your work lands with the next framework commit, after
-the tool call or at the end of the turn. A commit of yours is a point in *your* graph, not the
-difference between saved and lost.
+the tool call or at the end of the turn. A commit of yours is a point
+in *your* graph, not the difference between saved and lost.
 
 **`ws-git checkout` rewinds you, and the store appends.** The tree is
 restored and your head moves back, but the restore lands as a new
@@ -893,9 +905,10 @@ occurrences, so a binary file never matches.
 this one prints. `nontainer.conformance.wsgit` holds short scripts, one
 per behaviour: terminal commands in named sessions, plus the host steps
 that set a scene (exact bytes, a store tag, a deleted session, a root or
-ignore patterns). `python -m nontainer.conformance.export` runs each one
-and writes it under `nontainer/conformance/wsgit/json/` with every
-command's stdout, stderr and exit code. Commit ids are named by first
-appearance (`<c1>` for the seven characters ws-git prints, `<c1*>` for
-a whole id), and a later command may name one that way. A port replays
-the steps with ids of its own and compares.
+ignore patterns, a stored conversation run). `python -m
+nontainer.conformance.export` runs each one and writes it under
+`nontainer/conformance/wsgit/json/` with every command's stdout, stderr
+and exit code. Commit ids are named by first appearance (`<c1>` for the
+seven characters ws-git prints, `<c1*>` for a whole id), and a later
+command may name one that way. A port replays the steps with ids of its
+own and compares.

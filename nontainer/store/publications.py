@@ -365,8 +365,8 @@ class Publication:
 
         ``settings`` are :meth:`Store.open`'s construction keywords —
         ``python``, ``mounts``, ``commands``, ``cache``,
-        ``max_observation``, ``executor_factory`` — applied to the
-        workspace this returns. A publication carries the tree and
+        ``max_observation``, ``executor_factory``, ``ignore`` — applied
+        to the workspace this returns. A publication carries the tree and
         nothing else, so an embedder that serves it supplies the
         execution settings here: ``pub.open(python=PythonConfig(
         host_objects={"db": db}))`` is how a published handler reaches

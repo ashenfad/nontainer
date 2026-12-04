@@ -40,6 +40,8 @@ sessions.base(name) -> str | None    # the commit it was forked from
 sessions.sweep(idle, *, min_age=3600) -> list[str]   # the branches it took
 sessions.close()                     # joins the workers; the branches stay
 sessions.closed -> bool              # close() has begun; a wait on it ends at once
+sessions.ledger -> LedgerStore       # where its jobs are kept (below)
+sessions.inbox -> Inbox | None       # where its answers land as notes (below)
 Sessions.of(ws) -> Sessions | None   # the helper open over ws, the latest built
 
 # from a coroutine
@@ -210,14 +212,13 @@ staged, no inherited merge context, for `inherit="full"` as much as
 what it inherited never reads as its work and `ws-git add -A` takes
 only what it changed.
 
-Delivery is **pull**: `ask` on one turn, `result` on a later one. How a
-parent learns a delegate finished — a dot in a rail, a message injected
-into the next turn — is the embedder's. `cancel` means the answer will
-be discarded and the branch left as it is: a synchronous runner already
-working is the embedder's loop and cannot be interrupted (an async run
-is stopped), and nothing the helper
-does writes to the child's branch, so there is nothing to undo either.
-A job that has already answered comes back unchanged.
+Delivery is **pull** at its simplest: `ask` on one turn, `result` on a
+later one. How a parent learns a delegate finished — a dot in a rail, a
+note on its next tool result — is the embedder's, through `take()`, the
+hooks below, or an inbox the answers land in as notes (below). `cancel`
+means the answer will be discarded and the branch left as it is;
+nothing the helper does writes to the child's branch, so there is
+nothing to undo. A job that has already answered comes back unchanged.
 
 `take()` is the collection point for an embedder that pushes: every
 answer that has landed and has not been collected, in landing order.
@@ -235,7 +236,9 @@ is the embedder's. Ways to hear it, none of them polling:
   recorded, on the thread that landed it (the worker that ran a
   synchronous job, a landing thread for an async one), after the job has
   settled: the answer is collectable, the branch is free for a
-  `resume`, and the child handle is closed. An answer a `resume` has
+  `resume`, and the child handle is closed. An orphan's report (below)
+  is told by the helper that found it, on the thread of the verb that
+  did. An answer a `resume` has
   replaced by then is still reported, since it was recorded. A
   cancelled job's answer is discarded rather than recorded, so it calls
   nothing, and a hook that
@@ -260,9 +263,11 @@ lock, so code that asks a delegate and waits for it (`wait=True`, or
 or answered and not collected.
 
 **Answers as inbox notes.** `Sessions(..., inbox=inbox)` puts every
-answer into the parent's [inbox](api/inbox.md#a-shared-inbox) the moment it
-lands, as a `mechanism` note (the delegation mechanism speaking, not the
-person the agent works for) under the id `answer:<child>:<run>`.
+answer into the parent's [inbox](api/inbox.md) the moment it lands, as
+a `mechanism` note (the delegation mechanism speaking, not the person
+the agent works for) labelled `delegate <child>`, carrying the `Answer`,
+under the id `answer:<child>:<run>` (a digest of the two when that is
+too long for a note id).
 Delivery is then the inbox's: a tool result drains it (mid-turn rather
 than on the next turn), a woken turn opens with it (`turn.opening()`),
 and the turn's end settles it. An orphan's report arrives the same way.
@@ -277,7 +282,9 @@ noted second, since the ledger and the inbox are two stores; a put a
 crash cuts off is made again by the next verb, and the id makes it
 idempotent. On a shared ledger the inbox must be shared too
 (`store.inbox(ws.session)`), or answers another process records would
-go to an inbox this one cannot see.
+go to an inbox this one cannot see: the helper refuses an in-memory one
+there with `SessionsError`, as it does an inbox or a ledger that
+belongs to another session.
 
 The agno toolkit builds its helper this way, with `tk.inbox`; a helper
 passed to it built without an inbox is delivered through `take()` at
@@ -290,8 +297,9 @@ sources=[lambda inbox: answer_notes(sessions, inbox)])`.
 
 A delegate leaves a branch behind, and a delegating session accumulates
 them. `sessions.sweep(idle)` deletes the branch of every job that has
-finished, is held by no run, was not `keep`-flagged, and has gone
-untouched for `idle` seconds:
+finished, is held by no run, was not `keep`-flagged, has gone
+untouched for `idle` seconds, and, with an inbox, does not have its
+answer's note in a turn's hands (delivered and not yet settled):
 
 ```python
 sessions.sweep(idle=24 * 3600)        # beside store.clean(), on a timer
@@ -306,8 +314,9 @@ would make one delegate's retention depend on how often another is
 asked for.
 
 `Job.touched` is what it measures: when the caller last dealt with the
-job, set when the task is given and moved forward by `result` (**touch
-on read**) and by `keep`. A delegate whose answer is read every turn is
+job, set when the task is given and moved forward by `result` and
+`take()` (**touch on read**), by its answer's inbox note settling, and
+by `keep`. A delegate whose answer is read every turn is
 in use, however long ago its run ended — which is what an age measured
 from `finished` would get wrong.
 
@@ -475,12 +484,14 @@ run holds a lease: its row names the helper running it and carries a
 beat it renews every `beat_every` seconds. A `running` job whose lease
 has gone `orphan_after` seconds without a beat is **orphaned**: the
 first helper to notice marks it so and records an answer saying what
-happened, which arrives as any answer does (`on_answer`, `take`,
-`answer_notes`), once, however many helpers notice. The branch holds
+happened (status `failed`, provenance `{"orphaned": True, ...}`), which
+arrives as any answer does (`on_answer`, `take`, `answer_notes`, an
+inbox note), once, however many helpers notice. The branch holds
 whatever the run got done, and `ask(resume=name)` gives it a new turn
 there; nothing replays the lost run. A helper never orphans its own
 runs, and a child whose run another helper holds cannot be resumed
-until that run ends, cancelled or not.
+until that run ends, cancelled or not. `beat_every` must be positive
+and shorter than `orphan_after`, or `Sessions` raises `ValueError`.
 
 The lease is also a fencing token. A run lands its answer only while
 the job's row still names it, so a run that was merely slow (its
@@ -489,14 +500,18 @@ nothing: its answer is logged and dropped rather than written over
 the orphan report.
 
 `nontainer.ledger.LedgerStore` is the seam for a backend of an
-embedder's own, held to the contract in `tests/test_ledger.py`:
-`MemoryLedgerStore` is the default, `KvLedgerStore(kv, session)` keeps
-one in any kvgit key-value store.
+embedder's own, shaped as `InboxStore` is (a `shared` flag, `rows()`,
+`answers(runs)`, and an atomic `change(decide)` over `JobRow`s) and
+held to the contract in `tests/test_ledger.py`: `MemoryLedgerStore` is
+the default, `KvLedgerStore(kv, session)` keeps one in any kvgit
+key-value store. Leases are kept, and orphans looked for, only on a
+store whose `shared` is true.
 
 Declining and running out of budget **resolve**: the caller reads a
 status, never catches an exception. `JobRunning`, `BranchExpired` and
 `SessionsError` are the three that do raise (not yet; swept; and no
-such job, or an ask the helper refuses).
+such job, a cancelled job's discarded answer, or an ask the helper
+refuses).
 
 ### The `sessions` tool
 

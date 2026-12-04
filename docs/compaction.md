@@ -145,14 +145,14 @@ working over any agno db, not only nontainer's.
 ```python
 @dataclass(frozen=True)
 class Fold:
-    through: str           # id of the last message folded (the anchor)
+    through: str               # id of the last message folded (the anchor)
     summary: str
-    runs: int              # how many turns it covers, earlier folds' included
-    tokens_before: int     # the request size that crossed the budget
-    tokens_after: int      # the same request, folded (estimated)
-    model: str             # what wrote the summary
-    at: float
-    first: str | None      # None = from the start; set for chaptering
+    runs: int = 0              # how many turns it covers, earlier folds' included
+    tokens_before: int = 0     # the request size that crossed the budget
+    tokens_after: int = 0      # the same request, folded (estimated)
+    model: str = ""            # what wrote the summary
+    at: float = field(default_factory=time.time)   # when it was made
+    first: str | None = None   # None = from the start; set for chaptering
 ```
 
 Basic compaction always folds from the start, so `first` is `None` and
@@ -162,10 +162,10 @@ and a projection, is the same record with `first` set.
 
 **Failing open.** If the anchor is not in the history (an edit unsaid
 that turn), the record is not in force; an earlier fold whose anchor is
-still there takes its place, and with none the full history is sent. A cut in the wrong place would
-hand the model a summary of turns that, as far as the person can see,
-never happened. An over-long request is visible and corrects itself on
-the next fold.
+still there takes its place, and with none the full history is sent.
+A cut in the wrong place would hand the model a summary of turns that,
+as far as the person can see, never happened. An over-long request is
+visible and corrects itself on the next fold.
 
 ## The core: `nontainer.compaction`
 
@@ -174,9 +174,11 @@ knows ids, token counts and text, and nothing about any harness or
 model:
 
 - **Records:** `Fold`, `record(ws, fold)`, `folds(ws)` and
-  `in_force(ws, ids)`, the fold a history with those message ids gets.
+  `in_force(ws, ids)`, the fold a history with those message ids gets
+  (`ws` may be a list of folds already read).
 - **Policy:** `Policy(budget, window=None)`: `due(tokens)` and
-  `fits(tokens)`. There are no knobs beyond the budget and the window.
+  `fits(tokens)`. There are no knobs beyond the budget and the window,
+  and a `window` smaller than the `budget` is refused (`ValueError`).
 - **Texts:** `summary_request()` (what to keep: decisions, file paths,
   names, open threads, what was delegated and what came back; what to
   drop; and how to fold a prior summary in rather than stacking them),
@@ -224,10 +226,11 @@ its name.
   of the last one. Anything after it is estimated at four characters a
   token, and each image by its size: the more of Claude's most for
   one (1,600, `IMAGE_TOKENS`) and Gemini's 258 per 768-pixel tile, so
-  the screenshots a tool just returned are counted too. The count is exact where most of the request is, and nothing
-  needs `tiktoken` or `tokenizers`. Providers differ in what that
-  number holds. OpenAI's (and so OpenRouter's) and Gemini's include
-  the tokens read from the prompt cache. Anthropic's counts only the
+  the screenshots a tool just returned are counted too. The count is
+  exact where most of the request is, and nothing needs `tiktoken` or
+  `tokenizers`. Providers differ in what that number holds. OpenAI's
+  (and so OpenRouter's) and Gemini's include the tokens read from the
+  prompt cache. Anthropic's counts only the
   uncached part and reports cache reads and writes beside it, so for
   agno's Claude (direct, Bedrock, Vertex) those are added. Counted
   alone, a mostly cached request would look small and never fold.
@@ -273,9 +276,10 @@ real workspace tool in the middle of compaction.
 as the history it summarises. When that is past the model's window,
 the plain request fails, and so does every later turn's: the session
 would be stuck. So a fold too large for one request is summarised from
-a reduced copy of the history: tool results become placeholders
-(`[tool result: 48,213 chars]`) and long tool-call arguments are cut
-off. If that is still too large, it is summarised in chunks, in order
+a reduced copy of the history: a tool result past 300 characters is
+cut to those, under a note of its length (`[48,213 characters; it
+began:]`), and a tool call's arguments past 2,000 characters are cut
+there. If that is still too large, it is summarised in chunks, in order
 and at message boundaries, each chunk folded into the summary so far.
 This path misses the cache and only runs in this edge case. It is what
 lets a session recover after a single run outgrew the window.
@@ -284,9 +288,8 @@ lets a session recover after a single run outgrew the window.
 
 Each harness folds in its own way and writes the same records. agex
 owns its loop, so it builds every request itself and can fold within a
-run too (the agex plan, step B4). A harness built on another framework
-needs a seam where the request is assembled, and the ones worth
-supporting each have one:
+run too. A harness built on another framework needs a seam where the
+request is assembled, and the ones worth supporting each have one:
 
 - **pydantic-ai:** `history_processors` hand you the message list before
   each request.
@@ -333,8 +336,10 @@ each summary, and the originals stay browsable as files under
 
 - **Records:** chapters are folds with `first` set, plus a name.
 - **Folding:** the agent's own model, with the agex chapter prompt.
-- **Originals as files:** that is the trace projection of
-  [curation](curation.md)'s step 2. Built once, it serves both.
+- **Originals as files:** the trace projection
+  ([curation](curation.md#traces-as-files), `nontainer.traces`)
+  already renders a conversation's runs as files, and would serve
+  chapters too.
 
 None of this needs to be decided to build basic compaction. The one
 thing basic compaction must not do is close the door, and a record that
@@ -364,9 +369,10 @@ can hold a range is enough.
   (`test_the_splice_never_reaches_the_stored_conversation` fails on
   2.4.0 and 2.4.8). The adapter's floor is agno 2.5: the seam and
   adapter tests pass on 2.5.0, 2.5.17, 2.6.0, 2.7.0, 2.8.0, 2.8.5 and
-  3.x, and CI runs them on 2.5.0, 2.8.5 and 3.0.1. Imported on anything older, or on an
-  agno missing a hook, the adapter says what it needs rather than
-  failing somewhere inside.
+  3.x, and CI runs them on 2.5.0, 2.8.5 and 3.0.1. Imported on anything
+  older, or on an agno missing a hook, the adapter raises an
+  `ImportError` that says what it needs rather than failing somewhere
+  inside.
 - **`compress_tool_results` must stay `True`,** or agno never calls the
   manager. The adapter doesn't compress tool results despite the name.
 - **One run is not bounded.** Folds cut at run boundaries and never
@@ -413,7 +419,7 @@ agent = Agent(
   the plain request.
 - **`on_fold(fold)`** is called with each new record.
 - **`summary_model=`** writes summaries in place of the agent's own
-  model, from a transcript (so without the prompt cache).
+  model, from a reduced transcript (so without the prompt cache).
 - agno turns its `compress_tool_results` flag on by itself for this
   manager; it is the gate agno calls a manager behind. Nothing here
   compresses a tool result.

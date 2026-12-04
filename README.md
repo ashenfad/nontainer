@@ -33,6 +33,18 @@ the shell's `cd` sticks, files one call writes the next call reads, and a
 unit: the host can fork a session in O(1), check out any commit, or audit
 its history without teaching the agent a version control protocol.
 
+Delegation is the same idea one level up: a delegate
+([`Sessions`](docs/sessions.md)) works on a fork, and the parent reads
+its answer and decides what to merge. Words for an agent that is
+already working, a person's follow-up or a delegate's answer, go in
+the session's [inbox](docs/api/inbox.md) and reach the model with its
+next tool result. On a store, the inbox and the delegation job ledger
+can live in the kvgit backend, shared by every process and host on it;
+a delegate's run holds a lease there, so one whose process died is
+reported as orphaned rather than waited on. A wake policy
+(`nontainer.wake`) says whether what is left in the inbox when a turn
+ends starts another turn.
+
 > **What the sandbox is (and isn't).** In-process, the Python sandbox
 > ([sandtrap](https://github.com/ashenfad/sandtrap)) is a **walled garden
 > for cooperative LLM-generated code** — it gates what agent code can
@@ -119,13 +131,15 @@ nontainer composes [kvgit](https://github.com/ashenfad/kvgit), [monkeyfs](https:
 
 ## Install
 
+Python 3.11 or later.
+
 ```bash
 pip install nontainer            # workspace + terminal + run_python
 pip install nontainer[agno]     # + agno Toolkit adapter
 pip install nontainer[mcp]      # + MCP server (python -m nontainer.adapters.mcp)
 pip install nontainer[apps]     # + handlers/curl, Playwright test_app, serving router
 pip install nontainer[agentfs]  # + AgentFS substrate (agentfs-sdk)
-pip install nontainer[dud]      # + real-machine / microVM execution (needs 3.11+)
+pip install nontainer[dud]      # + real-machine / microVM execution
 pip install nontainer[postgres] # + Postgres for the store (Store(kv="postgresql://..."))
 ```
 

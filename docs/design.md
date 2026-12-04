@@ -143,7 +143,7 @@ landed on. The rules below are the whole model:
   commits are the agent's is one rule: `info["tool"]` is the verb the
   agent composed (`ws-git`) or a host verb that changed its tree and
   took a place in its graph (`ws-git.merge`, `ws-git.revert`,
-  `ws-git.cherry-pick`); the bookkeeping's `ws-git.restore`,
+  `ws-git.cherry-pick`, `ws-git.apply`); the bookkeeping's `ws-git.restore`,
   `ws-git.checkout`, `ws-git.merge-record` and `ws-git.fork` are
   plumbing like the framework's own.
 - **`log`, `show` and `diff` walk the agent's graph**, threaded
@@ -371,10 +371,12 @@ with it. Beside that, the app runtime's authoring output and whatever
 the embedder's `ignore=` patterns name (its `.gitignore`) are treated
 the same way; see `nontainer.ignore`.
 
-**Providers degrade honestly.** kvgit does all of it. AgentFS refuses
-`fork` and `merge` by name until it has a merge engine — a fork you
-cannot merge back is a trap, not a rung — while `diff` and take still
-work. An unversioned provider refuses both.
+**Providers degrade honestly.** kvgit does all of it. An unversioned
+provider refuses fork, merge, diff and take by name rather than
+approximate them, and AgentFS is one today: its spike provider has no
+commits yet. A provider that gains commits before a merge engine should
+still refuse `fork` and `merge`: a fork you cannot merge back is a
+trap, not a rung.
 
 ## Tags have two scopes, and nontainer picks them
 
@@ -647,16 +649,21 @@ pitch; the pitch is the *workspace*.
 ## Later / maybe
 
 - **Browser compute** — a published app served from the visitor's
-  browser with the host-object bridge as the only server contact; a
-  third rung whose guest is a Pyodide worker in a tab, so the server
+  browser with the host-object bridge as the only server contact, and
+  a third rung whose guest is a Pyodide worker in a tab, so the server
   keeps the provider and the loop and each user's machine runs each
-  user's agent; and, before both, a ranged read on the filesystem
-  protocol. Written up in [browser-roadmap.md](browser-roadmap.md):
+  user's agent. Written up in [browser-roadmap.md](browser-roadmap.md):
   the trust boundary a browser-served publication moves and the rule
   that answers it (a visitor-facing host object is a public API the
-  embedder shapes for that audience), `test_app` as a driver protocol,
-  the one contract note (`open` binds lazily), and why warmth is the
-  embedder's.
+  embedder shapes for that audience), the one contract note (`open`
+  binds lazily), and why warmth is the embedder's. *Shipped in 0.7.7,
+  ahead of both:* the ranged read on the filesystem protocol (the
+  roadmap's Phase 0), `test_app` as a driver protocol
+  ([apps.md, "The driver seam"](apps.md#the-driver-seam)), and static
+  publications served with no executor
+  ([apps.md](apps.md#static-publications-files-only-and-no-executor)).
+  The browser-served publication and the Pyodide rung are still
+  later; the roadmap's "Where this stands" is the ledger.
 - **Curation** — agents learning from each other's sessions: a
   conversation read as files beside the tree that wrote it, a wiki kept
   from what recurs, skills that ship code and upgrade three-way, and a
@@ -680,8 +687,12 @@ pitch; the pitch is the *workspace*.
 - **AgentFS commit/restore** via whole-file snapshots. The provider
   spike is unversioned today; wiring snapshots as commits is future
   work.
-- **Merge-fn presets** for concurrent sessions over one branch. kvgit
-  has the CAS + three-way-merge machinery; shipping opinionated
-  defaults doesn't yet.
+- **Merge-fn presets** for concurrent writers on one branch. kvgit has
+  the CAS + three-way-merge machinery, and nontainer already registers
+  policies for its own keys (the cwd, the ws-git blob, the view record,
+  file metadata rows), so a commit that loses its CAS to another handle
+  on the same session merges those rather than raising. Opinionated
+  defaults for the contents themselves — files and `cache` entries both
+  writers changed — don't exist yet.
 - **Distribution** — upstreaming a thin `WorkspaceTools` to agno's
   toolkit registry, and an MCP Skill document. Channels, not code.

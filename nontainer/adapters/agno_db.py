@@ -388,8 +388,10 @@ class KvgitSessionDb(JsonDb):
 
     Subclassing ``JsonDb`` rather than implementing ``BaseDb`` from
     scratch is deliberate: ``BaseDb`` is ~150 abstract methods and the
-    sessions table is seven of them. Those seven are the whole exposure
-    to agno churn; everything else is inherited untouched.
+    sessions table is seven of them, with agno 3's five run methods
+    (``upsert_run``, ``get_run``, ``get_runs``, ``delete_run``,
+    ``delete_runs``) beside them. Those are the whole exposure to agno
+    churn; everything else is inherited untouched.
 
     **The commit trigger.** ``upsert_session`` writes its keys and then,
     when the upsert added or changed a run, commits the workspace
@@ -433,8 +435,8 @@ class KvgitSessionDb(JsonDb):
     off are still in ``ws.log()`` and checking out the commit the rewind
     stepped off puts them back. ``cache_session=True`` would break that — agno would append
     to the stale in-memory run list and write the rewound turns back —
-    so an upsert whose prior runs are not exactly the branch's
-    ``run_ids`` is refused and writes nothing.
+    so an upsert whose prior runs are not a contiguous tail of the
+    branch's ``run_ids`` is refused and writes nothing.
 
     Only ``AgentSession`` is supported; team and workflow sessions
     raise. Give those their own db.

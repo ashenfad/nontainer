@@ -1,7 +1,10 @@
 # Browser roadmap
 
-> **Status, 2026-09-21: the prerequisite and the seams are shipped;
-> the browser-side pieces are not started.** Two proposals and one
+> **Status, 2026-12-04: the prerequisite and the seams are shipped;
+> the browser-side pieces are not started; and since 0.17.0 the stack
+> no longer installs under Pyodide**, because kvgit 0.5 ships native
+> wheels only ([what is already true](#what-is-already-true) has the
+> detail). Two proposals and one
 > prerequisite. A **published app served from the visitor's browser**,
 > with the server reduced to a host-object bridge; a **browser
 > executor** — a third rung beside `LocalExecutor` and `DudExecutor`,
@@ -106,6 +109,7 @@ The build order at the end is the plan; this is the ledger against it.
 | Phase 0: ranged `read` on the protocol, lazy binary `open`, both conformance kits, the drift test | **shipped** | termish 0.2.0, monkeyfs 0.2.2, sandtrap 0.4.0, nontainer 0.7.7 |
 | Static publications: no handler, no executor | **shipped**, not in the original plan | nontainer 0.7.7, `ws.runtime.executes` |
 | Phase 1 step 3: `AppDriver`, the Playwright driver, `ws-vitest` on it | **shipped** | nontainer 0.7.7, `docs/apps.md` "The driver seam" |
+| nontainer core under Pyodide | measured working in 2026-09; **not installable** since 0.17.0 | kvgit 0.5 is a native extension with no Pyodide build, and dropped its IndexedDB backend |
 | Phase 1 steps 1 and 4: manifest and blob routes, `LazyFS`, the in-tab dispatcher, the hostcall endpoint, the tab driver | not started | one deliverable; the first Pyodide engineering |
 | Phase 1 step 2: the visitor host-object bridge | not started | earns its keep only with steps 1 and 4 |
 | Phase 2 or 2′: the executor as an offload, or the harness in the tab | proposal | gated on whether server-driven turns matter |
@@ -120,7 +124,8 @@ edge that a browser guest would have hit on its first day.
 Two of its pieces have not been spiked: the in-tab request interceptor
 and the hostcall endpoint. The recommendation is one bounded spike on
 those before the brief is written, the way the two spikes below
-de-risked Phase 0.
+de-risked Phase 0. The brief also has to say how the guest wheel
+installs now that nontainer's kvgit floor has no Pyodide build.
 
 **Issues tracking the rest.** [#112](https://github.com/ashenfad/nontainer/issues/112)
 is the serving-substrate dispatcher behind `test_app`, the half of the
@@ -133,21 +138,32 @@ idle view-worker reaping, shipped in 0.7.11 as
 
 ## What is already true
 
-- **The stack runs under Pyodide today, measured.** nontainer core and
-  `dispatch.py` run unmodified from the published wheels under Pyodide
+- **The stack ran under Pyodide, measured, and no longer installs
+  there.** In 2026-09, on kvgit 0.4, nontainer core and `dispatch.py`
+  ran unmodified from the published wheels under Pyodide
   0.27.7 — a memory-backed workspace, `terminal`, `run_python` with
   `cache`, commit, fork, three-way merge, `ws-git`, `enable_apps`,
   `ws-curl`, a GET and a POST through `AppRuntime.dispatch`, and
   sandbox timeout enforcement, with pandas from Pyodide's own index —
   at 1.5 s from `loadPyodide` to a working workspace and under a
-  millisecond per warm request. The one thing that does not exist
-  there is the process-isolation worker (no `multiprocessing`), which
-  sandtrap reports as `IsolationUnavailable`. kvgit already ships an
-  IndexedDB backend, selected automatically under Pyodide, beside an
-  OPFS-mounted disk option, so the far end's tab-side store exists;
-  what it lacks is the remote protocol.
-  [agex-studio](https://github.com/ashenfad/agex-studio) has run the
-  same libraries plus a Python harness in a Pyodide worker for a year.
+  millisecond per warm request. The one thing that did not exist
+  there was the process-isolation worker (no `multiprocessing`), which
+  sandtrap reports as `IsolationUnavailable`. Since 0.17.0 nontainer
+  requires kvgit 0.5, whose Python package is a native extension over
+  a Rust core with platform wheels only; kvgit lists a Pyodide build as
+  out of scope ("Python in a browser reaches versioned state through
+  the TypeScript package") and removed its IndexedDB backend. So the
+  measurement above no longer reproduces, and anything that opens a
+  kvgit store in a tab needs either a Pyodide build of kvgit or a store
+  reached through kvgit's TypeScript package. `nontainer.apps.dispatch`
+  itself imports no kvgit, so the frozen guest over `LazyFS` is the
+  piece least touched. What kvgit 0.5 did add is the remote protocol's
+  decisions: sync (the wire walk and replay, each pull's and push's
+  plan) runs in its core, with Python's primitives internal
+  (`kvgit._sync`) and TypeScript's `PackRemote` over GitHub.
+  [agex-studio](https://github.com/ashenfad/agex-studio) ran the same
+  libraries plus a Python harness in a Pyodide worker for a year,
+  until its rebuild on agex-ts.
 - **The `Executor` contract is transport-shaped.** `ExecutionContext`
   says so: "a remote executor instead treats the context as the two
   ends of its transport." `open` / `exec_python` / `exec_shell` /
@@ -162,8 +178,9 @@ idle view-worker reaping, shipped in 0.7.11 as
   sibling of `executor_dud.py`, not a new kind of thing.
 - **Synchronous hostcalls from sandboxed Pyodide code are solved.**
   Agent code calls `db.query(...)` synchronously and sandtrap runs it
-  synchronously; agex-studio's `docs.py` and `sheets.py` already make
-  host calls from the worker over synchronous `XMLHttpRequest`.
+  synchronously; agex-studio's `docs.py` and `sheets.py` made host
+  calls from its Pyodide worker over synchronous `XMLHttpRequest`
+  before the rebuild.
 - **Serving is frozen and stateless.** `resolve(token)` returns a
   read-only workspace, a publication is the derived commit holding
   `app/` and nothing else, and since 0.7.7 a publication with no
@@ -544,16 +561,22 @@ The executor above exists because the harness is on the server. Move
 the harness into the tab and the executor question dissolves: the
 executor is `LocalExecutor` — termish and sandtrap in the same Pyodide
 interpreter as the `Workspace`. No socket, no tree push, no harvest,
-no lazy `open`, no `HarvestLost`. nontainer core runs there today; the
-client half is agex-studio's py-kernel with nontainer as the
-environment, and kvgit's IndexedDB backend persists state in the tab
-without any new store.
+no lazy `open`, no `HarvestLost`. nontainer core ran there on kvgit
+0.4; the client half was to be agex-studio's py-kernel with nontainer
+as the environment, and kvgit's IndexedDB backend was to persist state
+in the tab without any new store. Both are gone — the py-kernel with
+agex-studio's rebuild, the backend with kvgit 0.5 — so the far end now
+also needs kvgit's Python package in the tab, or a tab-side store
+through kvgit's TypeScript package.
 
 **The server is a kvgit remote, not a provider.** `WorkspaceProvider`
 over RPC — the `Workspace` in the tab holding the single-writer lock
-across a wire — works and is chatty. The other shape is agex-ts's
-[`kvgit-remotes.md`](https://github.com/ashenfad/agex-ts/blob/main/kvgit-remotes.md)
-verbatim: kvgit lives in the tab, the server is a passive object store
+across a wire — works and is chatty. The other shape is kvgit's own
+sync ([`docs/design.md`](https://github.com/ashenfad/kvgit/blob/main/docs/design.md),
+with the GitHub transport in
+[`docs/github-sync.md`](https://github.com/ashenfad/kvgit/blob/main/docs/github-sync.md);
+it began as agex-ts's `kvgit-remotes.md`): kvgit lives in the tab, the
+server is a passive object store
 with CAS-able refs, sync exchanges deltas on commit, reconciliation is
 always local, v1 fast-forward only with divergence surfaced. A
 nontainer server is that protocol on a simpler transport, worth having
@@ -586,7 +609,8 @@ dependency weight, not its shape); agex-py's loop is proven there; an
 loop the README already draws. What nontainer owes the far end is core
 under Pyodide (the `[apps]` extra split, so `dispatch.py` imports
 neither starlette nor playwright — packaging, since the layering rule
-already keeps dispatch on core's API) and the remote.
+already keeps dispatch on core's API), a kvgit that loads there (above),
+and the remote.
 
 **What it gives up: server-driven turns.** A nightly analysis, a
 webhook-triggered turn, a delegate that outlives the session — anything
@@ -609,7 +633,7 @@ the far end.
 ## Warmth is the embedder's
 
 Cold boot is where this could have died: agex-studio's Pyodide worker
-takes ~30s to first prompt. Almost none of that is fundamental.
+took ~30s to first prompt. Almost none of that is fundamental.
 
 | cost | what it is | fix |
 |---|---|---|
@@ -694,7 +718,8 @@ whole studio page is not, so terminate is the default and the interrupt
 buffer is an option for an origin already cross-origin isolated. The
 same header requirement rules out `Atomics.wait` as the hostcall
 channel, so hostcalls are synchronous XHR from the worker, as
-agex-studio's are. Deadlines mirror dud: the tab enforces
+agex-studio's Pyodide worker made them. Deadlines mirror dud: the tab
+enforces
 `PythonConfig.timeout` plus a grace by terminating; the server treats
 silence past that as a lost guest; a sync XHR hostcall carries the
 exec's remaining budget as its `timeout`.
@@ -780,8 +805,9 @@ real divergences before any browser guest existed to hit them.
 Two ran before Phase 0 and settled it; one is proposed before the
 browser-served tier is committed to; two remain for Phase 2.
 
-**Done.** nontainer core and `dispatch.py` run unmodified under Pyodide
-(the measurements are under *What is already true*). And ranged reads
+**Done.** nontainer core and `dispatch.py` ran unmodified under Pyodide
+on kvgit 0.4 (the measurements, and why they no longer reproduce, are
+under *What is already true*). And ranged reads
 reach pyarrow through pandas without any handler change: 2 of 20
 columns of a 53 MB parquet read 8% of the file in three reads, the same
 with `pre_buffer` on or off and the same through plain
@@ -804,7 +830,7 @@ what the brief for steps 1 and 4 should follow rather than precede.
 **Before Phase 2.**
 
 1. **Does Pyodide's snapshot survive dynamically-linked packages** on
-   the pinned version (agex-studio pins 0.27.7)? numpy and pandas ship
+   the pinned version (0.27.7, which agex-studio pinned)? numpy and pandas ship
    `.so` side modules; early snapshot support refused them. Cloudflare
    snapshots both, so it is at least solvable. Same harness: restore
    twice, `boot()` each, assert `random` and `numpy.random` diverge.
@@ -855,10 +881,12 @@ tier below is for publications that have handlers.*
 1; chosen by whether server-driven turns matter):
 
 5′. nontainer core under Pyodide (the `[apps]` split is already done
-    by step 4); `LocalExecutor` as-is over a kvgit store on IndexedDB
-    or OPFS; a kvgit remote protocol with a Python twin of agex-ts's
-    design and a nontainer server implementing it; a harness in the
-    tab — agex-py, or agex v2 over nontainer — behind a JS shell.
+    by step 4), which since kvgit 0.5 means a Pyodide build of kvgit's
+    native core or a tab-side store through its TypeScript package;
+    `LocalExecutor` as-is over that store; a Python transport over the
+    sync primitives kvgit's core already has (internal in Python
+    today) and a nontainer server implementing the remote; a harness
+    in the tab — agex-py, or agex v2 over nontainer — behind a JS shell.
 
 **Phase 3 — the studio:**
 

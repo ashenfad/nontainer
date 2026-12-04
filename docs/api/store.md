@@ -33,12 +33,14 @@ store.scratch(ref, name, **open_kwargs) -> Workspace   # a new session,
                                           # writable, its head that commit
 store.changes(base, theirs, *, root=None, max_entries=None,
               max_bytes=None) -> StateChanges   # what a land would move
+                                          # (versioning.md)
 store.clean(*, min_age=3600) -> int       # sweep unreachable commits
 store.migrate_layout(sessions=None, *, dry_run=False)
     -> dict[str, LayoutMigration]         # pre-monkeyfs-0.1.10 heads
 store.tags -> StoreTags                   # store-scoped tags (below)
 store.repo -> kvgit.Repo                  # kvgit: the repository (power tool)
 store.path -> Path | None                 # None for a memory store
+store.backend -> str                      # "kvgit" or "agentfs"
 store.memory -> bool
 store.traces -> Mapping[str, TraceSource] # read-only
 store.close() -> None                     # also a context manager
@@ -113,18 +115,19 @@ before any of them reaches the backend, so the `@store/` branches (a
 publication's, the read anchor) cannot be named for teardown; a
 publication goes with `unpublish`. It dispatches by backend to the
 layout `open` built —
-`kvgit` deletes the named branches from `<path>/kvgit`, and with each
-branch the session-scoped tags it owns, its shared inbox and its
-delegate ledger, leaving
+`kvgit` deletes the named branches from the store's kvgit backend, and
+with each branch the session-scoped tags it owns, its shared inbox and
+its delegate ledger, leaving
 store-scoped tags alone, since that scope exists so a publication
 outlives its session;
 `agentfs` unlinks the `<path>/<session>.db` files. Plural because a
-caller often owns more than one branch/db per logical session (an app publishing snapshot
-branches, a batch cleanup); `sessions` may be a single id or any
-iterable. Idempotent — a name that doesn't exist and a store that was
-never created are both no-ops. Store-level, not live-session: close
-any open `Workspace` on these sessions first (a kvgit store handle
-pins its branch). It cleans only the workspace store, never
+caller often owns more than one session per logical one (the scratch
+and delegate sessions forked from it, a batch cleanup); `sessions` may
+be a single id or any iterable. Idempotent — a name that doesn't exist
+and a store that was never created are both no-ops. Store-level, not
+live-session: close any open `Workspace` on these sessions first.
+Nothing stops a delete under an open one, and that workspace's next
+commit then fails, its branch gone. It cleans only the workspace store, never
 bookkeeping a caller keeps *beside* it. `min_age` is the orphan
 sweep's grace period in seconds (kvgit only), so a concurrent writer
 mid-commit is never swept out from under.
@@ -281,7 +284,9 @@ a word that is neither tag nor commit raises `CommitNotFoundError`.
 deliberately outlive the session that made them:
 
 ```python
-store.tags.add(ws_or_ref, name, *, info=None) -> str   # commit id
+store.tags.add(source, name, *, info=None) -> str      # source: a
+                                                      # Workspace or a
+                                                      # ref; the commit id
 store.tags.list() -> dict[str, str]                    # name -> commit id
 store.tags.info(name) -> TagInfo | None
 store.tags.list_info() -> dict[str, TagInfo]           # every tag, one open
@@ -327,10 +332,12 @@ store's own `@store/anchor`, created on that first read and holding a
 single empty commit. **A store-scoped tag therefore opens for as long
 as it exists**, with every session deleted and nothing published. It is
 also a **ref** the reading verbs take by name — `ws.expand_ref`,
-`ws.files.attach`, `ws.take(tag, paths=[...])`, `store.resolve` and
-the ws-git verbs that read one — so the state a tag names is mountable
-and takeable from long after its session is gone, which is why an
-embedder tags a commit it may want to start from later. The
+`ws.files.attach`, `ws.take(tag, paths=[...])` and the ws-git verbs
+that read one; `store.resolve` takes the tag's ref (`ws.expand_ref(name)`,
+or a snapshot's `ws.ref`) rather than the bare name — so the state a
+tag names is mountable and takeable from long after its session is
+gone, which is why an embedder tags a commit it may want to start from
+later. The
 anchor is not a session, `sessions()` never lists it, `delete` refuses
 a name that is not a session id and so cannot reach it, and `clean()`
 keeps it: a branch head is a GC root, and the commit it holds owns
@@ -446,14 +453,14 @@ be unused, because versions never move.
 `create_only=True` refuses the call when `name` already holds any
 version, rather than extending the lineage — for a caller that means to
 open one and would rather hear about a collision than silently publish
-a second version of somebody else's app. The check runs inside the lock
-that decides between creating and extending, so two publishers racing
-to open one lineage get one success and one `ValueError`, and the loser
-is refused before anything is written: no branch, no tag, no commit, no
-record. It closes the check-then-publish race only for the caller that
-stops doing the check — the lock covers this call, not a read the
-caller made before it, and a name an earlier `publication()` saw free
-can be taken before this call reaches the lock.
+a second version of somebody else's app. The check is part of the
+reservation, one compare-and-swap on the registry, so two publishers
+racing to open one lineage, on one host or two, get one success and one
+`ValueError`, and the loser is refused before anything is written: no
+branch, no tag, no commit, no record. It closes the check-then-publish
+race only for the caller that stops doing the check — the swap covers
+this call, not a read the caller made before it, and a name an earlier
+`publication()` saw free can be taken before this call reserves it.
 
 `Version.info` is the caller's own `publish(info=...)` keys, read back
 off the registry row rather than the tag: listing publications with
@@ -470,14 +477,15 @@ caller passed, and that is not hashable.
 `Version.info` and `Publication.meta` both read as **read-only views
 all the way down**: nested mappings are read-only too, and a JSON array
 reads as a tuple. A record describes what the store holds, so the way to
-change metadata is `set_meta`, where the lock and the validation are. A
+change metadata is `set_meta`, where the compare-and-swap and the
+validation are. A
 view read off a record is accepted straight back, so
 `store.set_meta(name, {**pub.meta, "title": "New"})` is how one key
 changes.
 
-`info` may not set `tool`, `name`, `version`, `published_from` or
-`paths`: those are what publish writes into the commit, and the commit is where a
-reader checks where a version came from. A clash raises `ValueError`
+`info` may not set `tool`, `name`, `version`, `published_from`,
+`paths` or `exclude`: those are what publish writes into the commit,
+and the commit is where a reader checks where a version came from. A clash raises `ValueError`
 naming the keys, rather than being silently overridden — a false
 provenance in an immutable commit outlives every chance to notice it.
 
@@ -493,8 +501,8 @@ store's state: a session with staged changes, a leftover tag or branch,
 a version another call holds a reservation on, a version unpublished
 since the `Publication` was fetched. A
 **`NotSupportedError`** (a `WorkspaceError`) says this store cannot
-publish at all — no branches and tags under it, or a `provider_factory`
-layout it does not own.
+publish at all — no branches and tags under it, a `provider_factory`
+layout it does not own, or a provider that keeps no commits.
 
 One publish writes three things:
 
@@ -526,6 +534,7 @@ One publish writes three things:
           "created": 1788897774.69,
           "root": "/workspace",
           "paths": ["app/"],
+          "exclude": ["app/logs/", "app/screenshots/"],
           "info": {"title": "Scores", "owner": "ann"}
         }
       },
@@ -571,14 +580,14 @@ One publish writes three things:
   left once its reservation is older than `min_age` (an hour by
   default; `min_age=0` for one known to be dead), since age is all that
   tells a slow call on another host from a dead one. Another
-  unpublish's reservation is taken over on the same terms. The record describes the commit that was adopted,
-  not the call that adopted it: an adopted commit is immutable, so its
+  unpublish's reservation is taken over on the same terms. The record
+  describes the commit that was adopted, not the call that adopted it: an adopted commit is immutable, so its
   `info` and `paths` are what the row and a late-minted tag carry, and
   the retry's own `info` lands nowhere.
 
   **Upgrading from 0.13.** nontainer 0.13 and earlier kept the registry
   in `publications.json` under the store path, one file per host, and
-  no longer see the registry once 0.14 runs. Upgrading needs no step of
+  a 0.13 process does not see the shared registry 0.14 keeps. Upgrading needs no step of
   its own: the first time a 0.14 `Store` reads or changes the registry,
   it imports its own file. The records are merged into the shared
   registry rather than written over it, and the file is renamed

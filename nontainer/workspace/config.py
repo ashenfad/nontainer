@@ -344,8 +344,8 @@ class PythonConfig:
     bound and misled accordingly.
 
     Only view calls are cached. ``run_python`` and a plain
-    ``exec_python`` run in the session sandbox, whose worker is created
-    once at construction and held for the workspace's life — already
+    ``exec_python`` run in the session sandbox, whose worker starts at
+    the first execution and is held for the workspace's life — already
     warm, and untouched by this setting. The view surface is apps'
     handler dispatch: the live preview, ``test_app``, and published-app
     requests.

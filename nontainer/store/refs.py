@@ -226,7 +226,7 @@ class StoreTags:
 
         ``settings`` are :meth:`Store.open`'s construction keywords —
         ``python``, ``mounts``, ``commands``, ``cache``,
-        ``max_observation``, ``executor_factory``, ``root`` — applied
+        ``max_observation``, ``executor_factory``, ``root``, ``ignore`` — applied
         to the workspace this returns. The store opens a tree, not a
         session, so it has no settings to inherit; an embedder that
         serves this snapshot supplies its own, and that is how a

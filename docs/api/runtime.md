@@ -12,9 +12,16 @@ provider, the lock, the commit flow, cwd, the cache key rules;
 Runtime(ws, *, executor=None, python=None, mounts=None,
         commands=None, max_observation=32_000)
 
+rt.workspace -> Workspace          # the workspace whose state it runs on
 rt.executor -> Executor            # the bound executor
+rt.executes -> bool                # False where there is nothing to run
+                                   # (a publication with no app/api/
+                                   # handler): every execution raises
 rt.python_config -> PythonConfig
+rt.max_observation -> int          # output budget, in characters
 rt.supports_commands / rt.supports_ws_verbs -> bool
+rt.guest_to_host(path) -> str | None   # a guest path as the host spells
+                                       # it; None in-process
 rt.app_driver -> AppDriver | None  # the executor's own app driver, for
                                    # test_app to verify on the runtime
                                    # an app will be served from; None
@@ -76,8 +83,9 @@ tree.
 **Execution starts on first use.** Under process/kernel isolation,
 `run_python` runs on a worker the runtime keeps for the workspace's
 life; on `DudExecutor`, everything runs in a guest machine. Either
-starts with the first execution that needs it: not at open. A workspace opened to read files, serve a snapshot or
-list history never starts one. The sandbox and its policy are still
+starts with the first execution that needs it, not at open: a
+workspace opened to read files, serve a snapshot or list history never
+starts one. The sandbox and its policy are still
 built at open, so a bad configuration fails there. What moves to the
 first execution is the start itself: its latency (about 14ms for a
 worker with `preload_grants`; a pooled VM acquire plus a tree push on
@@ -105,8 +113,8 @@ resident view workers apps' handler dispatch keeps
 (`PythonConfig.warm_view_workers`): every one idle for at least
 `max_age` seconds is closed, and the next request for its view starts
 a fresh one. A worker mid-request is never touched, and neither is the
-session worker `run_python` runs on, once started. It returns how many it closed,
-and 0 wherever there is nothing idle to release — in-process
+session worker `run_python` runs on, once started. It returns how many
+it closed, and 0 wherever there is nothing idle to release — in-process
 isolation, a static publication, a closed runtime, `DudExecutor` (one
 guest serves every call) and any executor that does not declare
 `reap_idle` — so an embedder calls it on every workspace it holds open
@@ -159,7 +167,7 @@ confirmation that every process its execution started is gone, for a
 host that runs one job at a time and admits the next only once the last
 has left nothing running. On `LocalExecutor` that needs
 `PythonConfig(supervise_tree=True)` (Linux, process or kernel
-isolation): each worker then runs under a supervisor that ends whatever
+isolation; anywhere else the workspace refuses to open): each worker then runs under a supervisor that ends whatever
 the worker left behind when it exits, `SIGTERM` and then `SIGKILL`
 after `tree_grace`. The drain covers the session worker and every view
 worker the runtime used, reaped and replaced ones included. sandtrap's
@@ -193,7 +201,10 @@ again to wait longer), `"lost_contact"` (some can no longer be
 accounted for), or `"unsupported"`, where the executor can't say:
 `DudExecutor` for now, and `LocalExecutor` in-process or without
 `supervise_tree`. A runtime that does not execute (`NoExecutor`)
-confirms at once. Processes the host starts itself, for a host object
+confirms at once. `outcome.confirmed` is the status test, and
+`workers`, `helpers` and `killed` count the workers confirmed gone, the
+processes they left running, and how many of those had to be killed
+after `tree_grace`. Processes the host starts itself, for a host object
 or a custom command, are the host's to account for. `drain` is safe to
 call again and after `close`.
 
@@ -321,8 +332,9 @@ whole of it on a guest.
 proxy behind dud's allowlist, granted its public methods so the
 reachable surface matches what `LocalExecutor` bridges, plain data
 rides into each call as inputs, and a `HostObject` with `type=` or
-`stub=` crosses as [`PythonConfig`](#pythonconfig) describes. What a workspace's executor can do is
-readable on the runtime — `supports_commands`, `supports_ws_verbs` and
+`stub=` crosses as [`PythonConfig`](#pythonconfig) describes. What a
+workspace's executor can do is readable on the runtime —
+`supports_commands`, `supports_ws_verbs` and
 `guest_to_host(path)` are under [Introspection](workspace.md#introspection).
 Writing an executor of your own is
 [extending.md](../extending.md#executor--where-code-runs).
@@ -346,6 +358,8 @@ class PythonConfig:
     policy: sandtrap.Policy | None = None   # bypass the sugar entirely
     worker_setup: WorkerSetup | None = None # run on every worker before it serves
     classes: Sequence[type] = ()            # bound by name in every run
+    supervise_tree: bool = False            # account for what workers start (drain)
+    tree_grace: float = 1.0                 # seconds from SIGTERM to SIGKILL
 ```
 
 - `stdlib=True` (default) grants the curated safe-stdlib set
@@ -391,8 +405,7 @@ class PythonConfig:
   `Mount`). `name` is for submodules reached as attributes
   (`ModuleGrant(os.path, name="os.path")`). Filters propagate through
   `recursive=True` to submodules, and dotted patterns match qualified
-  names (`"DataFrame.eval"`, `"pandas.core*"`) — sandtrap ≥ 0.2.2
-  semantics.
+  names (`"DataFrame.eval"`, `"pandas.core*"`).
 - `HostObject(obj, type=None, stub=None)` is a `host_objects` entry that says
   more than the object. With `type`, `obj` is data of that type, sent
   into the sandbox by value on every rung: in-process each run gets its
@@ -515,17 +528,17 @@ class PythonConfig:
   module reads.
 
   `host` is reserved. A host object or a module grant under that name is
-  refused at construction, and a workspace `host.py` (or `host/`) comes
+  refused when the workspace opens (`ValueError`), and a workspace `host.py` (or `host/`) comes
   back as an execution error naming the rule — `import host` resolves
   the injected objects ahead of the workspace tree, so the file would
   never run and nothing would say why.
 - Kernel caveat: with `isolation="kernel"`, ANY network/host-fs grant
   disables that kernel restriction for the whole worker (seccomp/
-  Landlock are monotonic). nontainer emits a `RuntimeWarning` at
-  construction when this happens.
+  Landlock are monotonic). nontainer emits a `RuntimeWarning` when the
+  workspace opens with such a config.
 - `memory_limit_mb` (process/kernel only) bounds how far the worker's
   memory may grow during one execution, enforced by the kernel on Linux.
-  With `isolation="none"` it is refused at construction
+  With `isolation="none"` it is refused when the workspace opens
   (`NotSupportedError`): sandtrap sets the limit on the process the code
   runs in, which in-process is the host, so it would cap the host and
   every thread in it. A `policy` with a `memory_limit` is refused the
@@ -570,10 +583,10 @@ class PythonConfig:
   into sandtrap's forkserver broker, so every worker inherits them
   copy-on-write instead of importing its own copy. It is the big lever on
   worker cost and moves both numbers at once — with a heavy stack granted,
-  a worker starts many times faster and holds a fraction of the memory. It applies to
-  **every** worker including the session worker each workspace holds from its
-  first execution on, so across many open workspaces it moves more memory than
-  `warm_view_workers` does.
+  a worker starts many times faster and holds a fraction of the memory.
+  It applies to **every** worker, including the session worker each
+  workspace holds from its first execution on, so across many open
+  workspaces it moves more memory than `warm_view_workers` does.
 
   Off by default because preloading runs your grants' *import-time code in
   the broker*: a module that starts a background thread on import leaves the
@@ -625,6 +638,12 @@ class PythonConfig:
   for the process. Later workspaces still work — their modules are imported
   per worker — and sandtrap emits a `RuntimeWarning` naming what won't be
   inherited. Set it uniformly across the workspaces you build.
+- `supervise_tree` (process/kernel only, Linux only) runs each worker
+  under a supervisor that ends whatever the worker left running when
+  it exits, `SIGTERM` and then `SIGKILL` after `tree_grace` seconds, so
+  [`rt.drain`](#runtime-wsruntime) can confirm the processes are gone.
+  Asked for in-process it raises `NotSupportedError` at open, and off
+  Linux sandtrap's `IsolationUnavailable`.
 - `Mount(path, readonly=True)` — a real directory in the workspace
   tree, visible to both tools, NOT versioned/forked.
 - `Mount(fs=obj)` — a filesystem object in place of the directory:
@@ -652,7 +671,7 @@ reading one needs no tool beyond the terminal.
 
 ```python
 skills.mounts(*sources, root="/workspace") -> dict[str, Mount]
-skills.mounts_from_modules(python_or_modules, root="/workspace") -> dict[str, Mount]
+skills.mounts_from_modules(python_or_modules, *, root="/workspace") -> dict[str, Mount]
 skills.discover(module)               # a package's skill directories
 skills.catalog(ws)                    # the instructions' skills primer
 ```
@@ -678,7 +697,9 @@ dots alone is refused, and leading dots are dropped.
 package ships `<pkg>/skills/<name>/SKILL.md`: it takes a
 `PythonConfig` or its `modules` list, looks at each package once, and
 skips a package whose skills have no directory on disk (one imported
-from a zip). Both raise `ValueError` for two skills with one name.
+from a zip). Both raise `ValueError` for two skills with one name, and
+`mounts` also for a source that is not a directory on disk or holds no
+skill.
 
 Mounts are not versioned, so ws-git never lists a mounted skill and no
 commit, fork point or publication copies one; a fork sees the same
@@ -702,7 +723,7 @@ PythonConfig(modules=[dataframes(), plotting()])
 STDLIB                    # the stdlib=True grant tuple, reusable
 dataframes()              # numpy + pandas (ImportError if missing), and
                           # pyarrow when installed, its file I/O routed
-plotting(plotly=None)     # matplotlib: Agg-pinned + font cache warmed
+plotting(*, plotly=None)  # matplotlib: Agg-pinned + font cache warmed
                           # plotly: None=if installed, True=required, False=skip
 ```
 
@@ -739,7 +760,8 @@ the importable modules stays true to what the sandbox actually allows.
 ## Providers (`nontainer.providers`)
 
 Which substrate a store uses is `backend=` on `Store` /
-`nontainer.workspace`, or a `provider_factory` for one of your own.
+`nontainer.workspace`, or one of your own: `Store(provider_factory=)`,
+or `workspace(provider=)` for one session.
 Two ship:
 
 | backend | what it is | pick it for |
@@ -750,10 +772,10 @@ Two ship:
 They declare what they can do rather than pretending equivalence, and
 `ws.caps` is that declaration:
 
-| | versioned | staging | cheap_fork | merge | land | tags | sql_audit |
-|---|---|---|---|---|---|---|---|
-| Kvgit | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ |
-| AgentFS | ❌ (spike) | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ |
+| | versioned | staging | index | cheap_fork | merge | land | tags | sql_audit |
+|---|---|---|---|---|---|---|---|---|
+| Kvgit | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ |
+| AgentFS | ❌ (spike) | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ |
 
 A verb a backend lacks raises `NotSupportedError` naming the
 capability, so a narrower substrate is a smaller surface rather than a
@@ -761,8 +783,10 @@ worse emulation. `caps.merge` gates more than `merge`: the `apply`
 primitive behind `ws.index.apply` and ws-git's `revert` and
 `cherry-pick` needs it too.
 
-`codecs="scientific"` on kvgit enables numpy/pandas chunk dedup
-(requires `kvgit[scientific]`).
+`KvgitProvider.open(path, session=..., codecs="scientific")`, built
+through a `provider_factory`, enables numpy/pandas chunk dedup
+(requires `kvgit[scientific]`); the stores nontainer builds itself use
+pickle.
 
 Writing a provider of your own — the protocol, the two commit
 primitives, the read views, each bundled provider's constructor and

@@ -82,7 +82,9 @@ path: `ws-pytest examples/test_demo.py`.
 Inside a file, every top-level `def test_*()` taking no arguments runs.
 A test that takes an argument is asking for a fixture, and there are
 none — that is reported as an error rather than skipped, because a test
-that silently never runs is worse than one that says why.
+that silently never runs is worse than one that says why. An `async
+def` test is an error too: running one needs a plugin, and there are
+no plugins.
 
 ## The flags
 
@@ -260,9 +262,8 @@ One asymmetry: **`call` does not reproduce the read-only
 filesystem a real GET runs under** (and every handler, under
 `AppsConfig.readonly_handlers`). The handler runs in the test's own
 sandbox, so a read-only handler that writes passes here and 500s under
-`ws-curl`.
-That is the price of the mock being visible to the handler at all, and
-the wire tier is where structural REST is enforced.
+`ws-curl`. That is the price of the mock being visible to the handler
+at all, and the wire tier is where structural REST is enforced.
 
 A handler that `global`s a module-level name cannot be composed into a
 test program, and `ws-pytest` says so instead of running something that
@@ -557,6 +558,5 @@ host; on a VM rung the guest never sees the test file, and the workspace
 filesystem is read by the driver. That is the asymmetry `test_app`
 already has, and it sits right next to `ws-pytest`'s guest execution;
 `ws-vitest --help` says which is which, and the reports leave it out.
-The report reads
-identically on both rungs — a conformance corpus asserts it, including
-a test file written by real bash in a guest.
+The report reads identically on both rungs — a conformance corpus
+asserts it, including a test file written by real bash in a guest.

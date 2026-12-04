@@ -416,17 +416,18 @@ class Store(_Publishing, _Changes):
         The teardown counterpart to :meth:`open`, resolving the same
         per-backend layout:
 
-        - ``"kvgit"``: deletes the named branches from the shared store
-          at ``<path>/kvgit``, and with each branch the session-scoped
-          tags it owns (everything under ``<session>/``). Store-scoped
+        - ``"kvgit"``: deletes the named branches from the store's kvgit
+          backend, and with each branch the session-scoped tags it owns
+          (everything under ``<session>/``), its shared inbox and its
+          delegate ledger. Store-scoped
           tags are left alone: that scope exists so a publication can
           outlive the session that made it, and its commits stay
           reachable through the tag even once every branch that reached
           them is gone.
         - ``"agentfs"``: unlinks the ``<path>/<session>.db`` files.
 
-        Plural because a caller often owns more than one branch/dir/db
-        per logical session (an app that publishes snapshot branches, a
+        Plural because a caller often owns more than one session per
+        logical one (the scratch and delegate sessions forked from it, a
         batch cleanup). ``sessions`` may be a single id or any iterable
         of ids. Deleting a name that doesn't exist is a no-op; so is
         deleting from a store that was never created — teardown is
@@ -695,8 +696,8 @@ class Store(_Publishing, _Changes):
 
         ``settings`` are :meth:`open`'s remaining construction keywords
         — ``python``, ``mounts``, ``commands``, ``cache``,
-        ``max_observation``, ``executor_factory`` — applied to the
-        workspace this returns. A commit holds files, never the live
+        ``max_observation``, ``executor_factory``, ``ignore`` — applied
+        to the workspace this returns. A commit holds files, never the live
         objects a handler calls, so an embedder that runs code against
         a resolved state supplies them here.
         """

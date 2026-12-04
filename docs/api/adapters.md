@@ -16,11 +16,16 @@ Toolset(
     terminal_primer: str | None = None,
     python_primer: str | None = None,
     vision: bool = True,                # False: no view_image, test_app screenshots as paths
+    inbox: Inbox | None = None,         # where a helper built from a runner
+                                        # puts its answers
 )
 toolset.tools() -> list[Tool]           # the set, in a stable order
 toolset.description(name) -> str
 toolset.terminal(command) -> ToolOutput # and file_write, file_edit, view_image,
                                         # run_python, test_app, sessions_action
+toolset.test_app(actions, viewport="desktop", bind=None, *, cancelled=None)
+                                        # cancelled: the harness's stop check, never
+                                        # the model's; an interrupt of ws.runtime stops it too
 toolset.lock                            # the fence every call takes (not sessions)
 toolset.split, toolset.sessions         # run_python on its own? the delegation helper
 
@@ -47,7 +52,8 @@ Schemas reads `Tool.parameters` and calls `Tool.call` (or `acall` from
 an event loop). agno and FastMCP derive a tool's schema from a Python
 signature, so each of those adapters keeps a thin typed wrapper per
 tool and maps a `ToolOutput` onto its own result shape; a test holds
-the toolset's schemas equal to the ones agno derives.
+the toolset's schemas to the parameters, and the required ones, that
+agno derives.
 
 `is_error` is for a harness that marks failed calls (an event stream, a
 transcript): a failed edit, an unreadable image, a command that exited
@@ -74,7 +80,8 @@ WorkspaceTools(
     *,
     tools: "auto" | "terminal" | "split" = "auto",
     apps: AppRuntime | None = None,     # adds the test_app tool
-    sessions: SessionRunner | Sessions | None = None,  # adds the sessions tool
+    sessions: SessionRunner | Sessions | None = None,  # adds the sessions tool;
+                                        # a runner's helper is tk.sessions
     commit: "call" | "turn" = "call",
     session_db: KvgitSessionDb | KvgitStoreDb | None = None,  # conversation in the branch
     inbox: Inbox | None = None,         # mid-run notes; tk.inbox otherwise
@@ -99,7 +106,7 @@ serialize safely (agno `arun()` runs sync tools concurrently on
 threads; the workspace's internal lock enforces single-writer, and
 the adapter's own lock fences its surrounding work). With `apps=`, `test_app`
 returns `ToolResult(content=..., images=[...])` — screenshots as real
-images for vision models.
+images for vision models (paths only under `vision=False`).
 
 **Primers** append embedder guidance to a tool's description — the
 place to tell the agent about conventions the core can't infer (e.g.
@@ -110,9 +117,12 @@ place to tell the agent about conventions the core can't infer (e.g.
 tool, so a `python_primer` lands in the `terminal` tool's `python`
 section (and warns). Same params on `build_server`.
 
-**The inbox** — notes delivered to a running agent with its tool results (`tk.inbox`, bound with `tool_hooks=[tk.deliver]`) — is in [Inbox and wake](inbox.md).
+**The inbox** — notes delivered to a running agent with its tool
+results (`tk.inbox`, bound with `tool_hooks=[tk.deliver]`) — is in
+[Inbox and wake](inbox.md).
 
-**Two hook spellings** because agno has two chains: the sync one skips
+**Two hook spellings** for that delivery, `tk.deliver` and
+`tk.adeliver`, because agno has two chains: the sync one skips
 a coroutine hook with a warning, and the async one hands a hook a
 coroutine `next_func` that a sync hook cannot drive. Match the hook to
 the **tool entrypoints**, not to `run()` versus `arun()`. agno picks
@@ -144,21 +154,41 @@ agent = Agent(model=..., tools=[tk, fetch])   # no tool_hooks= here
 Both hooks drain the same inbox, so a note rides out with whichever
 tool answers next.
 
+**Delegate answers** arrive the same way. The helper the toolkit builds
+from a runner is made with `Sessions(..., inbox=tk.inbox)`, so each
+answer becomes a `mechanism` note in `tk.inbox` the moment it lands and
+rides out with the next tool result: mid-turn, not on the next one. A
+`Sessions` you build yourself gets the same delivery by passing
+`inbox=tk.inbox`. One built without an inbox still delivers: at each
+tool result the delivery hook takes its landed answers
+(`Sessions.take()`) as notes. Either way the `sessions` tool's
+`result` action reads an answer on demand, and no answer is handed over
+twice.
+
 **Retry and cancel.** A failed or stopped run is an interrupt, not a
 rollback: the workspace keeps what it wrote. agno's run-level retry
 (`Agent(retries=N)`) rebuilds the run from the user message and forgets
 the failed attempt's tool calls while their files stay, so with a
 workspace set `Agent(retries=0)` and put the retries on the model
 (`Model.retries`, default 0) to absorb transient provider errors — it
-retries one model call and keeps the turn's tool results. `tk.begin_turn` (a pre hook, once per attempt)
-re-queues notes delivered on a dropped attempt and warns once when agno
-restarts a run. `tk.end_turn` settles the notes — whether or not a
-`session_db` owns the commit.
+retries one model call and keeps the turn's tool results.
+`tk.begin_turn` (a pre hook, once per attempt) re-queues notes
+delivered on a dropped attempt and warns once when agno restarts a
+run. So a woken turn that opens with `turn.opening()` settles those
+notes (`tk.inbox.settle()`) before the run starts: they are the run's
+own message, which a retry keeps, and `begin_turn` would otherwise put
+them back in the queue. `tk.end_turn` settles the notes — whether or not a `session_db`
+owns the commit. agno stops a cancelled run between steps and never
+interrupts a tool, so `test_app` asks for itself: it stops when the
+run that made the call is cancelled (`Agent.cancel_run`) or the
+workspace's runtime is interrupted. `run_cancelled(fc)` returns that
+check (or `None` when there is no telling), for an embedder's own long
+tool that takes agno's `FunctionCall`.
 
 agno's history skips a run whose status is error or cancelled, so the
 model forgets a turn whose files are still there. After such a run —
-and after any in-place resume, since this marks the run completed —
-call `keep_aborted_run(agent.db, session_id, run_id, note)`
+once any in-place resume has been tried, since this marks the run
+completed — call `keep_aborted_run(agent.db, session_id, run_id, note)`
 (`nontainer.adapters.agno`): it closes the run with `[turn aborted
 early: {note} — …]` and marks it completed, on agno 2's inline runs and
 agno 3's runs table alike. agno runs no post hook for a **cancelled**
@@ -188,8 +218,8 @@ which `acontinue_run` can resume in place under
 `finish_turn` keeps a cancelled or failed run (best-effort, logged when
 it cannot) and ends the turn, so the run, the files and the settled
 inbox land in one commit stamped with the status — not two commits
-stamped with agno's own `CANCELLED`/`ERROR`. The settle no longer
-depends on a post hook running, which a streamed run on agno 2.1 never
+stamped with agno's own `CANCELLED`/`ERROR`. The settle does not
+depend on a post hook running, which a streamed run on agno 2.1 never
 does.
 
 **A tool call's outcome.** `ToolEnded.is_error` says a call did not
@@ -243,9 +273,12 @@ finds the call on the stack and must run inside it, in a tool hook or
 the tool itself. agno's traceback for a refusal is dropped from its
 log, and its one-line warning stays.
 
-With `sessions=` wired, every delegate answer that has landed is taken
-at the same delivery point (`Sessions.take()`) and arrives as a
-`mechanism` note — mid-turn instead of on the next one.
+**Under the conformance corpus.**
+`nontainer.adapters.agno_conformance.AgnoHarness` drives this adapter
+the way this section tells an embedder to, and
+`nontainer.adapters.corpus_delegates.CorpusDelegates` runs a
+scenario's delegates; see
+[extending.md](../extending.md#a-harness--the-loop-that-drives-a-session).
 
 **The artifacts note (`run_python`).** The `ui = {...}` convention
 materializes namespace values into `/ui/` files (spec formats > pixels >
@@ -267,9 +300,11 @@ other things, a number, a loose string. No file is written, and the
 value earns a `ui_problems` note naming its shape and the shapes that
 do render. Writing one anyway told the agent a rendering had happened,
 and it went on to cite the path in its prose. A renderer inside the set
-that raises earns a note too, naming the value and the error. This line is a **public, round-trippable
-contract** — harnesses parse tool results with `parse_artifacts_note`, never
-a private regex:
+that raises earns a note too, naming the value and the error.
+
+The `[ui artifacts: ...]` line is a **public, round-trippable
+contract** — harnesses parse tool results with `parse_artifacts_note`,
+never a private regex:
 
 ```python
 from nontainer import artifact_kind
@@ -317,6 +352,14 @@ the envelope's never-raises guarantee mid-stream:
 ```python
 turn_to_a2ui(prose, artifacts, ws.files.read_artifact, file_url, surface_id=sid)
 ```
+
+The components are the A2UI basic catalog's plus nontainer's own
+extension types (`Chart`, `Stat`, `Callout`, `Table`), declared in
+[`docs/a2ui/catalog.json`](../a2ui/catalog.json), whose URL is
+`nontainer.adapters.a2ui.NONTAINER_CATALOG`. `Chart` is always emitted;
+the other three only on a surface whose catalog is
+`NONTAINER_CATALOG`, and under any other they degrade to basic
+components.
 
 Bytes, not a parsed payload: every consumer here parses for itself
 (a2ui degrades on malformed JSON rather than raising), and a typed
@@ -478,9 +521,9 @@ conversation copy not. `get_session` for an unknown id returns `None`
 and creates nothing. `delete_session` clears the conversation and
 leaves the branch to the embedder (`Store.delete`).
 
-This db is store-shaped already: its two arguments are a store
-directory and an `open(session_id) -> Workspace`, which is exactly
-`store.path` and a `Store.open` the embedder wraps. The wrapper is the
+This db is store-shaped already: its two arguments are a `Store` (or
+its path) and an `open(session_id) -> Workspace`, which is exactly the
+store and a `Store.open` the embedder wraps. The wrapper is the
 embedder's because `open` must hand back the *live* workspace for a
 session already open — a second `Workspace` over the same branch would
 split the turn across two staging buffers — and only the embedder
@@ -566,6 +609,14 @@ tools keep the output schema they advertise (`{"result": string}`) and
 carry it as `structuredContent`, failed or not. FastMCP's in-process
 `server.call_tool(...)` returns the same `CallToolResult`; read
 `.content`.
+
+Every tool body runs on a worker thread, so a long call leaves the
+server's event loop free for pings and other requests; calls on one
+workspace still take its lock in turn. A request the client cancels
+stops a `test_app` run, and the cancellation waits for the run to
+return. The server has no inbox: with
+`sessions=`, the agent collects a delegate's answer with the tool's
+`result` action.
 
 **Artifact channels.** Every server also registers:
 

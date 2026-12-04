@@ -641,7 +641,7 @@ class AppsConfig:
     against swapping a named import for a ``<script src>`` build or a
     guessed global.
 
-    Declared after ``static_assets`` so the 0.3.3 positional signature
+    Declared before ``static_assets`` so the 0.3.3 positional signature
     still binds that one sixth."""
     csp: str | None = None
     """The Content-Security-Policy served HTML carries — and, since
@@ -720,8 +720,8 @@ class AppsConfig:
     """The example handler the apps notes show — the code an agent
     copies when it writes its first endpoint.
 
-    ``None`` keeps the default block (a ``get``/``post`` pair keeping
-    state in ``cache``). ``""`` omits it. A string REPLACES it::
+    ``None`` keeps the default block (a ``get`` that reads a file under
+    ``app/data/`` and writes nothing). ``""`` omits it. A string REPLACES it::
 
         AppsConfig(handler_example=(
             "Handlers export verb functions; example "

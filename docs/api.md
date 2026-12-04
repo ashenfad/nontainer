@@ -30,8 +30,8 @@ to import it from:
 | `nontainer.conversation` | the stored conversation's index ([Conversation and turns](api/conversation.md#nontainerconversation--the-stored-conversation)) |
 | `nontainer.traces` | a stored conversation rendered as files: the neutral run shape, `TraceSource`, `Trace` ([Conversation and turns](api/conversation.md#nontainertraces--a-conversation-rendered-as-files)) |
 | `nontainer.sessions` | `Sessions`, `until_settled`, `auntil_settled`, `Settled`, `answer_notes` ([Delegation](api/delegation.md#delegation-nontainersessions)) |
-| `nontainer.inbox` | `Inbox`, `Note`, `render`, `split`; `InboxStore` and its two stores, `MemoryInboxStore` and `KvInboxStore` ([shared inbox](api/inbox.md#a-shared-inbox)) |
-| `nontainer.wake` | `Wake`, the wake policy for what a session does once a turn ends, and its decisions `Idle`, `Message`, `Woken`, `Spent` ([the wake policy](api/inbox.md#the-wake-policy)) |
+| `nontainer.inbox` | `Inbox`, `Note`, `render`, `split`, `default_frame`, `MARK`; `InboxStore`, `InboxRow` and the two stores, `MemoryInboxStore` and `KvInboxStore`; `SETTLED_TTL`, `MAX_HOLD` ([Inbox and wake](api/inbox.md)) |
+| `nontainer.wake` | `Wake`, the wake policy for what a session does once a turn ends, and its decisions `Idle`, `Message`, `Woken`, `Spent`; `WAKE_BUDGET` ([the wake policy](api/inbox.md#the-wake-policy)) |
 | `nontainer.ledger` | `LedgerStore`, where `Sessions` keeps its jobs, and its two stores, `MemoryLedgerStore` and `KvLedgerStore`; `JobRow`, `BEAT_EVERY`, `ORPHAN_AFTER` ([the job ledger](sessions.md#the-job-table-a-ledger)) |
 | `nontainer.compaction` | the `Fold` record, `record`, `folds`, `in_force`, and the helpers a loop may fold with |
 | `nontainer.conformance` | the harness corpus: `run`, `check`, `applies`, `Harness`; scenarios in `.corpus` and `.harness` ([extending.md](extending.md#a-harness--the-loop-that-drives-a-session)) |
