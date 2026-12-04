@@ -796,3 +796,171 @@ def test_inherited_and_nested_tests_run_as_pytest_runs_them(ws):
         "TestChild::test_own",
         "TestChild::TestInner::test_deep",
     ]
+
+
+# --------------------------------------------------------------------
+# module and function hooks
+# --------------------------------------------------------------------
+
+
+def test_module_and_function_hooks_run_where_pytest_runs_them(ws):
+    write(
+        ws,
+        "tests/test_hooks.py",
+        "LOG = []\n"
+        "\n"
+        "\n"
+        "def setup_module():\n"
+        "    LOG.append('module')\n"
+        "\n"
+        "\n"
+        "def setup_function(function):\n"
+        "    LOG.append(function.__name__)\n"
+        "\n"
+        "\n"
+        "def teardown_function():\n"
+        "    LOG.append('down')\n"
+        "\n"
+        "\n"
+        "def test_one():\n"
+        "    assert LOG == ['module', 'test_one']\n"
+        "\n"
+        "\n"
+        "def test_two():\n"
+        "    assert LOG == ['module', 'test_one', 'down', 'test_two']\n"
+        "\n"
+        "\n"
+        "class TestNotWrapped:\n"
+        "    def test_method(self):\n"
+        "        # function hooks wrap functions, not methods\n"
+        "        assert LOG[-1] == 'down'\n",
+    )
+    report = run_pytest(ws)
+    assert report.ok, [o.traceback for o in report.outcomes]
+    assert report.passed == 3
+
+
+def test_a_raising_setup_module_errors_every_test_in_the_file(ws):
+    write(
+        ws,
+        "tests/test_mod.py",
+        "def setup_module():\n"
+        "    raise ValueError('no module')\n"
+        "\n"
+        "\n"
+        "def test_a():\n"
+        "    assert True\n"
+        "\n"
+        "\n"
+        "class TestB:\n"
+        "    def test_b(self):\n"
+        "        assert True\n",
+    )
+    report = run_pytest(ws)
+    assert report.exit_code == 1
+    assert [(o.name.split("::", 1)[1], o.status, o.when) for o in report.outcomes] == [
+        ("test_a", "error", "setup"),
+        ("TestB::test_b", "error", "setup"),
+    ]
+    assert report.outcomes[0].traceback == (
+        "tests/test_mod.py:2: in setup_module\n"
+        "    raise ValueError('no module')\n"
+        "E   ValueError: no module"
+    )
+
+
+def test_a_raising_teardown_module_is_an_error_at_the_last_test(ws):
+    write(
+        ws,
+        "tests/test_mod.py",
+        "def teardown_module():\n"
+        "    raise RuntimeError('no teardown')\n"
+        "\n"
+        "\n"
+        "def test_a():\n"
+        "    assert True\n"
+        "\n"
+        "\n"
+        "def test_b():\n"
+        "    assert True\n",
+    )
+    report = run_pytest(ws)
+    assert [(o.name.split("::", 1)[1], o.status, o.when) for o in report.outcomes] == [
+        ("test_a", "passed", ""),
+        ("test_b", "passed", ""),
+        ("test_b", "error", "teardown"),
+    ]
+    assert "ERROR at teardown of test_b" in render_report(report)
+    # Nothing selected in the file: the module hooks do not run.
+    assert run_pytest(ws, ["-k", "nosuch"]).errors == 0
+
+
+def test_function_hooks_that_raise_are_errors(ws):
+    write(
+        ws,
+        "tests/test_fn.py",
+        "def setup_function():\n"
+        "    raise ValueError('no setup')\n"
+        "\n"
+        "\n"
+        "def test_a():\n"
+        "    assert True\n",
+    )
+    write(
+        ws,
+        "tests/test_fn2.py",
+        "def teardown_function(function):\n"
+        "    raise ValueError('after ' + function.__name__)\n"
+        "\n"
+        "\n"
+        "def test_b():\n"
+        "    assert True\n",
+    )
+    report = run_pytest(ws)
+    got = [(o.name, o.status, o.when, o.message) for o in report.outcomes]
+    assert got == [
+        ("tests/test_fn.py::test_a", "error", "setup", "ValueError: no setup"),
+        ("tests/test_fn2.py::test_b", "passed", "", None),
+        ("tests/test_fn2.py::test_b", "error", "teardown", "ValueError: after test_b"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "hook, phrase",
+    [
+        ("def setup_module(module):\n    pass\n", "cannot be passed the module"),
+        ("def teardown_module(mod):\n    pass\n", "cannot be passed the module"),
+        ("async def setup_function():\n    pass\n", "needs a plugin to await it"),
+    ],
+)
+def test_a_hook_that_cannot_be_called_refuses_the_file_once(ws, hook, phrase):
+    write(
+        ws,
+        "tests/test_h.py",
+        hook
+        + "\n\ndef test_a():\n    assert False\n\n\ndef test_b():\n    assert False\n",
+    )
+    report = run_pytest(ws)
+    assert report.exit_code == 1
+    assert report.failed == 0
+    assert report.errors == 1
+    assert phrase in (report.outcomes[0].message or "")
+    # The refusal answers to a selector naming one of the file's tests.
+    assert run_pytest(ws, ["tests/test_h.py::test_b"]).errors == 1
+
+
+def test_a_module_hook_with_a_default_parameter_is_called_without_it(ws):
+    write(
+        ws,
+        "tests/test_h.py",
+        "SEEN = []\n"
+        "\n"
+        "\n"
+        "def setup_module(module=None):\n"
+        "    SEEN.append(module)\n"
+        "\n"
+        "\n"
+        "def test_a():\n"
+        "    assert SEEN == [None]\n",
+    )
+    assert run_pytest(ws).ok

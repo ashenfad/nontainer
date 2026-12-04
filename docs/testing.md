@@ -108,6 +108,22 @@ define, since its tests and setup are out of sight, a
 goes unremarked; `__test__ = False` in a class opts it out, as it does
 in pytest.
 
+A file's own xunit hooks run where pytest runs them. `setup_module`
+runs once before the file's first selected test and `teardown_module`
+once after its last; `setup_function` and `teardown_function` run
+around each top-level test function, not around methods, and are passed
+the function when their signature asks for it. A `setup_module` that
+raises makes every test in the file an error, none of them run, and a
+`teardown_module` that raises is an error at teardown of the last test
+that ran. The function hooks report as the class hooks do. The one
+thing pytest does that cannot be done here is pass `setup_module` its
+module: the tests run as one program, and there is no module object to
+hand it. A module hook that requires that parameter is reported as an
+error once for the file, and the file's tests do not run without the
+setup they were written against — define it with no parameters, and set
+what the tests share with `global`. An `async` hook is refused the same
+way.
+
 ## The flags
 
 | ws-pytest | what it does here |

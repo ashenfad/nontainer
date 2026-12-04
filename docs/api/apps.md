@@ -223,9 +223,10 @@ TestOutcome(name, file, line, status, duration=0.0, message=None,
     #   class that cannot be built (an __init__, a base the file does not
     #   define, a unittest.TestCase, setup_class) is one error named for
     #   the class
-    # when: "setup" | "teardown" for an error a test class's
-    #   setup_method / teardown_method raised, "" otherwise. A teardown
-    #   error is an outcome of its own, beside the test's, as in pytest
+    # when: "setup" | "teardown" for an error an xunit hook raised
+    #   (setup_module, setup_function, setup_method, or a teardown),
+    #   "" otherwise. A teardown error is an outcome of its own, beside
+    #   the test's, as in pytest
     # traceback: pytest's short traceback / vitest's stack, agent frames
     #   only
     # frames: the same failure as data — TestFrame(path, line, function,
