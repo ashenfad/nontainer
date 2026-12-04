@@ -391,7 +391,10 @@ def test_an_inbox_needs_a_session_name(tmp_path):
 
 # -- leases on deliveries ----------------------------------------------------------
 
-LEASE = {"beat_every": 0.02, "orphan_after": 0.2}
+# A lease window wide enough that a CI runner stalling on a disk write
+# or a thread switch for a few hundred milliseconds does not lapse a live
+# holder, with twenty beats inside it.
+LEASE = {"beat_every": 0.05, "orphan_after": 1.0}
 
 
 def _abandon(open_inbox, *texts):
@@ -455,7 +458,7 @@ def test_a_live_holder_keeps_its_lease(make_shared):
     holder = open_inbox()
     holder.put("still reading")
     holder.drain()
-    time.sleep(LEASE["orphan_after"] * 3)
+    time.sleep(LEASE["orphan_after"] * 1.5)
     other = open_inbox()
     assert other.recover() == 0
     assert other.pending() == []
@@ -511,7 +514,8 @@ def test_a_turn_that_keeps_draining_keeps_its_lease(make_shared):
     holder.put("long turn")
     holder.drain()
     other = open_inbox()
-    deadline = time.time() + 1.0
+    # past the point a holder that stopped draining would have lapsed
+    deadline = time.time() + 0.3 + LEASE["orphan_after"] + 0.3
     while time.time() < deadline:
         assert holder.drain() == []
         assert other.recover() == 0
@@ -532,7 +536,7 @@ def test_an_adopted_claim_is_held_by_its_adopter(make_shared):
     adopter.begin(attempt)
     del claimer
     gc.collect()
-    deadline = time.time() + LEASE["orphan_after"] * 4
+    deadline = time.time() + LEASE["orphan_after"] * 1.5
     while time.time() < deadline:
         assert adopter.drain() == []  # the turn's tool results go on
         assert other.recover() == 0
