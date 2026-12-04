@@ -243,10 +243,9 @@ turn stays open; a second end raises `RuntimeError`.
 
 Notes reach the model on tool results: call `turn.deliver(result)` on
 each one before the model sees it, and it appends what is queued in the
-inbox, then whatever each of `sources` adds (pass
-`lambda inbox: nontainer.sessions.answer_notes(helper, inbox)` for the
-answers of a helper built without an inbox; one built with `inbox=`
-puts them in the inbox itself). The notes are delivered, not settled,
+inbox, then whatever each of `sources` adds (a delegation helper's
+answers, for one built without an inbox: [sessions.md](../sessions.md#the-helper-nontainersessions)).
+The notes are delivered, not settled,
 until the turn ends; notes that cannot be appended stay queued for the
 next result, and a tool that raised delivers nothing. The inbox's
 `on_delivered` hears of each delivery. For a result that is not text
@@ -260,19 +259,9 @@ there as `deliver` delivers them, settle with the turn, and go back to
 the queue if they cannot be rendered.
 
 **Attempts.** Everything a turn delivers, and what its end settles,
-belongs to the inbox object's current attempt (`inbox.attempt`; see
-[the inbox](inbox.md#the-inbox-nontainerinbox)). A loop that throws an
-attempt's tool results away (a retry) calls `inbox.begin()`, which puts
-that attempt's notes back at the front of the queue and starts
-another. A loop that calls it at the start of every run, as the agno
-toolkit's `begin_turn` does, settles an opening's notes at once
-(`inbox.settle()`) before the run starts: the opening is the run's own
-message, which a retry keeps, so those notes must not go back. A host that
-took what was waiting with `inbox.claim()` makes that attempt current
-with `inbox.begin(attempt)` before the turn delivers anything, so the
-end settles the claimed notes; it renders them itself
-(`inbox.render(notes)`), since `opening()` delivers only what is still
-pending.
+belongs to the inbox object's current attempt (`inbox.attempt`); how a
+retry, a woken turn's opening and a claimed delivery use attempts is in
+[the inbox](inbox.md#the-inbox-nontainerinbox).
 
 Leaving the `with` block normally completes the turn; a
 `CancelledError` (or any other `BaseException` that is not an

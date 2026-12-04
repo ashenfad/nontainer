@@ -181,8 +181,12 @@ the db instead: `upsert_session` writes its keys and then, if the
 upsert added or changed a run, commits them, with `info={"tool":
 "turn", "runs": {run_id: status}}` naming the runs that write changed,
 each with agno's status (`"COMPLETED"`, or `"RUNNING"` for a run agno
-checkpointed mid-run). The post hook becomes a no-op on such a
-workspace, so wiring it stays harmless.
+checkpointed mid-run with `checkpoint="tool-batch"`, agno 3, which a
+later commit names again when it ends). A run agno hands back
+unchanged is not written again, so it is not named: finding the commit
+that landed a run means walking the history for the first commit that
+names it. The post hook becomes a no-op on such a workspace, so wiring
+it stays harmless.
 
 So the turn's files, cache, cwd, and conversation land in one
 commit, and the commit happens at the moment agno persists the run.
@@ -261,7 +265,9 @@ A conversation that already exists elsewhere — a session being moved
 out of another agno db — is not one new run either. `seed(session)`
 imports a whole session into a branch that holds no runs and commits
 it; it refuses a branch that holds any, so the guard above keeps its
-meaning everywhere a conversation is live.
+meaning everywhere a conversation is live. The session and its runs
+land under the branch's own id, whatever id they carried at the
+source, so an agent opened on `session_id=ws.session` finds them.
 
 A tail rather than the whole list because agno 3.x reads the session
 with a run limit and writes back only the most recent runs plus the
@@ -286,8 +292,10 @@ rebinds the index as it takes it: the index names `name` and records
 the session the conversation came from, and the db reads those back
 as `session_id` and `session_data["forked_from_session_id"]`, where
 agno keeps fork lineage, so agno's own readers find it and it rides
-along on every later upsert. A branch holds one session's
-conversation, and the fork is a new session. With
+along on every later upsert. That rebinding is written in a commit of
+the fork's own, so the fork's head is consistent. A branch holds one
+session's conversation, and the fork is a new session; drive it with
+an agent whose `session_id` is the fork name. With
 `conversation="fresh"` the run keys are deleted, with compaction's
 folds over them, and `run_ids` cleared, giving a clean chat over the
 forked files under a session the db can write to. Run ids are left as
@@ -304,6 +312,9 @@ works, because the store can create the branch.
 `fork_session(ws, name, at=commit)` branches from any earlier commit of
 the session, with the files and the conversation as they were there,
 without rewinding the session itself.
+
+kvgit refuses to fork a branch with staged changes, so fork between
+turns; in per-turn mode that is exactly when the workspace is clean.
 
 ## The store-level db
 

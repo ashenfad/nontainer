@@ -337,12 +337,9 @@ keywords for the workspace it returns. `root=` opens the source at that
 root too: a lineage shares one, and a view normalized against a
 different root would name paths the child cannot see.
 
-**`store.resolve(ref, *, root=None, **settings)`** reads a commit under
-a given workspace root. A commit holds its files at whatever root the
-session that made them used, so resolving at the wrong one reads an
-empty tree. `settings` are the rest of `Store.open`'s construction
-keywords, applied to the frozen workspace it returns (see *Frozen opens
-take execution settings* under `store.tags`).
+**`store.resolve(ref, *, root=None, **settings)`** reads a commit
+frozen, under a given workspace root: see [Store](store.md#store-resolve),
+and [Frozen opens](store.md#frozen-opens) for `settings`.
 
 **`ws.index.merge(source)`** merges another session into this one
 (`caps.merge`), as a commit in the agent's graph. **A merge takes only
@@ -566,11 +563,11 @@ ws.tags.at(name) -> Workspace                # frozen; close it, see below
 ws.diff(a, b) -> WorkspaceDiff                # two commit ids; needs
                                               # caps.versioned, not tags
 ws.changed_since(ref) -> WorkspaceDiff       # tag name, commit id or Ref
-
-store.tags.add(source, name, *, info=None) -> str     # the store scope; a Workspace or a ref
-store.tags.list() / .info(name) / .delete(name) / .at(name)
-store.tags.list_info() -> dict[str, TagInfo]          # every tag, one open
 ```
+
+`store.tags`, the store scope, takes the same verbs (its `add` names a
+workspace or a ref) plus a bulk `list_info()`; it is under
+[`store.tags`](store.md#store-tags).
 
 **Two scopes, and the object you reach through is the scope** — no
 argument to pass, and no flat namespace for embedders to partition
@@ -591,18 +588,15 @@ session id can never start with, so the two scopes cannot collide
 however a session is named. Otherwise the rule is kvgit's: any
 non-empty name without `%`, `/` included (`ValueError`). A new store
 tag may also hold no `@` and no `:`, since a store tag is spelled
-where `session@commit[:/path]` is. Tags never move — an existing name
-raises `WorkspaceError` rather than being repointed. `ws.tags.add()`
+where `session@commit[:/path]` is
+([`store.tags`](store.md#store-tags)). Tags never move — an existing
+name raises `WorkspaceError` rather than being repointed. `ws.tags.add()`
 commits staged work first (`info={"tool": "tag", "name": ...}`, like
 `fork`), so the name means what the caller saw.
 
-`store.tags.list_info()` is the bulk read: every store-scoped tag
-described on one backend open, where `info(name)` opens the store for
-each call — a store keeps no handle of its own, and holding a branch
-open by name would create that branch. `list()` stays the cheaper
-answer when only the commit ids are wanted. A session's tags are read
-through the workspace's own live handle, so `ws.tags.info()` opens
-nothing and needs no bulk form.
+A session's tags are read through the workspace's own live handle, so
+`ws.tags.info()` opens nothing and needs no bulk form; the store scope
+has one, [`store.tags.list_info()`](store.md#store-tags).
 
 `TagInfo` carries `name`, `scope`, `id` (the commit), `tree`,
 `time`, the `info` dict, and `dangling` (the commit is not in the
@@ -610,6 +604,7 @@ store — damage, not an ordinary state). `ws.index.tags.info()` fills
 the same record with `scope="index"` and the named commit's `tree` /
 `time` / `info`, a bookmark carrying none of its own.
 
+<a id="frozen-workspaces"></a>
 **Frozen workspaces.** `ws.tags.at(name)` returns a `Workspace` over the
 tagged state that can be read but never written — **by every door**:
 `ws.frozen` is True, `autocommit` is forced off, `ws.files.write` /
@@ -633,7 +628,8 @@ executor factory, commands — so an app served from a snapshot still
 talks to the session's live db. The files are frozen; the host's world
 is not. A store-level frozen open (`store.tags.at`, `store.resolve`,
 `Publication.open`) opens a tree rather than a session, so it has no
-settings to inherit and takes them as keywords at the call instead.
+settings to inherit and takes them as keywords at the call instead
+([Frozen opens](store.md#frozen-opens)).
 
 **`diff` and `changed_since` need `caps.versioned`, not `caps.tags`.**
 Comparing two commits is a versioning question; a name is one way to

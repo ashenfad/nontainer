@@ -338,20 +338,14 @@ ws.frozen: bool               # a read-only snapshot (tags.at, resolve,
 ws.store: Store | None        # the store this session was opened from
 ws.inbox() -> Inbox           # its session's shared inbox, one per workspace
 ws.provider: WorkspaceProvider   # the substrate under it
-ws.runtime: Runtime           # how code runs against this state (below)
-ws.runtime.supports_commands: bool    # executor capability, below
-ws.runtime.supports_ws_verbs: bool
-ws.runtime.executes: bool     # False on a static publication: no executor
-ws.runtime.cache_enabled: bool
-ws.runtime.python_config: PythonConfig
-ws.runtime.guest_to_host(path) -> str | None   # a guest path, host-spelled
-ws.runtime.app_driver: AppDriver | None  # the executor's own app driver,
-                                         # if the rung offers one
-ws.runtime.view_result_limit: int | None  # the largest bytes value one
-                                         # view execution can carry back
-ws.runtime.view_deadline: bool  # whether a view call can be held to
-                                # ViewSpec.deadline
+ws.runtime: Runtime           # how code runs against this state
 ```
+
+What the runtime can do — `supports_commands`, `supports_ws_verbs`,
+`executes`, `cache_enabled`, `python_config`, `guest_to_host`,
+`app_driver`, `view_result_limit`, `view_deadline` — is read off
+`ws.runtime` ([Runtime](runtime.md#runtime-wsruntime), and
+[Introspection](runtime.md#introspection) for what it means).
 
 **`ws.store`** is what makes store-level work on this session's
 neighbours possible from a workspace in hand: open a sibling session,
@@ -367,59 +361,21 @@ they have and want something only it offers (kvgit's `kv` mapping, a
 are the portable surface: what they express works on every substrate,
 and this does not.
 
-**`ws.runtime.guest_to_host(path)`** maps a guest-absolute path back to
-the host's spelling, for answers that carry the guest's paths (a
-traceback frame, a shell's cwd). `None` where there is nothing to map:
-an in-process executor has one spelling, and a path outside the
-workspace has no host twin.
-
 `ws.caps` describes the substrate: versioning, staging, cheap forks,
-merge, tags, the index. Execution capabilities are the runtime's,
-because they belong to the executor rather than to where state lives —
-the same workspace answers differently under a different
-`executor_factory`.
-
-**`ws.runtime.supports_commands`** — whether injected terminal commands
-(`commands=`, `ws.runtime.register_command`) actually reach the shell —
-an `Executor` capability, declared the way `ws.caps` declares a
-provider's:
-
-| Executor | `supports_commands` | why |
-|---|---|---|
-| `LocalExecutor` | `True` | termish receives the mapping, so an injected command is a real command |
-| `DudExecutor` | `False` | a guest runs actual bash, so injected commands don't reach it — but `ws-*` verbs (ws-git, ws-curl, ws-pytest) ferry in over hostcall |
-
-Tool descriptions gate on it — the apps primer teaches `ws-curl` only
-where it exists (injected commands, or the `ws-*` ferry on guests,
-`supports_ws_verbs`), since promising an agent a command that answers
-`command not found` costs it turns.
-
-On an executor without it, `test_app` is the verification path.
-Importing a handler module and calling its verb by hand is *not* an
-equivalent substitute: it skips routing and runs GET without its
-read-only filesystem, so it can pass on code the real request path
-rejects.
+merge, tags, the index. Execution capabilities are the runtime's
+([why](runtime.md#introspection)).
 
 ### Extension surface
 
 For embedders composing execution features *on top of* the workspace —
 the apps extra is the reference consumer. Most callers never need
 these; they are a documented, kept-stable contract so extensions don't
-reach into internals (and stay portable across providers):
+reach into internals (and stay portable across providers). The raw
+execution path, `ws.runtime.exec_python` (no commit, no lock, and a
+`view` for a restricted, budgeted call), is in
+[Runtime](runtime.md#runtime-wsruntime); the lock is the workspace's:
 
 ```python
-ws.runtime.exec_python(code, *, inputs=None, stdin=None, argv=None,
-               echo=None, view=None, keep=None) -> PythonResult
-    # the raw execution path: no commit, no lock. `view` (a
-    # ViewSpec) requests a restricted, budgeted execution — a
-    # read-only fs/cache view, a tighter timeout/tick budget, contract
-    # classes in scope, the size of bytes value it must carry back
-    # (result_bytes), a hard deadline (deadline, where
-    # ws.runtime.view_deadline) — and is executor-neutral: no sandbox object
-    # crosses the seam. `echo` overrides expression echo for the call;
-    # stdin/argv expose sandtrap's synthetic `sys`. Safe to call
-    # concurrently with a `view` (frozen app serving does); callers
-    # whose work mutates the workspace hold ws.lock.
 ws.lock: threading.RLock
     # the single-writer lock the mutating public methods hold. Hold it
     # for host-side/extension work that mutates the workspace (ws.files.fs

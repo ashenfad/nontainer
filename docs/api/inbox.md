@@ -32,17 +32,9 @@ framework, and a harness seldom calls those three itself: a
 [turn](conversation.md#nontainerturns--the-turn-and-what-it-streams)
 (`ws.turn(run_id, inbox=inbox)`) drains and renders at
 `turn.deliver(result)` and settles at its end. The agno toolkit is one
-such delivery point, wired through its hooks (the details are in [the
-agno adapter](adapters.md#agno-nontaineradaptersagno-agno-extra)):
-
-```python
-tk = WorkspaceTools(ws, commit="turn")     # tk.inbox: an Inbox, unless inbox= is passed
-agent = Agent(model=..., tools=[tk],
-              pre_hooks=[tk.begin_turn], post_hooks=[tk.end_turn],
-              tool_hooks=[tk.deliver])       # sync tools -> the sync hook,
-                                             # under run() and arun() alike
-tk.inbox.put("switch the chart to a log scale")   # from any thread
-```
+such delivery point, `tk.inbox` bound with `tool_hooks=[tk.deliver]`;
+its hooks, which one goes on which tools, and settling on a cancel are
+in [the agno adapter](adapters.md#agno-nontaineradaptersagno-agno-extra).
 
 The surface:
 
@@ -116,9 +108,15 @@ since an agno retry throws the attempt's tool results away. `claim()`
 takes every pending note into a fresh attempt and leaves the current
 one alone: a host that starts a turn for what is waiting once a run
 ends claims it, then makes the claim current with `begin(attempt)`
-when that turn starts (so the turn's end settles it), or hands it back
-with `requeue(attempt=...)`. A tool result delivering at the same
-moment races the claim, and each note goes to exactly one of them.
+when that turn starts, before it delivers anything (so the turn's end
+settles it), or hands it back with `requeue(attempt=...)`. The host
+renders claimed notes itself (`render(notes)`), since a turn's
+`opening()` delivers only what is still pending. A tool result
+delivering at the same moment races the claim, and each note goes to
+exactly one of them. A loop that calls `begin()` at the start of every
+run, as `begin_turn` does, settles a woken turn's opening at once
+(`settle()`) before the run starts: the opening is the run's own
+message, which a retry keeps, so those notes must not go back.
 
 **Leases on deliveries.** A turn can die holding notes it delivered:
 its process crashed, and nothing will settle or requeue its attempt.

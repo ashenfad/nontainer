@@ -4,12 +4,14 @@ nontainer gives your agent a fake little computer: a versioned
 filesystem, a shell, and sandboxed Python — as tools for any
 Python-based agent harness. No Docker, no cloud sandbox.
 
+Python 3.11 or later.
+
 ```bash
 pip install nontainer            # core: workspace + terminal + run_python
 pip install nontainer[agno]     # + agno Toolkit adapter
-pip install nontainer[mcp]      # + MCP server
-pip install nontainer[apps]     # + app handlers, ws-curl, test_app, serving
-pip install nontainer[agentfs]  # + AgentFS backend
+pip install nontainer[mcp]      # + MCP server (python -m nontainer.adapters.mcp)
+pip install nontainer[apps]     # + app handlers, ws-curl, Playwright test_app, serving router
+pip install nontainer[agentfs]  # + AgentFS backend (agentfs-sdk)
 pip install nontainer[dud]      # + real-machine / microVM execution
 pip install nontainer[postgres] # + Postgres for the store (Store(kv="postgresql://..."))
 ```
@@ -273,23 +275,16 @@ ws = workspace("user-42", executor_factory=lambda: DudExecutor())
 ws = workspace("user-42", executor_factory=lambda: DudExecutor(backend="subprocess"))
 ```
 
-Same `terminal` / `run_python` tools, same commits, same O(1)
-forks — [dud](https://github.com/ashenfad/dud) receives a tree,
-executes against a real filesystem, and returns a diff, which the
-provider commits exactly as it commits a local one. What you buy is
-fidelity: C extensions, real subprocesses, sqlite on real files,
-memory-mapped parquet — the workloads the in-process emulation serves
-worst.
-
-What you give up is the local rung's policy gating. A VM honours or
-refuses a `PythonConfig`, never narrows it — a guest has no network
-interface, so `network=True` raises at open rather than pretending —
-and `backend="subprocess"` enforces none of it: real bash and real
-Python with **no containment at all**, agent code running as you, with
-your network and your files. It buys fidelity, not a boundary, which is
-why it is opt-in. If you want policy gating, crash containment or
-kernel defense-in-depth without a VM, use `LocalExecutor`, which is
-what you already have.
+Same `terminal` / `run_python` tools, same commits, same O(1) forks.
+What you buy is fidelity: C extensions, real subprocesses, sqlite on
+real files, memory-mapped parquet — the workloads the in-process
+emulation serves worst. What you give up is the local rung's policy
+gating: a VM refuses what it cannot honour rather than narrowing it,
+and `backend="subprocess"` has **no containment at all** — agent code
+runs as you, with your network and your files. It buys fidelity, not a
+boundary, which is why it is opt-in. For policy gating, crash
+containment or kernel defense-in-depth without a VM, use
+`LocalExecutor`, which is what you already have.
 
 The rungs, the constructors, what a VM refuses and what it quietly
 changes are in the [API reference](api/runtime.md#executors).

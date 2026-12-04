@@ -338,85 +338,12 @@ beside `analyst`, and a sweep by prefix would take it.
 
 ### `SessionRunner` (the loop seam)
 
-```python
-class MyRunner:                       # the embedder's
-    def run(
-        self, session: str, task: str, *, budget=None, forked_at: str | None = None
-    ) -> Answer | str:
-        ...
-```
-
-One method: run this session with this task and answer. nontainer
-cannot own it because nontainer has no model. A plain `str` means an
-`answered` answer with that text; an `Answer` says more. A runner that
-raises does not lose the job — it resolves as `failed` with the
-exception's text as the answer.
-
-**Synchronous or async.** A synchronous `run` is called on a worker
-thread of the helper's own, up to `max_workers` at once. An
-`async def run` is scheduled on an event loop instead: the one the
-helper was built in, or `Sessions(..., loop=)`. Then:
-
-- `max_workers` bounds the runs in flight;
-- landing an answer, which does store work, runs on a thread, so the
-  loop never waits on it;
-- `cancel` stops the run, where a synchronous runner's answer can only
-  be discarded, and the branch is free once the run has ended;
-- on that loop's own thread, `ask(wait=True)` would block the loop it
-  waits on, so it is refused, and so is `close()` while runs are in
-  flight: `aask` and `aclose` await instead.
-
-**A reply is not always the answer.** A delegate may delegate, and an
-agent told to end its turn while its own delegates work (rather than
-poll for them) replies "waiting on them" with its delegates still
-running. Returned as the answer, that strands their results: the parent
-gets the waiting message, and the delegate's delegates answer to a
-session nobody runs again. A note from the delegate's caller that
-arrived after its last tool call is stranded the same way.
-`until_settled` is the loop that prevents both, written once:
-
-```python
-from nontainer.sessions import until_settled   # auntil_settled from a coroutine
-
-settled = until_settled(
-    run_turn,            # run_turn(prompt) -> reply; run_turn(None) is a woken turn
-    child_sessions,      # the delegate's own helper, if it may delegate
-    inbox,               # the delegate's inbox, if it has one
-    prompt=task,
-    max_wakes=10,
-)
-return settled.text      # the reply, naming any delegates still unread
-```
-
-After each reply it checks the delegate's own delegates
-(`outstanding()`) and its inbox. While either holds something, the
-reply is the delegate waiting: it waits for an answer (looking at the
-inbox every half second, since a note counts too) and runs a woken
-turn, `run_turn(None)`, which the runner opens with `turn.opening()`
-(`await turn.aopening()` from a coroutine): the inbox's notes and the
-answers its sources hand over, rendered. Once nothing is pending, the
-last reply is the answer. `max_wakes` bounds the woken turns, a
-parent's note included (the loop runs the [wake
-policy](api/inbox.md#the-wake-policy) with no refill), and when they run out,
-or when nothing that could still come would wake it, it answers with
-what it has: `Settled.unread` names the
-delegates not yet heard from, and `Settled.text` says so in the answer.
-A helper that closes while its delegates still run ends the wait the
-same way. `Settled` holds the last `reply`, the `wakes` taken, the
-`unread` delegates and the number of `notes` left undelivered; `poll=`
-sets how often the inbox is looked at (half a second by default). Nudges,
-what counts as a reply and how a turn is run stay the runner's.
-
-`forked_at` is the parent's commit the child was forked from (`None`
-when the parent's provider keeps no commits). It is a parameter rather
-than only a line of the answer's provenance because a runner needs it
-*before* the child's first turn: the child arrives as a peer, and the
-provenance header that says so ("asked by session X at commit Y") goes
-at the top of the turn. It is optional in the signature too — the
-helper reads `run`'s signature once per runner and passes the fork
-point only where it is accepted (by name or through `**kwargs`), so a
-runner written without the parameter keeps working. `sessions.base(name)`
-returns the same commit for a caller holding only the job name.
+The runner is the embedder's half of delegation: one method, `run`,
+that drives a child session through its task and returns its answer,
+since nontainer has no model to do that with. Its signature, sync and
+async runners, `until_settled` (so a delegate's reply is not taken for
+its answer while its own delegates still work) and `forked_at` are in
+[extending.md](extending.md#sessionrunner--the-agent-loop).
 
 ### The records (`nontainer.Job`, `nontainer.Answer`)
 

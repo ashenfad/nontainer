@@ -135,13 +135,10 @@ Python 3.11 or later.
 
 ```bash
 pip install nontainer            # workspace + terminal + run_python
-pip install nontainer[agno]     # + agno Toolkit adapter
-pip install nontainer[mcp]      # + MCP server (python -m nontainer.adapters.mcp)
-pip install nontainer[apps]     # + handlers/curl, Playwright test_app, serving router
-pip install nontainer[agentfs]  # + AgentFS substrate (agentfs-sdk)
-pip install nontainer[dud]      # + real-machine / microVM execution
-pip install nontainer[postgres] # + Postgres for the store (Store(kv="postgresql://..."))
 ```
+
+The extras (agno, MCP, apps, AgentFS, dud, Postgres) are listed at the
+top of the [quick start](docs/quick-start.md).
 
 ## Development
 
