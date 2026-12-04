@@ -243,3 +243,68 @@ def test_a_string_patch_target_is_not_portable(request):
     finally:
         w.close()
     assert code == 0, text
+
+
+CLASSES = (
+    "from app.api._lib import load\n"
+    "\n"
+    "\n"
+    "class Base:\n"
+    "    def setup_method(self, method):\n"
+    "        self.name = method.__name__\n"
+    "\n"
+    "\n"
+    "class TestLoad(Base):\n"
+    "    def teardown_method(self):\n"
+    "        if self.name == 'test_teardown_raises':\n"
+    "            raise RuntimeError('teardown')\n"
+    "\n"
+    "    def test_ok(self):\n"
+    "        assert self.name == 'test_ok'\n"
+    "\n"
+    "    def test_reaches_a_helper(self):\n"
+    "        load(None)\n"
+    "\n"
+    "    def test_teardown_raises(self):\n"
+    "        assert True\n"
+    "\n"
+    "\n"
+    "class TestBuilt:\n"
+    "    def __init__(self, rows):\n"
+    "        self.rows = rows\n"
+    "\n"
+    "    def test_rows(self):\n"
+    "        assert self.rows\n"
+)
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        "ws-pytest -v tests/test_classes.py",
+        "ws-pytest --tb=long tests/test_classes.py",
+        "ws-pytest tests/test_classes.py::TestLoad::test_ok",
+    ],
+)
+def test_a_test_class_reads_the_same_on_both_rungs(script, request):
+    """A method runs on a fresh instance with its setup and teardown
+    hooks, and its failures map back to the file, whichever rung runs
+    the program."""
+    name = re.sub(r"[^A-Za-z0-9_.-]", "-", request.node.name)
+    out = []
+    for rung in ("local", "dud"):
+        w = _ws(rung, name)
+        try:
+            w.files.fs.write("/workspace/tests/test_classes.py", CLASSES.encode())
+            r = w.terminal(script)
+            out.append((r.exit_code, _normalize(r.stdout + r.stderr)))
+        finally:
+            w.close()
+    assert out[0] == out[1]
+    if script.startswith("ws-pytest -v"):
+        text = out[0][1]
+        assert "tests/test_classes.py::TestLoad::test_ok PASSED" in text
+        assert "tests/test_classes.py::TestLoad::test_reaches_a_helper FAILED" in text
+        assert "ERROR at teardown of TestLoad.test_teardown_raises" in text
+        assert "cannot collect test class 'TestBuilt'" in text
+        assert "app/api/_lib.py:2: in load" in text

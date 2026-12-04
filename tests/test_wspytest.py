@@ -505,3 +505,294 @@ def test_a_report_prints_its_own_summary_line(ws):
     assert "=" not in str(report)  # the bare line, not the separator
     # and the terminal's rendering still centres that same line
     assert str(report) in render_report(report)
+
+
+# --------------------------------------------------------------------
+# test classes
+# --------------------------------------------------------------------
+
+CLASSES = (
+    "class TestScores:\n"  # 1
+    "    def test_ok(self):\n"
+    "        assert 1 + 1 == 2\n"
+    "\n"
+    "    def test_bad(self):\n"  # 5
+    "        assert 1 + 1 == 3, 'arithmetic moved'\n"
+    "\n"
+    "\n"
+    "class Helper:\n"
+    "    def test_not_a_test(self):\n"  # 10
+    "        assert False\n"
+    "\n"
+    "\n"
+    "def test_plain():\n"
+    "    assert Helper()\n"
+)
+
+
+def test_a_test_class_runs_its_methods_and_reports_each(ws):
+    write(ws, "tests/test_cls.py", CLASSES)
+    report = run_pytest(ws)
+
+    assert report.collected == 3
+    assert report.passed == 2
+    assert report.failed == 1
+    assert report.exit_code == 1
+    assert [o.name for o in report.outcomes] == [
+        "tests/test_cls.py::TestScores::test_ok",
+        "tests/test_cls.py::TestScores::test_bad",
+        "tests/test_cls.py::test_plain",
+    ]
+    bad = report.outcomes[1]
+    assert bad.status == "failed"
+    assert bad.line == 6
+    assert bad.traceback == (
+        "tests/test_cls.py:6: in test_bad\n"
+        "    assert 1 + 1 == 3, 'arithmetic moved'\n"
+        "E   AssertionError: arithmetic moved"
+    )
+
+
+def test_a_method_reads_as_pytest_names_it(ws):
+    write(ws, "tests/test_cls.py", CLASSES)
+    report = run_pytest(ws)
+    text = render_report(report, verbosity=1)
+    lines = text.splitlines()
+    assert any(
+        line.startswith("tests/test_cls.py::TestScores::test_ok PASSED")
+        for line in lines
+    )
+    assert any(
+        line.startswith("tests/test_cls.py::TestScores::test_bad FAILED")
+        for line in lines
+    )
+    assert _sep("TestScores.test_bad", "_") in lines
+    assert "tests/test_cls.py .F." in render_report(report)
+    long = render_report(report, tb="long")
+    # dedented to the def, as pytest shows a method
+    assert "\n    def test_bad(self):\n" in long
+    assert ">       assert 1 + 1 == 3, 'arithmetic moved'" in long
+
+
+def test_a_class_not_named_test_is_a_helper(ws):
+    """pytest collects ``Test*`` classes only; anything else is a
+    helper, and its ``test_*`` methods are its own business."""
+    write(ws, "tests/test_cls.py", CLASSES)
+    report = run_pytest(ws)
+    assert not any("Helper" in o.name for o in report.outcomes)
+
+
+def test_a_selector_picks_a_class_or_one_method(ws):
+    write(ws, "tests/test_cls.py", CLASSES)
+    report = run_pytest(ws, ["tests/test_cls.py::TestScores"])
+    assert report.collected == 2
+    report = run_pytest(ws, ["tests/test_cls.py::TestScores::test_ok"])
+    assert report.collected == 1
+    assert report.ok
+    from nontainer.wspytest import Options, run_options
+
+    assert run_options(ws, Options(keyword="TestScores")).collected == 2
+    assert run_options(ws, Options(keyword="ok")).collected == 1
+    report = run_pytest(ws, ["tests/test_cls.py::TestScores::test_nope"])
+    assert report.exit_code == 4
+    assert "TestScores::test_ok" in (report.collection_error or "")
+
+
+def test_each_method_gets_a_fresh_instance_and_the_setup_hooks(ws):
+    write(
+        ws,
+        "tests/test_hooks.py",
+        "LOG = []\n"
+        "\n"
+        "\n"
+        "class TestHooks:\n"
+        "    def setup_method(self, method):\n"
+        "        self.rows = [method.__name__]\n"
+        "\n"
+        "    def teardown_method(self):\n"
+        "        LOG.append(self.rows[0])\n"
+        "\n"
+        "    def test_one(self):\n"
+        "        self.rows.append(1)\n"
+        "        assert self.rows == ['test_one', 1]\n"
+        "\n"
+        "    def test_two(self):\n"
+        "        assert self.rows == ['test_two']\n"
+        "\n"
+        "\n"
+        "def test_teardown_ran_for_each():\n"
+        "    assert LOG == ['test_one', 'test_two']\n",
+    )
+    report = run_pytest(ws)
+    assert report.ok, [o.traceback for o in report.outcomes]
+    assert report.passed == 3
+
+
+def test_a_setup_or_teardown_that_raises_is_an_error(ws):
+    write(
+        ws,
+        "tests/test_hooks.py",
+        "class TestSetup:\n"
+        "    def setup_method(self):\n"
+        "        raise ValueError('no setup')\n"
+        "\n"
+        "    def test_never(self):\n"
+        "        assert False\n"
+        "\n"
+        "\n"
+        "class TestTeardown:\n"
+        "    def teardown_method(self, method):\n"
+        "        raise RuntimeError('no teardown')\n"
+        "\n"
+        "    def test_fine(self):\n"
+        "        assert True\n",
+    )
+    report = run_pytest(ws)
+    assert report.exit_code == 1
+    assert [(o.name.split("::", 1)[1], o.status, o.when) for o in report.outcomes] == [
+        ("TestSetup::test_never", "error", "setup"),
+        ("TestTeardown::test_fine", "passed", ""),
+        ("TestTeardown::test_fine", "error", "teardown"),
+    ]
+    assert report.outcomes[0].traceback == (
+        "tests/test_hooks.py:3: in setup_method\n"
+        "    raise ValueError('no setup')\n"
+        "E   ValueError: no setup"
+    )
+    text = render_report(report)
+    assert _sep("ERROR at setup of TestSetup.test_never", "_") in text
+    assert _sep("ERROR at teardown of TestTeardown.test_fine", "_") in text
+    assert "1 passed, 2 errors in " in text
+
+
+def test_a_test_class_with_an_init_is_reported_not_run(ws):
+    """pytest cannot build a class whose constructor takes arguments,
+    and warns that it skipped it; here that is an error, because its
+    tests would otherwise never run without a word."""
+    write(
+        ws,
+        "tests/test_init.py",
+        "class TestRows:\n"
+        "    def __init__(self, rows):\n"
+        "        self.rows = rows\n"
+        "\n"
+        "    def test_rows(self):\n"
+        "        assert False\n"
+        "\n"
+        "\n"
+        "class TestClient:\n"
+        "    def __init__(self, base):\n"
+        "        self.base = base\n"
+        "\n"
+        "\n"
+        "def test_ok():\n"
+        "    assert TestClient('x').base == 'x'\n",
+    )
+    report = run_pytest(ws)
+    assert report.exit_code == 1
+    assert report.passed == 1
+    assert report.errors == 1
+    err = report.outcomes[0]
+    assert err.name == "tests/test_init.py::TestRows"
+    assert err.line == 1
+    assert "cannot collect test class 'TestRows'" in (err.message or "")
+    assert "__init__" in (err.message or "")
+    # A Test* class with no tests hides nothing, and goes unremarked.
+    assert not any("TestClient" in o.name for o in report.outcomes)
+
+
+@pytest.mark.parametrize(
+    "source, phrase",
+    [
+        (
+            "import unittest\n\n\nclass TestRows(unittest.TestCase):\n"
+            "    def test_rows(self):\n        self.assertTrue(True)\n",
+            "unittest classes are not run here",
+        ),
+        (
+            "import unittest\n\n\nclass RowTests(unittest.TestCase):\n"
+            "    def test_rows(self):\n        self.assertTrue(True)\n",
+            "unittest classes are not run here",
+        ),
+        (
+            "from tests.shared import Contract\n\n\nclass TestRows(Contract):\n"
+            "    pass\n",
+            "derives from Contract, which this file does not define",
+        ),
+        (
+            "from dataclasses import dataclass\n\n\n@dataclass\nclass TestRows:\n"
+            "    def test_rows(self):\n        assert True\n",
+            "__init__ constructor",
+        ),
+        (
+            "class TestRows:\n    @classmethod\n    def setup_class(cls):\n"
+            "        pass\n\n    def test_rows(self):\n        assert True\n",
+            "setup_class is not run here",
+        ),
+    ],
+)
+def test_a_test_class_that_cannot_be_built_says_why(ws, source, phrase):
+    write(ws, "tests/test_rows.py", source)
+    report = run_pytest(ws)
+    refused = [o for o in report.outcomes if "::" in o.name]
+    assert len(refused) == 1, report.outcomes
+    assert refused[0].status == "error"
+    assert phrase in (refused[0].message or "")
+
+
+def test_a_method_asking_for_a_fixture_or_async_is_an_error(ws):
+    write(
+        ws,
+        "tests/test_m.py",
+        "class TestM:\n"
+        "    def test_needs(self, db):\n"
+        "        assert db\n"
+        "\n"
+        "    async def test_later(self):\n"
+        "        assert True\n"
+        "\n"
+        "    @staticmethod\n"
+        "    def test_static():\n"
+        "        assert True\n",
+    )
+    report = run_pytest(ws)
+    by_name = {o.name.split("::", 1)[1]: o for o in report.outcomes}
+    assert "fixture(s) not found: db." in (by_name["TestM::test_needs"].message or "")
+    assert "async" in (by_name["TestM::test_later"].message or "")
+    assert by_name["TestM::test_static"].status == "passed"
+
+
+def test_inherited_and_nested_tests_run_as_pytest_runs_them(ws):
+    write(
+        ws,
+        "tests/test_tree.py",
+        "class Base:\n"
+        "    def setup_method(self):\n"
+        "        self.kind = 'base'\n"
+        "\n"
+        "    def test_kind(self):\n"
+        "        assert self.kind\n"
+        "\n"
+        "\n"
+        "class TestChild(Base):\n"
+        "    def test_own(self):\n"
+        "        assert self.kind == 'base'\n"
+        "\n"
+        "    class TestInner:\n"
+        "        def test_deep(self):\n"
+        "            assert True\n"
+        "\n"
+        "\n"
+        "class TestOff:\n"
+        "    __test__ = False\n"
+        "\n"
+        "    def test_off(self):\n"
+        "        assert False\n",
+    )
+    report = run_pytest(ws)
+    assert report.ok, [o.traceback for o in report.outcomes]
+    assert [o.name.split("::", 1)[1] for o in report.outcomes] == [
+        "TestChild::test_kind",
+        "TestChild::test_own",
+        "TestChild::TestInner::test_deep",
+    ]

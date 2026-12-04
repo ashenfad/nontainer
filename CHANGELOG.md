@@ -33,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Inbox note ids are random tokens** rather than `n1`, `n2`, so they stay unique across processes.
 
 ### Fixed
+- **`ws-pytest` runs the methods of a `class Test*`**, which it skipped without a word: each on a fresh instance with `setup_method` / `teardown_method`, named `file::TestX::test_y`, and a class it cannot build (an `__init__`, a base defined elsewhere, a `unittest.TestCase`, `setup_class`) is reported as an error.
 - **Cancelling an async delegate run just as it began no longer wedges its job**: the cancel could free a run that had in fact started, which then took the next run's child handle and left that job running forever.
 
 ## 0.17.0 - 2026-11-30
