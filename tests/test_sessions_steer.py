@@ -750,3 +750,32 @@ def test_a_waiting_ask_ends_when_the_run_elsewhere_is_orphaned(store, parent):
     [answer] = out
     assert answer.status == "failed" and "stopped without answering" in answer.text
     assert "1. also the date" in answer.text
+
+
+def test_a_waiting_aask_holds_no_executor_thread(parent, store):
+    """With one thread in the loop's default executor, a wait parked
+    there would starve the async run, which needs it to start and land."""
+    import asyncio
+    import concurrent.futures
+
+    class Quick:
+        async def run(self, session, task, *, budget=None):
+            await asyncio.sleep(0.05)
+            return f"did {task}"
+
+    async def main():
+        asyncio.get_running_loop().set_default_executor(
+            concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        )
+        sessions = Sessions(parent, Quick())
+        try:
+            job = await sessions.aask("the report")
+            first = await asyncio.wait_for(
+                sessions.aask("also the date", resume=job.name, wait=True), 10
+            )
+            return job, first
+        finally:
+            await sessions.aclose()
+
+    job, answer = asyncio.run(main())
+    assert "did " in str(answer)

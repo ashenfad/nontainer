@@ -689,7 +689,7 @@ class Sessions:
         assert isinstance(job, Job)
         if not wait:
             return job
-        return await asyncio.to_thread(self._wait_job, job.name)
+        return await self._await_job(job.name)
 
     def list(self) -> list[Job]:
         """Every job this session has asked for, oldest first."""
@@ -2081,6 +2081,39 @@ class Sessions:
                 if self._closed:
                     return self.result(name)  # raises JobRunning
                 self._settled.wait(POLL)
+
+    async def _await_job(self, name: str) -> Answer:
+        """:meth:`_wait_job`, from a coroutine. It holds no thread while
+        it waits: an async run needs the loop's default executor to
+        start and to land, and a wait parked there for the job's whole
+        life could take the last thread it has."""
+        loop = asyncio.get_running_loop()
+        watched: "tuple[Future, asyncio.Future] | None" = None
+        while True:
+            self._reconcile()
+            row = self._ledger.rows().get(name)
+            if row is None or row.job.status != "running":
+                return self.result(name)
+            with self._lock:
+                future = self._futures.get(name)
+            if future is not None and not future.done():
+                if watched is None or watched[0] is not future:
+                    watched = (future, asyncio.wrap_future(future))
+                await asyncio.wait({watched[1]}, timeout=POLL)
+                continue
+            event = asyncio.Event()
+            watcher = (loop, event)
+            with self._lock:
+                if self._closed:
+                    return self.result(name)  # raises JobRunning
+                self._watchers.add(watcher)
+            try:
+                await asyncio.wait_for(event.wait(), POLL)
+            except asyncio.TimeoutError:
+                pass  # look again: a shared ledger's poll
+            finally:
+                with self._lock:
+                    self._watchers.discard(watcher)
 
     def _child_inbox(self, name: str) -> "Inbox | None":
         """Child ``name``'s shared inbox, where an ask to its running
