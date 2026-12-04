@@ -9,12 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - **`ask(resume=)` reaches a delegate that is still working** (#369): the task goes into the child's shared inbox as a principal note, its run reads it at the next tool result, and the answer covers both; one the run never reads starts the next run.
-- **`Job.asks` records the follow-ups asked of a job**, each `Ask` with what became of it: `sent`, `read`, `carried` or `unanswered`; the answer's provenance lists them.
+- **`Job.asks` records the follow-ups asked of a job**, each `Ask` with what became of it (`sent`, `read`, `carried` or `unanswered`) and the run that answers it; the answer's provenance lists them.
 - **`Inbox.retire(ids)` ends notes whatever their state** and returns each one's state before, so a producer can tell whether a note was read.
 
 ### Changed
 - **A note taken back ends `withdrawn`, not `settled`**: `withdraw` and `retire` leave an unread note in its own end state, kept and forgotten as a settled one is.
-- **A resume no longer discards an answer the parent has not heard**: the job goes on, and its next answer carries the earlier one; a cancel keeps such an answer as the cancelled job's.
+- **A resume no longer discards an answer the parent has not heard**: the job goes on, and its next answer carries the earlier one; a cancel keeps such an answer as the cancelled job's, and `Job.answer_kept` says so.
 - **A runner drives a child's turns with the child's own `ws.inbox()`**, where a parent's ask arrives by name; the conformance corpus now puts its notes by the session's name to hold a harness to it.
 - **Storage: an inbox with `withdrawn` rows, or a ledger whose jobs have asks or carried answers, can't be read by 0.18.x.**
 
