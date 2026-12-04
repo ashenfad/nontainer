@@ -172,7 +172,7 @@ it).
 *runs* against it. The contract has two capability flags, one optional
 capability object, two lifecycle methods and an optional reaper, two
 execution methods, two staging methods and one path mapper. Choosing and configuring one of the two that ship is the
-embedder's side, in the [API reference](api.md#executors).
+embedder's side, in the [API reference](api/runtime.md#executors).
 
 ```python
 supports_commands: bool

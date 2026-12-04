@@ -214,7 +214,7 @@ Under `commit="call"` every mutating tool call still commits,
 and the db commits its own trailing write, so the head at the next
 user message includes the conversation.
 
-**Under a turn** (`ws.turn`, see [the turn](api.md#nontainerturns--the-turn-and-what-it-streams)),
+**Under a turn** (`ws.turn`, see [the turn](api/conversation.md#nontainerturns--the-turn-and-what-it-streams)),
 the db commits nothing: its writes stay staged and the turn's end lands
 them in one commit, stamped `{"tool": "turn", "runs": {run_id:
 status}}` with the turn's status (`completed`, `cancelled`,

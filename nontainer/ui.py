@@ -268,7 +268,7 @@ def _materialize_one(
     """One value -> one workspace file. The sniff order is a THEMING
     hierarchy, most-declarative first: spec formats let the shell
     render (and theme) the artifact itself; html gives it partial say;
-    pixels give it none. See the adapter docs in docs/api.md.
+    pixels give it none. See the adapter docs in docs/api/adapters.md.
 
     The set is closed and there is no floor under it: a value no tier
     claims raises :class:`_NotRenderable`, and the caller turns that

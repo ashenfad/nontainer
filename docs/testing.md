@@ -19,7 +19,7 @@ test_app    a browser, a page, the app's own fetches
 This page is the human-readable twin of `ws-pytest --help` and
 `ws-vitest --help`. The host's half is `run_pytest(ws)` /
 `run_vitest(ws)`, each returning a
-[`TestReport`](api.md#unit-tests-ws-pytest-and-ws-vitest) — the run as
+[`TestReport`](api/apps.md#unit-tests-ws-pytest-and-ws-vitest) — the run as
 a record, and the thing the terminal text is a rendering of. The two
 verbs produce the same record, with `report.tool` telling them apart,
 so one consumer reads either.
