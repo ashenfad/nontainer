@@ -532,6 +532,9 @@ class Inbox:
         #: Notified after every change this object makes, so a
         #: :meth:`wait` in this process hears a put at once.
         self._news = threading.Condition()
+        #: The coroutines in :meth:`await_pending`: each one's loop and
+        #: the event a change sets, under :attr:`_news`.
+        self._watchers: set[tuple[Any, Any]] = set()
         self._beating = False
         self._beat_lock = threading.Lock()
 
@@ -619,6 +622,11 @@ class Inbox:
         finally:
             with self._news:
                 self._news.notify_all()
+                for loop, event in self._watchers:
+                    try:
+                        loop.call_soon_threadsafe(event.set)
+                    except RuntimeError:  # its loop has closed: nobody waits
+                        pass
 
     def _notes(self, rows: "Iterable[InboxRow]") -> list[Note]:
         """The notes behind ``rows``, in their order."""
@@ -714,11 +722,38 @@ class Inbox:
     async def await_pending(
         self, timeout: "float | None" = None, *, poll: float = 0.5
     ) -> "list[Note]":
-        """:meth:`wait`, from a coroutine: it waits on a thread, so the
-        loop is not blocked."""
+        """:meth:`wait`, from a coroutine. It waits on the loop rather than
+        on a thread, so cancelling it leaves nothing behind: a change
+        through this object sets an event it awaits, and a shared store
+        is read again every ``poll`` seconds."""
         import asyncio
 
-        return await asyncio.to_thread(self.wait, timeout, poll=poll)
+        loop = asyncio.get_running_loop()
+        deadline = None if timeout is None else loop.time() + timeout
+        while True:
+            event = asyncio.Event()
+            watcher = (loop, event)
+            # Watching before reading, so a put between the read and the
+            # await still sets the event.
+            with self._news:
+                self._watchers.add(watcher)
+            try:
+                found = self.pending()
+                if found:
+                    return found
+                left = None if deadline is None else deadline - loop.time()
+                if left is not None and left <= 0:
+                    return []
+                nap = left
+                if self.store.shared:
+                    nap = poll if left is None else min(left, poll)
+                try:
+                    await asyncio.wait_for(event.wait(), nap)
+                except asyncio.TimeoutError:
+                    pass  # look again: the deadline, or a shared store's poll
+            finally:
+                with self._news:
+                    self._watchers.discard(watcher)
 
     def withdraw(self, note_id: str) -> bool:
         """Drop a pending note; ``True`` when it was still pending.
