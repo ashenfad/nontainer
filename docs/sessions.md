@@ -34,7 +34,7 @@ sessions.take() -> list[tuple[str, Answer]]   # every answer not yet collected
 sessions.outstanding() -> list[str]  # running, or answered and not yet collected
 sessions.wait(timeout=None) -> list[str]   # blocks until an answer is waiting or none runs
 sessions.on_answer = fn              # fn(name, answer), once per recorded answer
-sessions.cancel(name) -> Job        # the answer is discarded; an async run is stopped
+sessions.cancel(name) -> Job        # the answer is discarded (an unheard earlier one is kept); an async run is stopped
 sessions.keep(name, *, kept=True) -> Job   # out of the retention sweep; kept=False puts it back
 sessions.base(name) -> str | None    # the commit it was forked from
 sessions.sweep(idle, *, min_age=3600, spare=()) -> list[str]   # the branches it took
@@ -303,14 +303,17 @@ hooks below, or an inbox the answers land in as notes (below). `cancel`
 means the answer will be discarded and the branch left as it is;
 nothing the helper does writes to the child's branch, so there is
 nothing to undo. A job that has already answered comes back unchanged.
+The one answer a cancel keeps is an earlier one the parent never heard
+(see [Asking a delegate that is still working](#asking-a-delegate-that-is-still-working)).
 
 `take()` is the collection point for an embedder that pushes: every
 answer that has landed and has not been collected, in landing order.
 It touches each job exactly as `result` does and marks it collected,
 and the two share that one mark — an embedder that reads answers
 between turns and takes them mid-turn never hands the same answer over
-twice. A cancelled job never appears, since its answer was discarded,
-and an expired one drops out with its branch; a delegate asked again
+twice. A cancelled job appears only with an earlier answer it kept
+(`Job.answer_kept`), since its own answer was discarded, and an expired
+one drops out with its branch; a delegate asked again
 (`resume`) lands a new answer and appears again.
 
 The helper says when an answer lands; what the parent does about it
@@ -325,7 +328,8 @@ is the embedder's. Ways to hear it, none of them polling:
   did. An answer a `resume` has
   replaced by then is still reported, since it was recorded. A
   cancelled job's answer is discarded rather than recorded, so it calls
-  nothing, and a hook that
+  nothing, unless the job kept an earlier answer the parent had not
+  heard: that one is reported as the cancel records it. A hook that
   raises is logged without touching the job. It is the place to start
   the parent's next turn when nobody is talking to it.
 - **`wait(timeout=None)`** blocks until an answer is waiting to be
@@ -512,8 +516,10 @@ arrives as any answer does (`on_answer`, `take`, `answer_notes`, an
 inbox note), once, however many helpers notice. The branch holds
 whatever the run got done, and `ask(resume=name)` gives it a new turn
 there; nothing replays the lost run. A helper never orphans its own
-runs, and a child whose run another helper holds cannot be resumed
-until that run ends, cancelled or not. `beat_every` must be positive
+runs. A child whose run another helper holds takes no new run until
+that one ends, cancelled or not; an `ask(resume=)` meanwhile goes into
+that run through the child's shared inbox, as one to a run here does,
+unless the run was cancelled, when it is refused. `beat_every` must be positive
 and shorter than `orphan_after`, or `Sessions` raises `ValueError`.
 
 The lease is also a fencing token. A run lands its answer only while
