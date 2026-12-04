@@ -219,6 +219,11 @@ KEY_PREFIX = "__nontainer_inbox__/"
 _PENDING = "pending"
 _DELIVERED = "delivered"
 _SETTLED = "settled"
+_WITHDRAWN = "withdrawn"
+
+#: The states a note is done in: nothing delivers it again, and it is
+#: forgotten as :data:`SETTLED_TTL` says.
+_DONE = (_SETTLED, _WITHDRAWN)
 
 
 def _mint(prefix: str) -> str:
@@ -237,7 +242,7 @@ def _check_id(note_id: Any) -> str:
     return note_id
 
 
-RowState = Literal["pending", "delivered", "settled"]
+RowState = Literal["pending", "delivered", "settled", "withdrawn"]
 
 
 @dataclass
@@ -250,7 +255,7 @@ class InboxRow:
     """The note's id."""
 
     state: RowState
-    """``pending``, ``delivered`` or ``settled``."""
+    """``pending``, ``delivered``, ``settled`` or ``withdrawn``."""
 
     attempt: str | None
     """The attempt a delivered note belongs to; ``None`` otherwise."""
@@ -261,7 +266,7 @@ class InboxRow:
 
     named: bool
     """Whether its producer chose the id, which then outlives settling
-    for :data:`SETTLED_TTL`."""
+    or withdrawal for :data:`SETTLED_TTL`."""
 
     def encode(self) -> list[Any]:
         return [self.id, self.state, self.attempt, self.at, self.named]
@@ -452,7 +457,9 @@ class Inbox:
     **Settled** is done — the turn that carried the note completed, so
     nothing will redeliver it. :meth:`settle` and :meth:`requeue` are
     the two ways out of the middle state, and the adapter binds them to
-    the run's own boundaries.
+    the run's own boundaries. A pending note can also end
+    **withdrawn**, taken back unread (:meth:`withdraw`, :meth:`retire`),
+    which is how a reader tells "nobody read it" from "read and done".
 
     A delivery belongs to an **attempt**: one try at a turn. Each inbox
     object has a current one (:attr:`attempt`), which :meth:`drain`,
@@ -602,7 +609,7 @@ class Inbox:
             now = time.time()
             keep: list[InboxRow] = []
             for row in rows:
-                if row.state == _SETTLED and (not row.named or now - row.at >= ttl):
+                if row.state in _DONE and (not row.named or now - row.at >= ttl):
                     removed.add(row.id)
                 else:
                     keep.append(row)
@@ -652,7 +659,8 @@ class Inbox:
         ``id`` lets the producer name the note, so that a retry after a
         lost acknowledgment does not queue it twice: putting an id that
         is already here returns that note, in whatever state it is in.
-        A settled note's id is remembered for ``settled_ttl``. The same
+        A settled or withdrawn note's id is remembered for
+        ``settled_ttl``, so a retry does not bring it back. The same
         id with different text, kind, label or job is a different note,
         and is refused with ``ValueError``.
         """
@@ -756,14 +764,15 @@ class Inbox:
                     self._watchers.discard(watcher)
 
     def withdraw(self, note_id: str) -> bool:
-        """Drop a pending note; ``True`` when it was still pending.
+        """Take back a pending note; ``True`` when it was still pending.
 
         ``False`` means it is already on its way to the model or was
         never here — delivery cannot be taken back, so a caller that
         wants the note gone learns that it is too late rather than
-        being told it worked. A withdrawn note whose id its producer
-        chose counts as settled, so a retry of its ``put`` does not
-        bring it back.
+        being told it worked. The note ends ``withdrawn``, kept and
+        forgotten as a settled one is: a note whose id its producer
+        chose is remembered for ``settled_ttl``, so a retry of its
+        ``put`` does not bring it back.
         """
 
         def decide(
@@ -771,9 +780,43 @@ class Inbox:
         ) -> tuple[bool, dict[str, Note], set[str]]:
             for row in rows:
                 if row.id == note_id and row.state == _PENDING:
-                    row.state, row.attempt, row.at = _SETTLED, None, time.time()
+                    row.state, row.attempt, row.at = _WITHDRAWN, None, time.time()
                     return True, {}, set()
             return False, {}, set()
+
+        return self._change(decide)
+
+    def retire(self, ids: "Iterable[str]") -> "dict[str, RowState]":
+        """End these notes whatever state they are in; returns each one's
+        state before, by id.
+
+        A pending note ends ``withdrawn``, since nobody read it; a
+        delivered one ends ``settled``, since someone did. One already
+        done stays as it is. Either way the note is finished for good:
+        no :meth:`recover`, :meth:`requeue` or drain brings it back,
+        which is what a producer needs when the reader it meant the note
+        for is gone and another may yet come along. The state before
+        says whether the note was read. An id the inbox does not hold is
+        left out of the result.
+        """
+        wanted = set(ids)
+        if not wanted:
+            return {}
+
+        def decide(
+            rows: list[InboxRow], read: Read
+        ) -> tuple[dict[str, RowState], dict[str, Note], set[str]]:
+            now = time.time()
+            before: dict[str, RowState] = {}
+            for row in rows:
+                if row.id not in wanted:
+                    continue
+                before[row.id] = row.state
+                if row.state == _PENDING:
+                    row.state, row.attempt, row.at = _WITHDRAWN, None, now
+                elif row.state == _DELIVERED:
+                    row.state, row.attempt, row.at = _SETTLED, None, now
+            return before, {}, set()
 
         return self._change(decide)
 

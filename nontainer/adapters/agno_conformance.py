@@ -48,6 +48,7 @@ except ImportError:  # agno before 2.6
 
 from ..compaction import Fold
 from ..conformance.runner import Clock, RunView
+from ..errors import NotSupportedError
 from ..inbox import Inbox, Note, split
 from ..turns import (
     Compacted,
@@ -156,6 +157,16 @@ class ScriptedModel(Model):
         return response
 
 
+def _session_inbox(ws: Workspace) -> Inbox:
+    """The session's own shared inbox, the one a parent's ask and every
+    other process reach by its name; a private one only for a workspace
+    with no store to share one."""
+    try:
+        return ws.inbox()
+    except NotSupportedError:
+        return Inbox()
+
+
 class AgnoSession:
     """One session's workspace, driven by agno."""
 
@@ -168,7 +179,8 @@ class AgnoSession:
     ) -> None:
         self.ws = ws
         self.sessions = sessions
-        self.inbox = Inbox(on_delivered=self._delivered)
+        self.inbox = _session_inbox(ws)
+        self.inbox.on_delivered = self._delivered
         self.db = KvgitSessionDb(ws)
         self.tk = WorkspaceTools(
             ws, session_db=self.db, inbox=self.inbox, sessions=sessions

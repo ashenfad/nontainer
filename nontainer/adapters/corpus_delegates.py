@@ -84,7 +84,11 @@ class CorpusDelegates:
         script = self.scenario.delegates.get(name, Delegate())
         child = self.store.open(session)
         holder: dict[str, Any] = {}
-        clock = Clock(lambda step: self.fire(step, holder["session"], holder["helper"]))
+        clock = Clock(
+            lambda step: self.fire(
+                step, holder["session"], holder["helper"], name=session
+            )
+        )
         clock.load(script.steps)
         helper = self.helper(child)
         opened = self.harness.open(child, clock, sessions=helper)  # type: ignore[call-arg]
@@ -116,12 +120,16 @@ class CorpusDelegates:
             )
         return settled.text
 
-    def fire(self, step: EventStep, session: HarnessSession, helper: Any) -> None:
-        """An outside event, for a session whose helper is ``helper``."""
+    def fire(
+        self, step: EventStep, session: HarnessSession, helper: Any, *, name: str
+    ) -> None:
+        """An outside event, for session ``name``, whose helper is
+        ``helper``."""
         if step.what == "cancel":
             session.cancel()
         elif step.what == "queue_note":
-            session.inbox.put(step.text)
+            # By name, as a parent's ask reaches its running delegate.
+            self.store.inbox(name).put(step.text)
         elif step.what == "delegate_answers":
             self.answer(helper, step.text)
         else:  # pragma: no cover - the format refuses others

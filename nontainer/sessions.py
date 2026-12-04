@@ -75,6 +75,7 @@ from .errors import (
     BranchExpired,
     CommitNotFoundError,
     JobRunning,
+    NotSupportedError,
     SessionsError,
     WorkspaceError,
 )
@@ -88,7 +89,14 @@ from .ledger import (
     MemoryLedgerStore,
     ReadAnswers,
 )
-from .protocol import SESSION_ID_RE, Answer, AsyncSessionRunner, Job, SessionRunner
+from .protocol import (
+    SESSION_ID_RE,
+    Answer,
+    Ask,
+    AsyncSessionRunner,
+    Job,
+    SessionRunner,
+)
 
 if TYPE_CHECKING:
     from .inbox import Inbox, Note
@@ -130,6 +138,11 @@ _ANIMALS = (
     "jackal koala lemur lynx magpie marten mole narwhal otter owl panda "
     "puffin quail raven seal shrew stoat tapir tiger walrus wombat"
 ).split()
+
+
+class _InFlight(SessionsError):
+    """A run took the child between a resume's look and its install: the
+    ask goes back to sending its task to that run."""
 
 
 def pet_name(rng: "random.Random | None" = None) -> str:
@@ -217,7 +230,9 @@ class Sessions:
     replaced by then is still reported: it was recorded. It is how an
     embedder hears that an answer landed without polling — to start
     the parent's next turn, say, when nobody is talking to it. A cancelled job's answer
-    is discarded rather than recorded, so it calls nothing. The hook
+    is discarded rather than recorded, so it calls nothing, unless the
+    job kept an earlier answer the parent had not heard: that one is
+    reported as the cancel records it. The hook
     may also be set after construction; one that raises is logged and
     the job is unaffected. :meth:`wait` is the same news for a caller
     that would rather block for it.
@@ -352,6 +367,12 @@ class Sessions:
         #: the lock, when :attr:`_settled` is notified.
         self._watchers: set[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = set()
         self._closed = False
+        #: Each child's shared inbox, opened on first use: where an ask
+        #: to its running delegate goes.
+        self._inboxes: dict[str, Inbox] = {}
+        #: The runner and budget each run was started with, by token, so
+        #: the run that carries its unread asks starts the same way.
+        self._run_args: dict[int, tuple[Any, Any]] = {}
         #: Set once the close that set :attr:`_closed` has joined the
         #: workers and released the child handles; a later close waits
         #: for it.
@@ -475,11 +496,30 @@ class Sessions:
         has: the same branch with its conversation kept, and no second
         fork. Everything that belongs to the CHILD carries over — where
         it was forked from, its base, whether it is kept — and only the
-        run is new. A child answers ONE task at a time: a run still in
-        flight refuses the next one rather than sharing the child with
-        it, and a cancelled run is in flight until its runner stops,
-        since cancel discards an answer without interrupting the
-        embedder's loop.
+        run is new.
+
+        A child runs one task at a time, so a resume of a child whose
+        run is still in flight goes INTO that run: ``task`` is put into
+        the child's shared inbox (``store.inbox(child)``) as a note from
+        its principal, recorded on the job (:attr:`Job.asks`), and the
+        run's :class:`Job` is returned. The delegate reads it at its next
+        tool result, and the answer it gives covers both. A note the run
+        never reads is taken back when it lands and starts the next run,
+        with every other unread ask; a store with no shared inbox records
+        the ask alone, and the next run takes it. Options that shape a
+        new run (``paths``, ``inherit``, ``fork_from``, ``budget``,
+        ``runner``) are refused then, and so is an ask to a cancelled run
+        still stopping, whose answer will be discarded.
+
+        A resume of a job whose answer has not been heard yet (not
+        collected, its note not delivered) goes on with the JOB: its
+        first task stays, ``task`` is recorded as a carried ask, and the
+        unheard answer is kept and carried by the answer the job ends
+        with. The parent cannot tell whether its ask reached a run or
+        just missed one, so no resume loses an answer it has not seen.
+        One after the answer was heard starts a new job on the child.
+        With ``wait=True`` the call blocks until the job stops running,
+        through every run that goes on with it.
 
         ``runner`` runs this job in place of the helper's own, here and
         for this run only: a job of a different kind (a task's typed
@@ -496,6 +536,54 @@ class Sessions:
         """
         self._check_open()
         self._reconcile()
+        options = dict(
+            name=name,
+            paths=paths,
+            inherit=inherit,
+            fork_from=fork_from,
+            budget=budget,
+            runner=runner,
+        )
+        if resume is not None:
+            return self._ask_resume(task, resume, wait=wait, options=options)
+        return self._ask(task, resume=None, wait=wait, **options)
+
+    def _ask_resume(
+        self, task: str, resume: str, *, wait: bool, options: dict[str, Any]
+    ) -> "Job | Answer":
+        """:meth:`ask` with ``resume``: into the run in flight on the
+        child when there is one, else a run of its own. A run may start
+        or land between the two looks, so each defers to the other a
+        bounded number of times."""
+        shaping = [
+            key
+            for key in ("paths", "inherit", "fork_from", "budget", "runner")
+            if options[key] is not None
+        ]
+        for _ in range(_MINT_TRIES):
+            sent = self._send(task, resume, wait=wait, shaping=shaping)
+            if sent is not None:
+                return sent
+            try:
+                return self._ask(task, resume=resume, wait=wait, **options)
+            except _InFlight:
+                continue
+        raise SessionsError(self._still_running(resume))
+
+    def _ask(
+        self,
+        task: str,
+        *,
+        name: str | None,
+        paths: "Iterable[str] | str | None",
+        inherit: 'Literal["full", "fresh"] | None',
+        fork_from: "str | Any | None",
+        resume: str | None,
+        wait: bool,
+        budget: Any,
+        runner: "SessionRunner | AsyncSessionRunner | None",
+    ) -> "Job | Answer":
+        """:meth:`ask` once it is known to start a run of its own."""
         runner = self._runner if runner is None else runner
         if _is_async(runner):
             self._adopt(self._given_loop or _running_loop())
@@ -570,8 +658,7 @@ class Sessions:
                     pass
             raise
         if wait:
-            future.result()  # _work resolves every failure into an Answer
-            return self.result(child_name)
+            return self._wait_job(child_name)
         return job
 
     async def aask(
@@ -587,10 +674,7 @@ class Sessions:
         assert isinstance(job, Job)
         if not wait:
             return job
-        with self._lock:
-            future = self._futures[job.name]
-        await asyncio.wrap_future(future)
-        return self.result(job.name)
+        return await asyncio.to_thread(self._wait_job, job.name)
 
     def list(self) -> list[Job]:
         """Every job this session has asked for, oldest first."""
@@ -673,12 +757,11 @@ class Sessions:
         :meth:`result` does, and marks it collected, so an answer is
         taken once — by one caller, however many helpers share the
         ledger. A job whose delegate is asked again (``resume``)
-        records a new answer and appears again — and a resume DISCARDS
-        the previous answer, exactly as it does for ``result``: a job
-        resumed before its answer was read has nothing to take until
-        the new one lands. A cancelled job never appears, since its
-        answer was discarded, and an expired one drops out with its
-        branch.
+        records a new answer and appears again. A job resumed before its
+        answer was read has nothing to take until the job's next answer
+        lands, and that one carries the earlier. A cancelled job appears
+        only with an earlier answer it kept (see :meth:`cancel`), and an
+        expired one drops out with its branch.
         """
         self._reconcile()
         states = self._note_states()
@@ -877,24 +960,33 @@ class Sessions:
     def cancel(self, name: str) -> Job:
         """Stop caring about job ``name``; returns the job.
 
-                A synchronous runner that is already working cannot be
-                interrupted — it is the embedder's loop, and nontainer has no
-                handle on it — so cancel means this: the answer will be
-                DISCARDED when it arrives, and the child's branch is left as it
-                is. An async runner's run is a task on the helper's loop, and
-                cancel also stops it; its branch is free once the run has ended,
-                a moment later. Either way nothing is committed for it and
-                nothing is deleted; ``ws-git diff <name>`` still shows whatever
-                it managed to do.
+        A synchronous runner that is already working cannot be
+        interrupted — it is the embedder's loop, and nontainer has no
+        handle on it — so cancel means this: the answer will be
+        DISCARDED when it arrives, and the child's branch is left as it
+        is. An async runner's run is a task on the helper's loop, and
+        cancel also stops it; its branch is free once the run has ended,
+        a moment later. Either way nothing is committed for it and
+        nothing is deleted; ``ws-git diff <name>`` still shows whatever
+        it managed to do.
 
         Cancelling and recording an answer are one state transition, taken
-                under one lock, so a cancel either wins outright — the answer is
-                dropped — or finds a job that has already answered and returns
-                it unchanged. There is nothing to undo in the second case: the
-                helper writes nothing to the child's branch either way.
+        under one lock, so a cancel either wins outright — the answer is
+        dropped — or finds a job that has already answered and returns
+        it unchanged. There is nothing to undo in the second case: the
+        helper writes nothing to the child's branch either way.
+
+        Follow-ups sent to the run and not yet answered are left
+        unanswered (:attr:`Job.asks`), and their notes taken back. An
+        earlier answer the job was carrying, one the parent never heard,
+        is finished work and is not discarded: it becomes the cancelled
+        job's answer, with what was left unanswered after it, and
+        :meth:`result`, :meth:`take` and the inbox hand it over as they
+        hand over any answer.
         """
         self._reconcile()
         now = time.time()
+        states = self._settle_priors(self._resolve(name, self._ledger.rows()))
 
         def stop(rows: dict[str, JobRow], read: ReadAnswers) -> Any:
             key = self._resolve(name, rows)
@@ -902,15 +994,43 @@ class Sessions:
             if row is None:
                 raise SessionsError(self._unknown(key, rows))
             if row.job.status != "running":
-                return (key, row.job, False), {}, set()
-            job = replace(row.job, status="cancelled", finished=now)
-            rows[key] = replace(row, job=job)
-            return (key, job, True), {}, set()
+                return (key, row.job, False, [], None), {}, set()
+            asks, unanswered = _leave_unanswered(row.job.asks)
+            job = replace(row.job, status="cancelled", finished=now, asks=asks)
+            carried = _unheard_priors(key, row.prior, states, read)
+            if not carried:
+                rows[key] = replace(row, job=job, prior=())
+                return (key, job, True, unanswered, None), {}, set(row.prior)
+            # Answers the parent never heard are finished work: they stay
+            # as the job's answer, kept under the run in flight, whose own
+            # landing finds the job cancelled and writes nothing.
+            kept = _kept_on_cancel(carried, asks, unanswered)
+            job = replace(
+                job,
+                ref=kept.ref,
+                changed=dict(kept.changed),
+                uncommitted=kept.uncommitted,
+            )
+            rows[key] = replace(
+                row,
+                job=job,
+                answered=True,
+                uncollected=True,
+                noted=False,
+                prior=(),
+            )
+            return (
+                (key, job, True, unanswered, kept),
+                {row.run: kept},
+                set(row.prior),
+            )
 
         with self._lock:
-            name, job, stopped = self._ledger.change(stop)
+            name, job, stopped, unanswered, kept = self._ledger.change(stop)
             if not stopped:
                 return job
+            if kept is not None and self._inbox is not None:
+                self._post(name, self._ledger.rows()[name].run, kept)
             self._notify_locked()
             future = self._futures.get(name)
             token = self._busy.get(name)
@@ -922,6 +1042,9 @@ class Sessions:
                 # the run is marked, under the lock it begins under, and
                 # returns at once when it starts.
                 self._stillborn.add(token)
+        self._retire(name, [ask.id for ask in unanswered])
+        if kept is not None:
+            self._tell(name, kept)
         if stillborn:
             self._stop_unbegun(name, token)
             return job
@@ -1284,29 +1407,54 @@ class Sessions:
     def _orphan_lapsed(self) -> "list[tuple[str, Answer]]":
         """Mark every lapsed run orphaned; the answers recorded for them."""
         now = time.time()
-        if not any(self._lapsed(row, now) for row in self._ledger.rows().values()):
+        lapsed = [
+            name for name, row in self._ledger.rows().items() if self._lapsed(row, now)
+        ]
+        if not lapsed:
             return []
+        states = None
+        for name in lapsed:
+            states = self._settle_priors(name)
 
         def orphan(rows: dict[str, JobRow], read: ReadAnswers) -> Any:
             found: list[tuple[str, Answer]] = []
             added: dict[str, Answer] = {}
+            gone: set[str] = set()
+            left: list[tuple[str, list[Ask]]] = []
             for name, row in rows.items():
                 if not self._lapsed(row, now):
                     continue
-                answer = _orphan_answer(name, row)
+                asks, unanswered = _leave_unanswered(row.job.asks)
+                answer, dropped = _fold(
+                    name,
+                    row.prior,
+                    states,
+                    read,
+                    _orphan_answer(name, row, unanswered),
+                    asks,
+                )
                 rows[name] = replace(
                     row,
-                    job=replace(row.job, status="orphaned", finished=now),
+                    job=replace(row.job, status="orphaned", finished=now, asks=asks),
                     answered=True,
                     uncollected=True,
                     noted=False,
                     owner=None,
+                    prior=(),
                 )
                 added[row.run] = answer
+                gone |= dropped
                 found.append((name, answer))
-            return found, added, set()
+                left.append((name, unanswered))
+            return (found, left), added, gone
 
-        return self._ledger.change(orphan)
+        found, left = self._ledger.change(orphan)
+        # Recorded unanswered first, then taken back: the dead run may
+        # live on and read a note at a tool result, and must not get one
+        # requeued to it when its delivery lease lapses.
+        for name, unanswered in left:
+            self._retire(name, [ask.id for ask in unanswered])
+        return found
 
     def _post_unnoted(self) -> bool:
         """Put every uncollected answer the inbox lacks into it; whether
@@ -1334,7 +1482,7 @@ class Sessions:
 
     def _sync_collected(self) -> None:
         """Mark collected the answers whose notes have settled (a turn
-        read them and ended) or are gone, and touch their jobs then:
+        read them and ended), were withdrawn, or are gone, and touch their jobs then:
         retention is an idle TTL from when the caller last dealt with a
         job, and receiving its answer is dealing with it."""
         if self._inbox is None:
@@ -1349,7 +1497,9 @@ class Sessions:
             note = notes.get(_note_id(name, row.run))
             if note is None:
                 done[name] = (row.run, now)
-            elif note.state == "settled":
+            elif note.state in ("settled", "withdrawn"):
+                # Read and done, or taken back: the caller took the
+                # answer another way (``take``, ``result``).
                 done[name] = (row.run, note.at)
         if not done:
             return
@@ -1603,15 +1753,25 @@ class Sessions:
         gone creates it again; once the run is installed no sweep takes
         it, and a child a sweep got to first is refused before anything
         is opened.
+
+        A resume of a job whose answer has not been heard yet (landed,
+        not collected, its note not yet delivered) does not discard that
+        answer: the job goes on. Its first task stays, the new one is
+        recorded as a carried ask, and the answer is kept as a prior,
+        folded into the answer the job ends with. The parent cannot tell
+        whether its ask reached a run that had just landed, so no
+        resume may lose an answer it has not seen.
         """
         name = job.name
+        prompt = job.task
+        states = self._note_states()
         with self._lock:
             # Open is checked again here, in the section that installs
             # the run: an ask that passed the first check while a close
             # began must not start a run the close will not wait for.
             self._check_open()
             if name in self._busy:
-                raise SessionsError(self._still_running(name))
+                raise _InFlight(self._still_running(name))
             token = self._token + 1
             run = self._run_id(token)
             now = time.time()
@@ -1619,13 +1779,42 @@ class Sessions:
             def install(rows: dict[str, JobRow], read: ReadAnswers) -> Any:
                 current = rows.get(name)
                 if self._elsewhere(current, now):
-                    raise SessionsError(self._still_running(name))
+                    raise _InFlight(self._still_running(name))
                 # Checked again here, in the change that installs the run:
                 # a sweep, here or in another helper, may have expired the
                 # child since the resume looked, and be deleting its branch.
                 if resuming and (current is None or current.job.status == "expired"):
                     raise BranchExpired(self._swept(name))
                 installed, at, src = job, base, source
+                previous = None if current is None else replace(current)
+                if (
+                    resuming
+                    and current is not None
+                    and self._unheard(name, current, states, pending_only=True)
+                ):
+                    installed = replace(
+                        current.job,
+                        status="running",
+                        ref=None,
+                        finished=None,
+                        changed={},
+                        uncommitted=False,
+                        touched=now,
+                        asks=(
+                            *current.job.asks,
+                            Ask(_ask_id(run), job.task, "carried", now),
+                        ),
+                    )
+                    rows[name] = JobRow(
+                        installed,
+                        run,
+                        base=current.base,
+                        source=current.source,
+                        owner=self._owner,
+                        beat=now,
+                        prior=(*current.prior, current.run),
+                    )
+                    return (installed, current.base, previous, set(), True), {}, set()
                 if resuming and current is not None:
                     installed = replace(
                         job,
@@ -1637,18 +1826,17 @@ class Sessions:
                 # resumed job has nothing to take until the new one lands.
                 # A resume removes it once its child is open, so a failed
                 # open can put the row back whole.
-                gone = (
-                    {current.run} if current is not None and current.answered else set()
-                )
-                previous = None if current is None else replace(current)
+                gone = set(current.prior) if current is not None else set()
+                if current is not None and current.answered:
+                    gone.add(current.run)
                 rows[name] = JobRow(
                     installed, run, base=at, source=src, owner=self._owner, beat=now
                 )
                 if resuming:
-                    return (installed, at, previous, gone), {}, set()
-                return (installed, at, previous, set()), {}, gone
+                    return (installed, at, previous, gone, False), {}, set()
+                return (installed, at, previous, set(), False), {}, gone
 
-            job, base, previous, stale = self._ledger.change(install)
+            job, base, previous, stale, continued = self._ledger.change(install)
             if child is None:
                 try:
                     child = self._reopen(name)
@@ -1657,32 +1845,22 @@ class Sessions:
                     raise
             if stale:
                 self._ledger.change(partial(_drop_runs, stale))
-                if previous is not None and previous.noted:
-                    # The previous answer is discarded, so its note too,
-                    # if it has not been delivered yet.
-                    self._withdraw(name, previous.run)
+            if previous is not None and previous.noted and (stale or continued):
+                # Discarded, or kept as a prior the job's answer carries:
+                # either way its note is not to be delivered too, if it
+                # has not been yet. The prior was recorded first, so a
+                # crash between the two loses nothing.
+                self._withdraw(name, previous.run)
             self._token = token
             self._busy[name] = token
             self._children[token] = child
-            # Scheduled in the same section, so a cancel never finds the
-            # branch reserved without the run's future: both only
-            # schedule, and the run itself starts by waiting on this lock.
             runner = self._runner if runner is None else runner
             try:
-                if _is_async(runner):
-                    assert self._loop is not None
-                    self._async_runs.add(token)
-                    future = asyncio.run_coroutine_threadsafe(
-                        self._awork(name, job.task, budget, token, runner, base),
-                        self._loop,
-                    )
-                else:
-                    future = self._pool.submit(
-                        self._work, name, job.task, budget, token, runner, base
-                    )
+                future = self._schedule_locked(
+                    name, prompt, budget, token, runner, base
+                )
             except BaseException:
                 self._children.pop(token, None)
-                self._async_runs.discard(token)
                 self._release_locked(name, token)
                 self._drop_lease(name, token)
                 if resuming:
@@ -1691,16 +1869,229 @@ class Sessions:
                     except Exception:  # noqa: BLE001 - the refusal wins
                         pass
                 raise
-            self._futures[name] = future
         return job, future
+
+    def _schedule_locked(
+        self,
+        name: str,
+        prompt: str,
+        budget: Any,
+        token: int,
+        runner: Any,
+        base: str | None,
+    ) -> Future:
+        """Put run ``token`` on a worker, or on the loop for an async
+        runner; under the lock, in the section that reserved its branch,
+        so a cancel never finds the branch reserved without the run's
+        future: both only schedule, and the run itself starts by waiting
+        on this lock."""
+        self._run_args[token] = (runner, budget)
+        try:
+            if _is_async(runner):
+                assert self._loop is not None
+                self._async_runs.add(token)
+                future = asyncio.run_coroutine_threadsafe(
+                    self._awork(name, prompt, budget, token, runner, base),
+                    self._loop,
+                )
+            else:
+                future = self._pool.submit(
+                    self._work, name, prompt, budget, token, runner, base
+                )
+        except BaseException:
+            self._run_args.pop(token, None)
+            self._async_runs.discard(token)
+            raise
+        self._futures[name] = future
+        return future
 
     def _still_running(self, name: str) -> str:
         """Why a branch cannot take a task yet."""
         return (
-            f"a run on {name!r} is still finishing; ask again on a later turn. "
-            "A delegate does one task at a time, and a runner already working "
-            "cannot be interrupted (sessions list shows what is outstanding)"
+            f"a run on {name!r} kept starting and landing while this ask tried "
+            "to reach it; ask again in a moment (sessions list shows where it "
+            "stands)"
         )
+
+    def _in_flight(self, name: str, row: JobRow | None) -> bool:
+        """Whether a run drives ``name`` now, here or in another helper.
+        Not what the job's status says: ``cancel`` marks a job cancelled
+        at once, and a runner it cannot interrupt goes on driving the
+        child."""
+        with self._lock:
+            return name in self._busy or self._elsewhere(row, time.time())
+
+    def _send(
+        self, task: str, resume: str, *, wait: bool, shaping: "list[str]"
+    ) -> "Job | Answer | None":
+        """Send ``task`` to the run in flight on ``resume``; ``None`` when
+        no run is in flight, and the ask starts one of its own.
+
+        The note goes into the child's inbox first and the ask is
+        recorded on the job second, in a change that checks the same run
+        is still in flight: a note then always exists by the time anyone
+        takes it back, so "not put yet" never reads as "read". When the
+        record fails, the note is taken back with ``retire``, and its
+        state before says what happened to it: unread, the ask goes to
+        whatever is current; read, the run that landed covers it.
+        """
+        rows = self._ledger.rows()
+        name = self._resolve(resume, rows)
+        for _ in range(_MINT_TRIES):
+            row = rows.get(name)
+            if row is None or not self._in_flight(name, row):
+                return None
+            if row.job.status == "cancelled":
+                raise SessionsError(self._cancelled_in_flight(name))
+            if row.job.status != "running":
+                return None
+            if shaping:
+                raise SessionsError(
+                    f"{name} is still working, so this ask goes into its current "
+                    f"run, and {', '.join(shaping)} would shape a new run there "
+                    "is none of: leave it out, or ask again once it has answered"
+                )
+            run = row.run
+            ask_id = _ask_id(run)
+            inbox = self._child_inbox(name)
+            if inbox is not None:
+                inbox.put(
+                    task,
+                    id=ask_id,
+                    kind="principal",
+                    label=(
+                        f"session {self._ws.session}, which delegated this task to you"
+                    ),
+                )
+            now = time.time()
+
+            def record(rows: dict[str, JobRow], read: ReadAnswers) -> Any:
+                row = rows.get(name)
+                if row is None or row.run != run:
+                    return ("landed", None), {}, set()
+                if row.job.status == "cancelled":
+                    return ("cancelled", None), {}, set()
+                if row.job.status == "orphaned":
+                    return ("orphaned", None), {}, set()
+                if row.job.status != "running":
+                    return ("landed", None), {}, set()
+                job = replace(
+                    row.job,
+                    asks=(*row.job.asks, Ask(ask_id, task, "sent", now)),
+                    touched=now,
+                )
+                rows[name] = replace(row, job=job)
+                return ("sent", job), {}, set()
+
+            with self._lock:
+                outcome, job = self._ledger.change(record)
+            if outcome == "sent":
+                return self._wait_job(name) if wait else job
+            before = self._retire(name, [ask_id]).get(ask_id) if inbox else None
+            if outcome == "cancelled":
+                raise SessionsError(self._cancelled_in_flight(name))
+            rows = self._ledger.rows()
+            if outcome == "landed" and before in ("delivered", "settled"):
+                # The run that just landed read it, and its answer, which
+                # the job's answer carries, covers it.
+                return self._wait_job(name) if wait else rows[name].job
+            # Nobody read it (or a run that died did, which answers
+            # nothing): ask again, into whatever is current now.
+        raise SessionsError(self._still_running(name))
+
+    def _cancelled_in_flight(self, name: str) -> str:
+        """Why an ask to a cancelled run that is still stopping is refused."""
+        return (
+            f"{name} was cancelled, and its run is still stopping: its answer "
+            "will be discarded, so there is nothing to send this to. Ask again "
+            "once it has stopped (sessions list shows when)"
+        )
+
+    def _wait_job(self, name: str) -> Answer:
+        """Block until job ``name`` stops running, through every run that
+        goes on with it, and return its answer."""
+        while True:
+            rows = self._ledger.rows()
+            row = rows.get(name)
+            if row is None or row.job.status != "running":
+                return self.result(name)
+            with self._lock:
+                future = self._futures.get(name)
+            if future is not None and not future.done():
+                concurrent.futures.wait([future], timeout=POLL)
+                continue
+            with self._settled:
+                if self._closed:
+                    return self.result(name)  # raises JobRunning
+                self._settled.wait(POLL)
+
+    def _child_inbox(self, name: str) -> "Inbox | None":
+        """Child ``name``'s shared inbox, where an ask to its running
+        delegate is put; ``None`` where the store keeps none."""
+        found = self._inboxes.get(name)
+        if found is not None:
+            return found
+        store = self._ws.store
+        if store is None:
+            return None
+        try:
+            inbox = store.inbox(name)
+        except NotSupportedError:
+            return None
+        return self._inboxes.setdefault(name, inbox)
+
+    def _retire(self, name: str, ids: "Iterable[str]") -> "dict[str, str]":
+        """End these notes in child ``name``'s inbox; their states before.
+        Never raises: a note left behind is retired as a stray when the
+        next run starts."""
+        ids = list(ids)
+        inbox = self._child_inbox(name) if ids else None
+        if inbox is None:
+            return {}
+        try:
+            return inbox.retire(ids)
+        except Exception:  # noqa: BLE001 - the next run retires strays
+            _logger.warning(
+                "sessions: could not retire asks to %s", name, exc_info=True
+            )
+            return {}
+
+    def _ask_states(self, name: str, run: str) -> "dict[str, str]":
+        """The state of every note sent to run ``run`` of ``name``, by id.
+        Empty where there is no inbox, or it cannot be read: every ask is
+        then carried, which may repeat one and never loses one."""
+        inbox = self._child_inbox(name)
+        if inbox is None:
+            return {}
+        prefix = _ask_id_prefix(run)
+        try:
+            rows = inbox.store.rows()
+        except Exception:  # noqa: BLE001 - carrying is the safe side
+            _logger.warning("sessions: could not read %s's inbox", name, exc_info=True)
+            return {}
+        return {row.id: row.state for row in rows if row.id.startswith(prefix)}
+
+    def _retire_strays(self, name: str, run: str) -> None:
+        """Retire every ask in ``name``'s inbox sent to a run other than
+        ``run``, before ``run`` starts: one left by an asker that died
+        between putting and recording it, or delivered to a run that has
+        since died. Never raises."""
+        inbox = self._child_inbox(name)
+        if inbox is None:
+            return
+        own = _ask_id_prefix(run)
+        try:
+            strays = [
+                row.id
+                for row in inbox.store.rows()
+                if row.id.startswith(_ASK_PREFIX)
+                and not row.id.startswith(own)
+                and row.state in ("pending", "delivered")
+            ]
+        except Exception:  # noqa: BLE001 - nothing to retire then
+            _logger.warning("sessions: could not read %s's inbox", name, exc_info=True)
+            return
+        self._retire(name, strays)
 
     def _release(self, name: str, token: int) -> None:
         """Give up a branch — if this run is the one still holding it —
@@ -1747,7 +2138,7 @@ class Sessions:
         if job.status == "expired":
             raise BranchExpired(self._swept(resume))
         if running:
-            raise SessionsError(self._still_running(resume))
+            raise _InFlight(self._still_running(resume))
         if fork_from is not None:
             given = str(fork_from).strip()
             if job.origin is None:
@@ -1905,6 +2296,7 @@ class Sessions:
         """
         extra = self._extra(runner, base)
         try:
+            self._retire_strays(name, self._run_id(token))
             try:
                 with self._as_worker():
                     out = runner.run(name, task, budget=budget, **extra)
@@ -1920,6 +2312,8 @@ class Sessions:
             # possibly taken over by a resume, when the answer landed —
             # so this frees the branch only while it is still this
             # run's to free.
+            with self._lock:
+                self._run_args.pop(token, None)
             self._release(name, token)
 
     async def _awork(
@@ -1947,6 +2341,7 @@ class Sessions:
             if current is not None:
                 self._tasks[token] = current
         try:
+            await asyncio.to_thread(self._retire_strays, name, self._run_id(token))
             try:
                 assert self._slots is not None
                 async with self._slots:
@@ -1963,6 +2358,7 @@ class Sessions:
             with self._lock:
                 self._tasks.pop(token, None)
                 self._async_runs.discard(token)
+                self._run_args.pop(token, None)
             self._release(name, token)
 
     def _extra(self, runner: Any, base: str | None) -> dict[str, Any]:
@@ -1991,7 +2387,7 @@ class Sessions:
                     ),
                     branch=name,
                 )
-                self._record(name, settled, token)
+                settled = self._record(name, settled, token)
             self._announce(name, settled, token)
         return settled
 
@@ -2047,8 +2443,7 @@ class Sessions:
                 # Cancelled (discarded, and the branch left exactly as
                 # the delegate left it), or no longer this run's to
                 # land: _record says which, and records nothing.
-                self._record(name, answer, token)
-                return answer
+                return self._record(name, answer, token)
             base = row.base
             self._commit_remainder(name, child)
             commit = self._landed(child)
@@ -2060,8 +2455,7 @@ class Sessions:
                 uncommitted=self._uncommitted(child),
                 provenance=self._provenance(answer, child, row, commit),
             )
-            self._record(name, answer, token)
-            return answer
+            return self._record(name, answer, token)
         finally:
             try:
                 child.close()
@@ -2268,8 +2662,11 @@ class Sessions:
             return row.source or row.job.origin[1]
         return f"{self._ws.session}@{row.base}" if row.base else None
 
-    def _record(self, name: str, answer: Answer, token: int) -> None:
-        """Store the answer and close the job out.
+    def _record(
+        self, name: str, answer: Answer, token: int, *, carry: bool = True
+    ) -> Answer:
+        """Store the answer and close the job out, or carry its unread
+        asks into the next run; returns the answer as recorded.
 
         Cancellation wins: a job the caller stopped caring about does
         not un-cancel because its runner finished a moment later. The
@@ -2282,36 +2679,65 @@ class Sessions:
         while it was slow (another helper found its lease lapsed and
         reported the job) lands nothing, and its answer is logged and
         dropped rather than written over that report.
+
+        **Asks.** The runner has returned, so nothing reads the child's
+        inbox any more. Every ask sent to this run is read now if its
+        note was delivered, and carried otherwise; one recorded after
+        that read has a note it did not see, and is carried too. With
+        none carried, the answer lands, carrying every prior answer the
+        parent has not heard. With some, it is kept as a prior, and the
+        carried asks start the next run of the job, under a lease taken
+        in the same change; ``carry=False`` (that run could not start)
+        leaves them unanswered instead.
         """
         run = self._run_id(token)
         now = time.time()
+        seen = self._ask_states(name, run)
+        states = self._settle_priors(name)
 
         def land(rows: dict[str, JobRow], read: ReadAnswers) -> Any:
             row = rows.get(name)
             if row is None or row.run != run:
-                return "superseded", {}, set()
+                return ("superseded", answer, ()), {}, set()
             if row.job.status == "cancelled":
-                return "cancelled", {}, set()
+                return ("cancelled", answer, ()), {}, set()
             if row.owner != self._owner or row.job.status != "running":
-                return "fenced", {}, set()
+                return ("fenced", answer, ()), {}, set()
+            asks, carried = _mark_asks(row.job.asks, seen, carry=carry)
+            if carried:
+                job = replace(row.job, asks=asks)
+                rows[name] = replace(
+                    row,
+                    job=job,
+                    run=next_run,
+                    owner=self._owner,
+                    beat=now,
+                    prior=(*row.prior, run),
+                )
+                return ("carried", answer, (carried, row.base)), {run: answer}, set()
+            folded, gone = _fold(name, row.prior, states, read, answer, asks)
             rows[name] = replace(
                 row,
                 job=replace(
                     row.job,
-                    status=answer.status,
-                    ref=answer.ref,
+                    status=folded.status,
+                    ref=folded.ref,
                     finished=now,
-                    changed=dict(answer.changed),
-                    uncommitted=answer.uncommitted,
+                    changed=dict(folded.changed),
+                    uncommitted=folded.uncommitted,
+                    asks=asks,
                 ),
                 answered=True,
                 uncollected=True,
                 owner=None,
+                prior=(),
             )
-            return "recorded", {run: answer}, set()
+            return ("recorded", folded, row.prior), {run: folded}, gone
 
         with self._lock:
-            outcome = self._ledger.change(land)
+            next_token = self._token + 1
+            next_run = self._run_id(next_token)
+            outcome, recorded, carried = self._ledger.change(land)
             if outcome == "recorded":
                 # Released with the answer, in the same critical section
                 # that records it: a caller that reads a finished status
@@ -2321,8 +2747,15 @@ class Sessions:
                 if self._inbox is not None:
                     # Noted before anyone is woken, so a waiter that
                     # looks at the inbox finds the answer there.
-                    self._post(name, run, answer)
+                    self._post(name, run, recorded)
                 self._notify_locked()
+            elif outcome == "carried":
+                # The next run holds the branch from here, as the ledger
+                # says it does: no resume or ask can slip in between.
+                self._release_locked(name, token)
+                self._token = next_token
+                self._busy[name] = next_token
+                runner, budget = self._run_args.get(token, (self._runner, self._budget))
         if outcome in ("fenced", "superseded"):
             _logger.warning(
                 "sessions: %s answered after its run lost the lease (the job was "
@@ -2330,6 +2763,108 @@ class Sessions:
                 name,
                 answer,
             )
+        if outcome == "recorded":
+            self._withdraw_priors(name, carried, states)
+        if outcome == "carried":
+            carried, base = carried
+            self._retire(name, [ask.id for ask in carried])
+            self._start_carried(
+                name,
+                next_token,
+                _carried_prompt(self._ws.session, carried),
+                runner,
+                budget,
+                base,
+            )
+        return recorded
+
+    def _settle_priors(self, name: str) -> "dict[str, str] | None":
+        """Take back every prior answer of ``name`` whose note is still
+        pending, then read the parent's inbox: the states a fold decides
+        by. A prior taken back here was never heard, and is carried; one
+        a turn got to first is heard, and is not."""
+        if self._inbox is None:
+            return None
+        row = self._ledger.rows().get(name)
+        if row is not None and row.prior:
+            states = self._note_states() or {}
+            for prior in row.prior:
+                if states.get(_note_id(name, prior)) == "pending":
+                    self._withdraw(name, prior)
+        return self._note_states()
+
+    def _withdraw_priors(
+        self, name: str, prior: "tuple[str, ...]", states: "dict[str, str] | None"
+    ) -> None:
+        """Take back, again, the notes of priors a fold carried that were
+        still pending: a withdrawal that failed before the fold must not
+        deliver the answer twice. Never raises."""
+        for run in prior:
+            if states and states.get(_note_id(name, run)) == "pending":
+                self._withdraw(name, run)
+
+    def _start_carried(
+        self,
+        name: str,
+        token: int,
+        prompt: str,
+        runner: Any,
+        budget: Any,
+        base: str | None,
+    ) -> None:
+        """Start run ``token``, which the ledger already names, with the
+        asks the last run did not read. One that cannot start lands an
+        answer saying so, carrying what the job had; a job cancelled
+        meanwhile starts nothing."""
+        run = self._run_id(token)
+        try:
+            child = self._reopen(name)
+        except BaseException as exc:  # noqa: BLE001 - the job must resolve
+            self._fail_unstarted(name, token, exc)
+            return
+        failure: BaseException | None = None
+        with self._lock:
+            row = self._ledger.rows().get(name)
+            stale = row is None or row.run != run or row.job.status != "running"
+            closed = self._closed
+            if not stale and not closed:
+                self._children[token] = child
+                try:
+                    self._schedule_locked(name, prompt, budget, token, runner, base)
+                except BaseException as exc:  # noqa: BLE001 - resolve it below
+                    self._children.pop(token, None)
+                    failure = exc
+            if stale:
+                self._release_locked(name, token)
+        if stale or closed or failure is not None:
+            try:
+                child.close()
+            except Exception:  # noqa: BLE001 - the outcome wins
+                pass
+        if stale:
+            self._drop_lease(name, token)
+        elif closed:
+            self._fail_unstarted(
+                name, token, SessionsError("the sessions helper closed first")
+            )
+        elif failure is not None:
+            self._fail_unstarted(name, token, failure)
+
+    def _fail_unstarted(self, name: str, token: int, exc: BaseException) -> None:
+        """Land an answer for run ``token``, which could not start: what
+        went wrong, after the answers it would have carried, with the
+        asks it was to answer left unanswered."""
+        answer = Answer(
+            text=(
+                "the follow-ups sent after its last answer could not be "
+                f"started: {_error_text(exc)}"
+            ),
+            status="failed",
+            branch=name,
+        )
+        recorded = self._record(name, answer, token, carry=False)
+        self._announce(name, recorded, token)
+        self._release(name, token)
 
 
 def _beat_while_open(
@@ -2350,13 +2885,13 @@ def _beat_while_open(
         del helper
 
 
-def _orphan_answer(name: str, row: JobRow) -> Answer:
+def _orphan_answer(name: str, row: JobRow, unanswered: "Iterable[Ask]" = ()) -> Answer:
     """What the parent reads for a run whose lease lapsed."""
     return Answer(
         text=(
             f"{name} stopped without answering: the process running it ended, "
             "or stopped renewing its hold on the job, before it finished. Its "
-            "branch holds whatever it did by then."
+            "branch holds whatever it did by then." + _unanswered_text(list(unanswered))
         ),
         status="failed",
         branch=name,
@@ -2394,6 +2929,21 @@ def _restore_row(
     return None, {}, set()
 
 
+#: What the id of every ask starts with: ``ask:<run>:<token>``.
+_ASK_PREFIX = "ask:"
+
+
+def _ask_id_prefix(run: str) -> str:
+    """What the id of every ask sent to run ``run`` starts with."""
+    return f"{_ASK_PREFIX}{run}:"
+
+
+def _ask_id(run: str) -> str:
+    """A fresh id for an ask sent to run ``run``; also its note's id.
+    Run ids hold no colon, so the run reads back out of it."""
+    return f"{_ask_id_prefix(run)}{secrets.token_hex(4)}"
+
+
 def _note_id(name: str, run: str) -> str:
     """The inbox note id for run ``run``'s answer: one note per run,
     however many times it is put. Readable when it fits an inbox id; a
@@ -2404,6 +2954,154 @@ def _note_id(name: str, run: str) -> str:
         return readable
     digest = hashlib.sha256(f"{name}\0{run}".encode()).hexdigest()[:40]
     return f"answer:{digest}"
+
+
+def _mark_asks(
+    asks: "tuple[Ask, ...]", seen: "dict[str, str]", *, carry: bool
+) -> "tuple[tuple[Ask, ...], list[Ask]]":
+    """Settle every ask sent to a run that has returned: ``read`` when
+    its note was delivered, else ``carried`` (or ``unanswered``, when
+    nothing will carry it). Returns the asks and the ones carried."""
+    marked: list[Ask] = []
+    carried: list[Ask] = []
+    for ask in asks:
+        if ask.state == "sent":
+            if seen.get(ask.id) in ("delivered", "settled"):
+                ask = replace(ask, state="read")
+            elif carry:
+                ask = replace(ask, state="carried")
+                carried.append(ask)
+            else:
+                ask = replace(ask, state="unanswered")
+        marked.append(ask)
+    return tuple(marked), carried
+
+
+def _leave_unanswered(asks: "tuple[Ask, ...]") -> "tuple[tuple[Ask, ...], list[Ask]]":
+    """Every ask still sent, left unanswered: a cancel, or an orphan."""
+    marked = tuple(
+        replace(ask, state="unanswered") if ask.state == "sent" else ask for ask in asks
+    )
+    return marked, [ask for ask in marked if ask.state == "unanswered"]
+
+
+def _fold(
+    name: str,
+    prior: "tuple[str, ...]",
+    states: "dict[str, str] | None",
+    read: ReadAnswers,
+    answer: Answer,
+    asks: "tuple[Ask, ...]" = (),
+) -> "tuple[Answer, set[str]]":
+    """``answer``, carrying every prior answer the parent has not heard;
+    and the prior runs, whose answers are dropped now.
+
+    A prior is heard once its note was delivered: the parent's model read
+    it while the job went on, and it is not carried again. One with no
+    note, or one taken back (withdrawn), is carried, oldest first. The
+    text, artifacts and the earlier statuses come from every carried
+    answer; everything else (status, ref, changed paths, which a merge
+    base already measures across every run) from the latest."""
+    carried = _unheard_priors(name, prior, states, read)
+    provenance = dict(answer.provenance)
+    if asks:
+        provenance["asks"] = [{"task": a.task, "state": a.state} for a in asks]
+    if not carried:
+        return replace(answer, provenance=provenance), set(prior)
+    parts: list[str] = []
+    for earlier in carried:
+        if earlier.status != "answered":
+            parts.append(f"[an earlier run, which ended {earlier.status}:]")
+        parts.append(earlier.text.rstrip())
+        parts.append("[and then, asked again before that answer was read:]")
+    parts.append(answer.text)
+    artifacts = list(dict.fromkeys(a for earlier in carried for a in earlier.artifacts))
+    artifacts += [a for a in answer.artifacts if a not in artifacts]
+    provenance["earlier"] = [
+        {"status": earlier.status, "ref": earlier.ref} for earlier in carried
+    ]
+    folded = replace(
+        answer,
+        text="\n\n".join(parts),
+        artifacts=tuple(artifacts),
+        provenance=provenance,
+    )
+    return folded, set(prior)
+
+
+def _unheard_priors(
+    name: str,
+    prior: "tuple[str, ...]",
+    states: "dict[str, str] | None",
+    read: ReadAnswers,
+) -> "list[Answer]":
+    """The prior answers the parent has not heard, oldest first: those
+    whose note was never delivered (none, or taken back)."""
+    found = read(prior) if prior else {}
+    return [
+        found[run]
+        for run in prior
+        if run in found
+        and (
+            states is None
+            or states.get(_note_id(name, run)) not in ("delivered", "settled")
+        )
+    ]
+
+
+def _kept_on_cancel(
+    carried: "list[Answer]", asks: "tuple[Ask, ...]", unanswered: "list[Ask]"
+) -> Answer:
+    """What a cancelled job keeps of the answers it had not delivered:
+    their text, then what the cancel left unanswered."""
+    latest = carried[-1]
+    parts: list[str] = []
+    for n, earlier in enumerate(carried):
+        if n:
+            parts.append("[and then, asked again before that answer was read:]")
+        if earlier.status != "answered":
+            parts.append(f"[an earlier run, which ended {earlier.status}:]")
+        parts.append(earlier.text.rstrip())
+    parts.append(
+        "[then cancelled, before it answered what it was asked next]"
+        + _unanswered_text(unanswered)
+    )
+    artifacts = list(dict.fromkeys(a for e in carried for a in e.artifacts))
+    provenance = dict(latest.provenance)
+    provenance["asks"] = [{"task": a.task, "state": a.state} for a in asks]
+    provenance["earlier"] = [{"status": e.status, "ref": e.ref} for e in carried]
+    return replace(
+        latest,
+        text="\n\n".join(parts),
+        artifacts=tuple(artifacts),
+        provenance=provenance,
+    )
+
+
+def _carried_prompt(parent: str, asks: "list[Ask]") -> str:
+    """What a run started by asks the last run never read is given: the
+    requests, numbered when there are several, framed as the parent's."""
+    if len(asks) == 1:
+        return (
+            f"[a request from session {parent}, which delegated this task to "
+            "you; it arrived after your last answer]\n" + asks[0].task
+        )
+    numbered = "\n\n".join(f"{n}. {ask.task}" for n, ask in enumerate(asks, 1))
+    return (
+        f"[{len(asks)} requests from session {parent}, which delegated this "
+        "task to you; they arrived after your last answer]\n\n" + numbered
+    )
+
+
+def _unanswered_text(asks: "list[Ask]") -> str:
+    """The asks left unanswered, as a parent reads them."""
+    if not asks:
+        return ""
+    listed = "\n".join(f"{n}. {ask.task}" for n, ask in enumerate(asks, 1))
+    return (
+        "\n\nThese follow-ups you sent it were left unanswered; ask again "
+        f"if they still matter:\n{listed}"
+    )
 
 
 def _drop_runs(runs: "set[str]", rows: "dict[str, JobRow]", read: ReadAnswers) -> Any:
@@ -2625,6 +3323,18 @@ def _summary(task: str) -> str:
     return _first_line(task)
 
 
+def render_sent(job: Job, task: str) -> str:
+    """What a caller reads once an ask has gone to a delegate it already
+    has: the same either way, since which run answers is the helper's
+    business, not the caller's."""
+    return (
+        f"sent to {job.name}: {_summary(task)}\n"
+        "a delegate still working reads it at its next tool result; otherwise "
+        "it starts the next run. Either way its answer covers it, and "
+        f"`sessions result {job.name}` collects that once it lands."
+    )
+
+
 def render_job(job: Job) -> str:
     """The line a caller reads when a delegate is sent off."""
     where = f", forked from {job.origin[0]}" if job.origin else ""
@@ -2645,8 +3355,16 @@ def render_jobs(jobs: "list[Job]") -> str:
     lines = [f"{len(jobs)} job(s):"]
     for job in jobs:
         line = f"  {job.name}  {job.status}  {_summary(job.task)}"
+        if job.asks:
+            line += f" [+{len(job.asks)} follow-up(s)]"
         if job.status == "running":
             line += "  (no answer yet)"
+        elif job.status == "cancelled":
+            line += (
+                "  (answer discarded)"
+                if job.ref is None
+                else f"  (earlier answer kept; sessions result {job.name})"
+            )
         elif job.status == "expired":
             # Pointing at `sessions result` here would name a verb that
             # refuses: the answer went with the branch.
@@ -2808,7 +3526,9 @@ def run_action(
                 resume=resume or None,
                 wait=wait,
             )
-            return render_answer(out) if isinstance(out, Answer) else render_job(out)
+            if isinstance(out, Answer):
+                return render_answer(out)
+            return render_sent(out, task) if resume else render_job(out)
         if action == "list":
             return render_jobs(sessions.list())
         if action in ("result", "cancel", "keep"):
@@ -2826,10 +3546,24 @@ def run_action(
                         f"{job.name} had already finished ({job.status}); "
                         "nothing to stop."
                     )
+                if job.ref is not None:
+                    # It kept answers you had not read: collected here, so
+                    # they reach you once, in this result.
+                    try:
+                        kept = sessions.result(job.name)
+                    except SessionsError:
+                        kept = None
+                    if kept is not None:
+                        return (
+                            f"{job.name} cancelled. It had answered before, and "
+                            "you had not read that yet:\n\n" + render_answer(kept)
+                        )
+                unanswered = [a for a in job.asks if a.state == "unanswered"]
                 return (
                     f"{job.name} cancelled: its answer will be discarded. A "
                     "delegate already working cannot be interrupted, and its "
                     f"branch is left as it is (ws-git diff {job.name})."
+                    + _unanswered_text(unanswered)
                 )
             job = sessions.keep(name)
             return (

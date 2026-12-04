@@ -1393,6 +1393,33 @@ JobStatus = Literal[
 AnswerStatus = Literal["answered", "declined", "capped", "failed"]
 
 
+#: What became of a follow-up asked of a job (:class:`Ask`). ``sent``
+#: is waiting for the run it was sent to; ``read`` was delivered to that
+#: run, whose answer covers it; ``carried`` started the next run, whose
+#: answer covers it; ``unanswered`` was left so by a cancel or an
+#: orphaned run.
+AskState = Literal["sent", "read", "carried", "unanswered"]
+
+
+@dataclass(frozen=True)
+class Ask:
+    """A follow-up asked of a job after its first task, and what
+    became of it."""
+
+    id: str
+    """Unique within the job; also the id of the note that carried it
+    to a running delegate, when one did."""
+
+    task: str
+    """What was asked, verbatim."""
+
+    state: AskState = "sent"
+    """One of :data:`AskState`."""
+
+    asked: float = 0.0
+    """When it was asked, unix epoch seconds."""
+
+
 @dataclass(frozen=True)
 class Job:
     """One delegation, as the caller sees it before the answer lands.
@@ -1407,7 +1434,8 @@ class Job:
     """The child session, and the delegation's handle."""
 
     task: str
-    """The instruction the runner was given, verbatim."""
+    """The task the job started with, verbatim. Everything asked of it
+    since, until its answer is heard, is in :attr:`asks`."""
 
     status: JobStatus = "running"
     """One of :data:`JobStatus`."""
@@ -1461,6 +1489,13 @@ class Job:
     ``session@commit`` ref and the whole commit id behind a short one.
     ``None`` for a fork of the asking session, which is where an ask
     starts unless it is told otherwise."""
+
+    asks: tuple[Ask, ...] = ()
+    """The follow-ups asked of the job after :attr:`task`, in the order
+    they were recorded, each with what became of it. One sent to a
+    delegate still working reaches it at its next tool result; one asked
+    once it has answered, before that answer was heard, continues the
+    job. Either way the answer the job ends with covers it."""
 
 
 @dataclass(frozen=True)
@@ -1562,6 +1597,16 @@ class SessionRunner(Protocol):
     through :func:`nontainer.sessions.until_settled` (or
     ``auntil_settled``), which wakes the child until nothing is
     outstanding and returns the reply given then.
+
+    **The child's inbox is its own.** A parent asking a delegate that is
+    still working puts the ask into ``store.inbox(session)``, by name,
+    perhaps from another process. So a runner opens the child's
+    workspace from the store and drives its turns with the child's own
+    ``ws.inbox()``, passed to ``until_settled`` and to the agent; an
+    ``Inbox()`` of the runner's own, for a session a store holds, never
+    sees those asks. They are not lost (an ask the run never reads
+    starts the next one), but the delegate answers the first task
+    before it hears them.
     """
 
     def run(

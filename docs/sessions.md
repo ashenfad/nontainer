@@ -166,14 +166,90 @@ whose conversation it carries, and `inherit` must stay `"fresh"`
 there: a resumed child keeps the conversation it has, and there is no
 second fork to seed.
 
-A child does **one task at a time**. A run still in flight refuses the
-next one, and it is in flight until its runner stops. `cancel`
-discards a synchronous runner's answer but cannot interrupt the
-embedder's loop, so that cancelled run holds its child until the runner
-is done with it; an async run is stopped, and the branch is free once
-it has ended. The
-check that a branch is free and the reservation of it are one critical
-section, so two callers resuming one child cannot both pass.
+A child does **one task at a time**: a second run never drives it
+beside the first. The check that a branch is free and the reservation
+of it are one critical section, so two callers resuming one child
+cannot both start a run; the one that finds it taken sends its task to
+the run instead (below). A run is in flight until its runner stops.
+`cancel` discards a synchronous runner's answer but cannot interrupt
+the embedder's loop, so that cancelled run holds its child until the
+runner is done with it, and an ask to it is refused, since its answer
+will be discarded; an async run is stopped, and the branch is free once
+it has ended.
+
+<a id="asking-a-delegate-that-is-still-working"></a>
+### Asking a delegate that is still working
+
+`ask(task, resume=name)` on a child whose run is in flight goes into
+that run. `task` is put into the child's shared inbox,
+`store.inbox(child)`, as a `principal` note (the parent is the
+delegate's principal) labelled with the delegating session, recorded
+on the job, and the run's `Job` is returned. The delegate reads it at
+its next tool result, and the answer it gives covers both. The tool
+says the same either way: sent; a delegate still working reads it now,
+otherwise it starts the next run, and its answer covers it.
+
+The note is reached by the child's name, so it works across processes
+on a shared ledger, and the same on every kvgit backend (SQLite,
+PostgreSQL, memory). That makes one demand of the runner: it drives the
+child's turns with the child's own `ws.inbox()`, passed to
+`until_settled` and to the agent (see `SessionRunner` below). A store
+with no shared inbox (`agentfs`, or one built with a
+`provider_factory`) records the ask on the job alone.
+
+**Every ask gets an answer.** A note the run never reads is taken back
+when it lands, and starts the next run, so the runner need not read its
+inbox for nothing to be lost. The ledger and the inbox are two stores,
+and the order of steps is what keeps this exact:
+
+- *Asking.* The note goes in first (`ask:<run>:<token>`), and the ask
+  is recorded second, in a ledger change that checks the same run is
+  still in flight and not cancelled. A record that fails takes its note
+  back with `inbox.retire`, whose state before says what happened:
+  unread, the ask goes to whatever is current; read, the run that
+  landed covers it.
+- *Landing.* With the runner returned, every note sent to the run is
+  read; each recorded ask is marked `read` if its note was delivered
+  and `carried` otherwise (including one recorded after that read),
+  the carried notes are retired, and the carried asks start the next
+  run together, numbered and framed as requests that arrived after its
+  last answer. That run's lease is taken in the change that lands.
+- *Run start.* A run retires every `ask:` note in the child's inbox
+  meant for another run: one an asker left when it died between putting
+  and recording, or one a run that has since died read.
+- *Cancel* leaves the run's sent asks `unanswered` and retires their
+  notes. *Orphan* marks them unanswered in the ledger first, then
+  retires the notes, so a run that only lost its lease cannot have one
+  requeued to it. Either way the unanswered asks are named in what the
+  parent reads: the orphan's answer, and the cancel action's result.
+
+A note that arrives after the delegate's last tool call spends one of
+its wakes (`until_settled` runs with no refill); with none left, the
+run ends with the note pending, and landing carries it. Options that
+shape a new run (`paths`, `inherit`, `fork_from`, `budget`, `runner`)
+are refused while a run is in flight, since there is none for them to
+shape. `wait=True` waits for the job to stop running, through the run
+a carried ask starts.
+
+**A job goes on until its answer is heard.** A resume of a job whose
+answer has not been heard (not collected, its note not yet delivered)
+does not discard that answer: the job's first task stays, the new task
+is recorded as a `carried` ask, and the answer is kept as a prior that
+the job's next answer carries, oldest first, each under a line saying
+it was asked again before that answer was read. Whether a prior was
+heard is decided when the run that carries it lands: one whose note a
+turn delivered meanwhile is left out, so nothing arrives twice and,
+whatever crashes, nothing is lost. The parent cannot tell whether its
+ask reached a run, just missed one, or found it answered, so no resume
+may lose an answer it has not seen. A resume after the answer was heard
+starts a new job on the child, as before. Cancelling a job that carries
+unheard answers keeps them as the cancelled job's answer, followed by
+what was left unanswered: `result()`, `take()` and the inbox hand it
+over, and the cancel action returns it.
+
+`Job.asks` keeps the follow-ups in the order they were recorded, each
+with what became of it (`sent`, then `read`, `carried` or
+`unanswered`), and the answer's provenance lists them under `"asks"`.
 
 **Everything a delegate wrote is its answer.** A delegate need not
 think about ws-git at all, and the answer names what it *landed*:
@@ -276,8 +352,9 @@ The note's state is then whether the answer has reached the parent:
 `wait()` and `take()` see an answer whose note is still pending,
 `outstanding()` one whose note is pending or delivered and not yet
 settled. `take()` and `result()` withdraw a note still pending, so an
-answer is never handed over twice, and a resume or a sweep withdraws
-the note of the answer it discards. The answer is recorded first and
+answer is never handed over twice; a sweep withdraws the note of the
+answer it discards, and a resume that carries an unheard answer
+withdraws its note once the answer is kept. The answer is recorded first and
 noted second, since the ledger and the inbox are two stores; a put a
 crash cuts off is made again by the next verb, and the id makes it
 idempotent. On a shared ledger the inbox must be shared too
@@ -359,13 +436,16 @@ serialization format every later verb takes.
 
 ```python
 Job(name, task, status, ref, started, finished, touched, changed, kept,
-    uncommitted, origin)
+    uncommitted, origin, asks)
 # status: nontainer.JobStatus — running | answered | declined | capped
 #         | cancelled | failed | orphaned (its run's process stopped;
 #         shared ledger only) | expired (its branch was swept)
 # touched: when the caller last dealt with it — what sweep() measures
 # origin: (the fork point as spelled, its commit) — None when the
 #         child was forked from the asking session
+# task: the task the job started with; asks: every follow-up since,
+#         Ask(id, task, state, asked), state sent | read | carried |
+#         unanswered (see "Asking a delegate that is still working")
 
 Answer(text, status, ref, branch, changed, artifacts, provenance, uncommitted)
 # status: nontainer.AnswerStatus — answered | declined | capped |

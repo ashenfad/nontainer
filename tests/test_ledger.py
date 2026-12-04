@@ -336,8 +336,14 @@ def test_an_orphan_can_be_resumed(helpers, store, parent):
     helper = helpers(runner)
     assert status(helper, "analyst.ghost") == "orphaned"
     answer = helper.ask("carry on", resume="ghost", wait=True)
-    assert str(answer) == "carried on"
-    assert status(helper, "analyst.ghost") == "answered"
+    # the orphan's report was never heard, so the job goes on and its
+    # answer carries the report first
+    assert str(answer).startswith("[an earlier run, which ended failed:]")
+    assert "stopped without answering" in str(answer)
+    assert str(answer).endswith("carried on")
+    job = helper.list()[0]
+    assert job.status == "answered" and job.task == "lost"
+    assert [(a.task, a.state) for a in job.asks] == [("carry on", "carried")]
 
 
 def test_a_slow_run_whose_lease_lapsed_lands_nothing(helpers, store, caplog):
@@ -373,22 +379,35 @@ def test_a_heartbeat_keeps_a_long_run_alive(helpers, store):
     assert str(second.result(job.name)) == "on time"
 
 
-def test_a_child_another_helper_runs_cannot_be_resumed(helpers, store):
+def test_an_ask_reaches_a_child_another_helper_runs(helpers, store):
+    """The run holds its lease in the first helper; the second reaches it
+    by name, through the child's inbox and the shared ledger. This runner
+    reads no inbox, so the ask is carried into the next run, which the
+    run's own helper starts with its own runner."""
     slow = Gated(store, "first", gated=True)
     first = helpers(slow)
     job = first.ask("one")
     assert slow.started.wait(10)
     second = helpers(Gated(store, "second"))
-    with pytest.raises(SessionsError, match="still finishing"):
-        second.ask("two", resume=job.name)
+    sent = second.ask("two", resume=job.name)
+    assert [(a.task, a.state) for a in sent.asks] == [("two", "sent")]
+    note = store.inbox(job.name).pending()
+    assert [n.text for n in note] == ["two"] and note[0].kind == "principal"
     slow.go.set()
     landed(second, job.name)
-    assert str(second.ask("two", resume=job.name, wait=True)) == "second"
+    answer = second.result(job.name)
+    assert str(answer) == (
+        "first\n\n[and then, asked again before that answer was read:]\n\nfirst"
+    )
+    done = second.list()[0]
+    assert [(a.task, a.state) for a in done.asks] == [("two", "carried")]
+    assert store.inbox(job.name).pending() == []  # taken back, not left
 
 
 def test_two_helpers_resuming_one_child_at_once_start_one_run(helpers, store):
     """Both may find the child free; the lease is taken in the same
-    change that installs the run, so only one of them gets it."""
+    change that installs the run, so only one of them starts it, and the
+    other's ask goes to that run instead of being refused."""
     first = helpers()
     job = first.ask("one")
     landed(first, job.name)
@@ -396,25 +415,28 @@ def test_two_helpers_resuming_one_child_at_once_start_one_run(helpers, store):
         gates = [Gated(store, f"r{round_}", gated=True) for _ in range(2)]
         racers = [helpers(gate) for gate in gates]
         barrier = threading.Barrier(2)
-        won: list[int] = []
+        asked: list[int] = []
 
         def resume(i):
             barrier.wait()
-            try:
-                racers[i].ask(f"round {round_}", resume=job.name)
-                won.append(i)
-            except SessionsError:
-                pass
+            racers[i].ask(f"round {round_} from {i}", resume=job.name)
+            asked.append(i)
 
         threads = [threading.Thread(target=resume, args=(i,)) for i in range(2)]
         for t in threads:
             t.start()
         for t in threads:
             t.join(30)
-        assert len(won) == 1, f"round {round_}: {len(won)} runs started"
+        assert sorted(asked) == [0, 1]
+        started = [i for i, gate in enumerate(gates) if gate.started.wait(0.5)]
+        assert len(started) == 1, f"round {round_}: {len(started)} runs started"
+        tasks = [a.task for a in first.list()[0].asks if a.state == "sent"]
+        loser = 1 - started[0]
+        assert tasks == [f"round {round_} from {loser}"]
         for gate in gates:
             gate.go.set()
-        racers[won[0]].close()
+        landed(first, job.name)
+        first.result(job.name)  # heard: the next round starts a new job
 
 
 def test_a_cancel_from_another_helper_discards_the_answer(helpers, store):
@@ -425,8 +447,8 @@ def test_a_cancel_from_another_helper_discards_the_answer(helpers, store):
     second = helpers(Gated(store, "again"))
     assert second.cancel(job.name).status == "cancelled"
     # the run is still in flight in the first helper, so the child is
-    # still held, cancelled or not
-    with pytest.raises(SessionsError, match="still finishing"):
+    # still held, cancelled or not, and an ask has nothing to reach
+    with pytest.raises(SessionsError, match="still stopping"):
         second.ask("again", resume=job.name)
     slow.go.set()
     first.close()
@@ -607,6 +629,7 @@ def test_a_delegate_whose_process_died_is_reported_orphaned(store, parent, tmp_p
         assert helper.wait(timeout=10) == ["analyst.doomed"]
         assert heard == ["analyst.doomed"]
         assert status(helper, "analyst.doomed") == "orphaned"
+        helper.take()  # the orphan's report, heard
         assert str(helper.ask("finish it", resume="doomed", wait=True)) == "done"
     finally:
         helper.close()

@@ -157,6 +157,96 @@ def test_a_withdrawn_named_note_does_not_come_back(open_inbox):
     assert inbox.withdraw("msg-1") is False
 
 
+def test_a_withdrawn_note_ends_withdrawn_not_settled(open_inbox):
+    """Taken back unread is its own end state, so a reader can tell it
+    from a note that was read and done."""
+    a, b = open_inbox(), open_inbox()
+    a.put("never mind", id="msg-1")
+    a.put("read this", id="msg-2")
+    a.withdraw("msg-1")
+    b.drain()
+    b.settle()
+    states = {row.id: row.state for row in a.store.rows()}
+    assert states == {"msg-1": "withdrawn", "msg-2": "settled"}
+    assert a.pending() == [] and a.delivered() == []
+
+
+def test_a_minted_note_is_forgotten_once_withdrawn(open_inbox):
+    inbox = open_inbox()
+    note = inbox.put("one")
+    assert inbox.withdraw(note.id) is True
+    assert inbox.store.rows() == []
+
+
+def test_a_withdrawn_named_note_is_forgotten_after_its_ttl(make):
+    inbox = make(settled_ttl=0)()
+    inbox.put("once", id="msg-1")
+    inbox.withdraw("msg-1")
+    inbox.put("once", id="msg-1")
+    assert [n.id for n in inbox.pending()] == ["msg-1"]
+
+
+def test_retire_ends_notes_and_says_what_each_was(open_inbox):
+    a, b = open_inbox(), open_inbox()
+    a.put("pending", id="p")
+    a.put("delivered", id="d")
+    b.drain()  # takes p and d
+    a.put("still pending", id="q")
+    a.put("settled", id="s")
+    a.drain()
+    a.settle()  # takes q and s, then settles them
+    a.put("withdrawn", id="w")
+    a.withdraw("w")
+    a.put("left alone", id="x")
+    b.restore([n for n in b.delivered() if n.id == "p"])  # p pending again
+
+    before = a.retire(["p", "d", "s", "w", "q", "missing"])
+    assert before == {
+        "p": "pending",
+        "d": "delivered",
+        "q": "settled",
+        "s": "settled",
+        "w": "withdrawn",
+    }
+    states = {row.id: row.state for row in a.store.rows()}
+    assert states == {
+        "p": "withdrawn",
+        "d": "settled",
+        "q": "settled",
+        "s": "settled",
+        "w": "withdrawn",
+        "x": "pending",
+    }
+    assert [n.id for n in a.pending()] == ["x"]
+
+
+def test_a_retired_note_is_never_delivered_again(open_inbox):
+    """Retired while delivered under an attempt that is then thrown away
+    or abandoned: no requeue, recover or begin brings it back."""
+    holder, producer = open_inbox(), open_inbox()
+    producer.put("for the old reader", id="m")
+    holder.drain()
+    assert producer.retire(["m"]) == {"m": "delivered"}
+    assert holder.requeue() == 0
+    holder.begin()
+    assert producer.recover() == 0
+    assert holder.drain() == [] and producer.pending() == []
+
+
+def test_a_retried_put_of_a_retired_note_does_not_bring_it_back(open_inbox):
+    inbox = open_inbox()
+    inbox.put("once", id="m")
+    inbox.retire(["m"])
+    assert inbox.put("once", id="m").id == "m"
+    assert inbox.pending() == []
+
+
+def test_retiring_nothing_writes_nothing(open_inbox):
+    inbox = open_inbox()
+    assert inbox.retire([]) == {}
+    assert inbox.retire(["nobody"]) == {}
+
+
 def test_settle_and_requeue_touch_only_their_own_attempt(open_inbox):
     """Two workers delivering from one inbox: one throwing its attempt
     away must not take back what the other delivered."""

@@ -384,7 +384,9 @@ def cancel() -> EventStep:
 
 
 def queue_note(text: str) -> EventStep:
-    """Queue a note in the session's inbox."""
+    """Queue a note in the session's inbox, put by the session's name
+    (``store.inbox(session)``) as another process would put it: so a
+    harness passes only if it reads the session's own shared inbox."""
     return EventStep(what="queue_note", text=text)
 
 

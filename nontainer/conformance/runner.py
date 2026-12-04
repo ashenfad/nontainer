@@ -234,7 +234,11 @@ class Delegation(Protocol):
 
     def helper(self, ws: Workspace) -> Any: ...
 
-    def fire(self, step: EventStep, session: HarnessSession, helper: Any) -> None: ...
+    def fire(
+        self, step: EventStep, session: HarnessSession, helper: Any, *, name: str
+    ) -> None:
+        """Fire ``step`` for ``session``, whose workspace is session
+        ``name`` and whose helper is ``helper``."""
 
     def finish(self) -> dict[str, DelegateView]: ...
 
@@ -267,11 +271,15 @@ def run(scenario: Scenario, harness: Harness) -> Observed:
 
     def fire(step: EventStep) -> None:
         if delegates is not None:
-            delegates.fire(step, holder["session"], holder.get("helper"))
+            delegates.fire(
+                step, holder["session"], holder.get("helper"), name=ws.session
+            )
         elif step.what == "cancel":
             holder["session"].cancel()
         elif step.what == "queue_note":
-            holder["session"].inbox.put(step.text)
+            # By the session's name, as another process would put it: a
+            # harness reads the session's own shared inbox.
+            store.inbox(ws.session).put(step.text)
         else:  # pragma: no cover - the format refuses others
             raise ValueError(f"unknown event {step.what!r}")
 
