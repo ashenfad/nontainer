@@ -9,6 +9,7 @@ and ``take`` accept the delegate, the paths it reports
 grouped seed vs elsewhere, and that no job can die with its thread.
 """
 
+import asyncio
 import threading
 import time
 from dataclasses import replace
@@ -566,6 +567,92 @@ def test_close_joins_the_workers_and_keeps_the_branches(parent, store):
     assert job.name in store.sessions()
     with pytest.raises(SessionsError, match="closed"):
         sessions.ask("again")
+
+
+class Gate:
+    """A runner that answers once ``gate`` is set, then calls ``then``."""
+
+    def __init__(self, then=None):
+        self.gate = threading.Event()
+        self.then = then
+
+    def run(self, session, task, *, budget=None):
+        self.gate.wait(10)
+        if self.then is not None:
+            self.then()
+        return f"done: {task}"
+
+
+def _closing(sessions):
+    """Start a close on a thread of its own; return once it has begun
+    (the helper reads as closed) and is joining the workers."""
+    first = threading.Thread(target=sessions.close, daemon=True)
+    first.start()
+    deadline = time.monotonic() + 10
+    while not sessions.closed:
+        assert time.monotonic() < deadline, "the first close never began"
+        time.sleep(0.005)
+    return first
+
+
+def test_a_second_close_waits_for_the_one_in_flight(parent, store):
+    """Once close returns, no worker is still landing an answer, so the
+    store is safe to close: a close that returned while another was
+    still joining let the caller close the store under a worker's read,
+    which crashed the interpreter."""
+    runner = Gate()
+    sessions = Sessions(parent, runner)
+    job = sessions.ask("go")
+    first = _closing(sessions)
+
+    seen: dict = {}
+
+    def second():
+        sessions.close()
+        seen["status"] = sessions.result(job.name).status
+
+    thread = threading.Thread(target=second, daemon=True)
+    thread.start()
+    thread.join(0.3)
+    assert thread.is_alive(), "close returned while the first was still joining"
+    runner.gate.set()
+    thread.join(10)
+    first.join(10)
+    assert not thread.is_alive() and not first.is_alive()
+    assert seen["status"] == "answered"
+
+
+def test_aclose_awaits_a_close_in_flight(parent, store):
+    runner = Gate()
+    sessions = Sessions(parent, runner)
+    job = sessions.ask("go")
+    first = _closing(sessions)
+
+    async def main():
+        closing = asyncio.ensure_future(sessions.aclose())
+        await asyncio.sleep(0.3)
+        assert not closing.done(), "aclose returned while a close was joining"
+        runner.gate.set()
+        await asyncio.wait_for(closing, 10)
+        return sessions.result(job.name).status
+
+    assert asyncio.run(main()) == "answered"
+    first.join(10)
+    assert not first.is_alive()
+
+
+def test_a_run_that_closes_its_helper_mid_close_does_not_wait_on_itself(parent, store):
+    """A close in flight joins the workers, so a worker that closed the
+    helper too and waited for that close would wait on itself."""
+    sessions: Sessions
+    runner = Gate(then=lambda: sessions.close())
+    sessions = Sessions(parent, runner)
+    job = sessions.ask("go")
+    first = _closing(sessions)
+    runner.gate.set()
+    first.join(10)
+    assert not first.is_alive(), "the run waited on the close joining it"
+    assert sessions.result(job.name).status == "answered"
 
 
 def test_several_delegates_run_at_once(parent, store):
