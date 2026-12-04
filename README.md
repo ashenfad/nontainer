@@ -36,7 +36,8 @@ its history without teaching the agent a version control protocol.
 Delegation is the same idea one level up: a delegate
 ([`Sessions`](docs/sessions.md)) works on a fork, and the parent reads
 its answer and decides what to merge. Words for an agent that is
-already working, a person's follow-up or a delegate's answer, go in
+already working, a person's follow-up, a parent's follow-up to a
+delegate still working or a delegate's answer, go in
 the session's [inbox](docs/api/inbox.md) and reach the model with its
 next tool result. On a store, the inbox and the delegation job ledger
 can live in the kvgit backend, shared by every process and host on it;
