@@ -964,3 +964,119 @@ def test_a_module_hook_with_a_default_parameter_is_called_without_it(ws):
         "    assert SEEN == [None]\n",
     )
     assert run_pytest(ws).ok
+
+
+@pytest.mark.parametrize("hook", ["setup_method", "teardown_method"])
+def test_an_async_method_hook_is_reported_not_skipped(ws, hook):
+    """An async hook would return a coroutine nobody awaits: the test
+    would pass without its setup or its cleanup ever running."""
+    write(
+        ws,
+        "tests/test_async_hook.py",
+        "class TestA:\n"
+        f"    async def {hook}(self):\n"
+        "        raise RuntimeError('never awaited')\n"
+        "\n"
+        "    def test_a(self):\n"
+        "        assert True\n",
+    )
+    report = run_pytest(ws)
+    assert report.passed == 0
+    assert report.errors == 1
+    assert report.outcomes[0].name == "tests/test_async_hook.py::TestA"
+    assert f"async {hook}" in (report.outcomes[0].message or "")
+
+
+def test_inherited_hooks_and_tests_follow_pythons_mro(ws):
+    """A diamond resolves by C3, as Python does: Right's setup_method
+    (no parameter) overrides Base's (which takes the method), so it is
+    called without one; DFS order would pick Base's signature and call
+    Right's with an argument it does not take."""
+    write(
+        ws,
+        "tests/test_diamond.py",
+        "class Base:\n"
+        "    def setup_method(self, method):\n"
+        "        self.who = 'base'\n"
+        "\n"
+        "    def test_from_base(self):\n"
+        "        assert self.who == 'right'\n"
+        "\n"
+        "\n"
+        "class Left(Base):\n"
+        "    pass\n"
+        "\n"
+        "\n"
+        "class Right(Base):\n"
+        "    def setup_method(self):\n"
+        "        self.who = 'right'\n"
+        "\n"
+        "    def test_from_right(self):\n"
+        "        assert self.who == 'right'\n"
+        "\n"
+        "\n"
+        "class TestChild(Left, Right):\n"
+        "    def test_own(self):\n"
+        "        assert self.who == 'right'\n",
+    )
+    report = run_pytest(ws)
+    assert report.ok, [o.traceback for o in report.outcomes]
+    # pytest's order: bases in reverse MRO (Base, Right, Left), then the class
+    assert [o.name.split("::", 1)[1] for o in report.outcomes] == [
+        "TestChild::test_from_base",
+        "TestChild::test_from_right",
+        "TestChild::test_own",
+    ]
+
+
+def test_maxfail_counts_a_failed_test_and_its_failed_teardown_as_two(ws):
+    write(
+        ws,
+        "tests/test_mf.py",
+        "class TestM:\n"
+        "    def teardown_method(self):\n"
+        "        raise RuntimeError('cleanup')\n"
+        "\n"
+        "    def test_a(self):\n"
+        "        assert False\n"
+        "\n"
+        "    def test_b(self):\n"
+        "        assert False\n",
+    )
+    report = run_pytest(ws, ["--maxfail=2"])
+    assert [(o.name.split("::", 1)[1], o.status) for o in report.outcomes] == [
+        ("TestM::test_a", "failed"),
+        ("TestM::test_a", "error"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "selector",
+    [
+        "tests/test_cls.py::test_plain::nonexistent",
+        "tests/test_cls.py::TestScores::test_ok::nonexistent",
+    ],
+)
+def test_a_selector_below_a_test_is_a_usage_error(ws, selector):
+    """Only a class has tests below it: a path under a test names
+    nothing, and must not quietly run the test above it."""
+    write(ws, "tests/test_cls.py", CLASSES)
+    report = run_pytest(ws, [selector])
+    assert report.exit_code == 4, [o.name for o in report.outcomes]
+    assert "not found" in (report.collection_error or "")
+
+
+def test_a_selector_inside_a_refused_class_still_reports_it(ws):
+    write(
+        ws,
+        "tests/test_init.py",
+        "class TestRows:\n"
+        "    def __init__(self, rows):\n"
+        "        self.rows = rows\n"
+        "\n"
+        "    def test_rows(self):\n"
+        "        assert False\n",
+    )
+    report = run_pytest(ws, ["tests/test_init.py::TestRows::test_rows"])
+    assert report.errors == 1
+    assert report.outcomes[0].name == "tests/test_init.py::TestRows"
