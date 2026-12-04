@@ -37,7 +37,9 @@ rt.view_deadline -> bool           # whether a view call can be held to
                                    # under process/kernel isolation.
                                    # Apps refuses request_deadline
                                    # where it is False.
-rt.exec_python(code, ...) -> PythonResult   # raw: no lock, no commit
+rt.exec_python(code, *, inputs=None, stdin=None, argv=None,
+               echo=None, view=None, keep=None) -> PythonResult
+                                            # raw: no lock, no commit
 rt.exec_shell(script) -> TerminalResult     # raw: no lock, no commit
 rt.register_command(name, fn, *, rebind=None) -> None
 rt.env -> MutableMapping[str, str]  # the shell environment, live
@@ -68,6 +70,51 @@ ones live here. There are no delegates on `Workspace` for the rest:
 `ws.runtime.exec_python`, `ws.runtime.register_command`,
 `ws.runtime.env` and `ws.runtime.python_config` are where they
 are because the executor, not the substrate, is what answers.
+
+**`rt.exec_python`** is the raw execution path that extensions
+composing on the workspace use (the apps extra is the reference
+consumer). `view` (a `ViewSpec`) requests a restricted, budgeted
+execution — a read-only fs/cache view, a tighter timeout/tick budget,
+contract classes in scope, the size of bytes value it must carry back
+(`result_bytes`), a hard deadline (`deadline`, where
+`rt.view_deadline`) — and is executor-neutral: no sandbox object
+crosses the seam. `echo` overrides expression echo for the call;
+`stdin`/`argv` expose sandtrap's synthetic `sys`. It is safe to call
+concurrently with a `view` (frozen app serving does); callers whose
+work mutates the workspace hold `ws.lock`.
+
+<a id="introspection"></a>
+**What a workspace's executor can do is read off the runtime, not
+`ws.caps`,** which describes the substrate. Execution capabilities
+belong to the executor rather than to where state lives, so the same
+workspace answers differently under a different `executor_factory`.
+
+**`rt.supports_commands`** — whether injected terminal commands
+(`commands=`, `ws.runtime.register_command`) actually reach the shell —
+is an `Executor` capability, declared the way `ws.caps` declares a
+provider's:
+
+| Executor | `supports_commands` | why |
+|---|---|---|
+| `LocalExecutor` | `True` | termish receives the mapping, so an injected command is a real command |
+| `DudExecutor` | `False` | a guest runs actual bash, so injected commands don't reach it — but `ws-*` verbs (ws-git, ws-curl, ws-pytest) ferry in over hostcall |
+
+Tool descriptions gate on it — the apps primer teaches `ws-curl` only
+where it exists (injected commands, or the `ws-*` ferry on guests,
+`supports_ws_verbs`), since promising an agent a command that answers
+`command not found` costs it turns.
+
+On an executor without it, `test_app` is the verification path.
+Importing a handler module and calling its verb by hand is *not* an
+equivalent substitute: it skips routing and runs GET without its
+read-only filesystem, so it can pass on code the real request path
+rejects.
+
+**`rt.guest_to_host(path)`** maps a guest-absolute path back to the
+host's spelling, for answers that carry the guest's paths (a traceback
+frame, a shell's cwd). `None` where there is nothing to map: an
+in-process executor has one spelling, and a path outside the workspace
+has no host twin.
 
 A `Runtime` is normally built by the workspace and reached as
 `ws.runtime`. It is also constructible **directly over an existing
@@ -333,9 +380,8 @@ proxy behind dud's allowlist, granted its public methods so the
 reachable surface matches what `LocalExecutor` bridges, plain data
 rides into each call as inputs, and a `HostObject` with `type=` or
 `stub=` crosses as [`PythonConfig`](#pythonconfig) describes. What a
-workspace's executor can do is readable on the runtime —
-`supports_commands`, `supports_ws_verbs` and
-`guest_to_host(path)` are under [Introspection](workspace.md#introspection).
+workspace's executor can do is readable on the runtime
+([Introspection](#introspection)).
 Writing an executor of your own is
 [extending.md](../extending.md#executor--where-code-runs).
 
@@ -779,9 +825,9 @@ They declare what they can do rather than pretending equivalence, and
 
 A verb a backend lacks raises `NotSupportedError` naming the
 capability, so a narrower substrate is a smaller surface rather than a
-worse emulation. `caps.merge` gates more than `merge`: the `apply`
-primitive behind `ws.index.apply` and ws-git's `revert` and
-`cherry-pick` needs it too.
+worse emulation. What each flag gates — `caps.merge`, for one, covers
+more than `merge` — is in
+[extending.md](../extending.md#what-each-capability-gates).
 
 `KvgitProvider.open(path, session=..., codecs="scientific")`, built
 through a `provider_factory`, enables numpy/pandas chunk dedup

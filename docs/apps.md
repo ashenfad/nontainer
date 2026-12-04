@@ -128,7 +128,11 @@ def post(req):
 - **Request** is a frozen dataclass: `method`, `path`, `params`
   (query, str→str), `headers` (allowlisted subset, lowercased names), `body: bytes`,
   `json` (the body parsed host-side when it is JSON, else `None`), plus
-  `require(name, type)` sugar → clean 400s.
+  `require(name, type)` sugar → clean 400s. `require` is liberal in,
+  and the same for a JSON body and query params: a string coerces
+  through the type (`bool` takes `true`/`1`/`false`/`0`), an `int`
+  passes for `float` and an integral float for `int` (JSON has one
+  number type), and a bool is never a number.
   It is picklable data — it crosses the sandbox boundary as an input.
 - **Liberal returns**: `dict`/`list` → JSON 200 · `str` →
   `text/plain` · `bytes` → octet-stream · `None` → 204 · a table (`DataFrame`,
@@ -138,7 +142,9 @@ def post(req):
   control, including a `content-type` header for HTML or any other
   type · `raise HttpError(404, "msg")` for error paths, answered with a
   JSON `{"error": "msg"}` body. Anything
-  else → 500 + logged. Response headers are
+  else → 500 + logged. Response header names may use any casing and
+  are lowercased on the wire, where a `content-type` the handler sets
+  wins over the inferred type. Response headers are
   allowlisted on the way out (content/caching metadata plus `x-*`); see
   the CSP section below for what is dropped and why.
 - **JSON encoding** (a `dict`/`list` return, or one as a `Response`
@@ -181,10 +187,13 @@ def post(req):
   VFS write is always a 500. `AppsConfig(readonly_handlers=True)` makes
   authoring answer the same way: every handler, whatever its verb, runs
   against the read-only filesystem and cache, through ws-curl, test_app,
-  a preview and a direct `dispatch` alike, and `api.log` says why a
-  write was refused. It is about the workspace only — a handler still
-  calls the host objects it is granted, and a database's write method
-  still writes — and the agent's own tools still write the workspace.
+  a preview and a direct `dispatch` alike, on every executor, and
+  `api.log` says why a write was refused. It is about the workspace
+  only — a handler still calls the host objects it is granted, and a
+  database's write method still writes — and the agent's own tools still
+  write the workspace, as test_app still writes its screenshots and the
+  request log. The apps notes then tell the agent every handler is
+  read-only.
 - **App state guidance — this is the load-bearing convention.** The
   workspace (`cache`, files) is **not** the app's database. It's the
   agent's authoring scratchpad, and the served snapshot is read-only, so
@@ -602,7 +611,7 @@ config = AppsConfig(static_assets={
 
 The paths follow a directory's rules (relative, no `.` or `..`, no
 path that is also another's directory), the bytes must be `bytes`, and
-the config keeps its own copy: different bytes are a new config. An
+the config keeps its own read-only copy: different bytes are a new config. An
 empty mapping is refused: it would claim its whole prefix and serve
 nothing. No
 file is written, so there is nothing for a temporary directory's
@@ -805,9 +814,15 @@ worker is the opposite case, code from a source no allowlist can name,
 so `script-src` still has no `blob:` and no `worker-src`/`child-src` is
 added (they fall through to `default-src 'self'`).
 
+**`'wasm-unsafe-eval'` is in the derived `script-src`.** Browsers gate
+WebAssembly compilation on `script-src`, so without it a library with a
+wasm core (duckdb-wasm, sql.js, pyodide) cannot load. It permits wasm
+compilation only, not `eval`.
+
 **`csp_extend` widens a directive; `csp` replaces the policy.**
 `AppsConfig.csp_extend={"connect-src": ("http://api.internal",)}` appends
-those sources to the derived policy, or adds a directive it does not
+those sources to the derived policy (de-duplicated, derived sources
+first), or adds a directive it does not
 name at all. It cannot remove a source — a policy that must be *tighter*
 is written out whole in `csp`, and setting both raises. The reason to
 prefer it over a copied policy is the same one that put the CSP behind
@@ -962,7 +977,8 @@ and whatever it holds when the run starts is what the page sees.
 
 Actions: `{"click": selector}`, `{"type": [selector, text]}`,
 `{"select": [selector, value]}`, `{"read": selector}`, `{"eval": js}`,
-`{"assert": js}`, `{"press": key}`, `{"goto": "about.html"}`,
+`{"assert": js}`, `{"press": key}`, `{"goto": "about.html"}` (a page of
+the app, by relative URL),
 `{"screenshot": true}` (optionally with `"grid"` and `"label"`, below),
 `{"wait": ms}`.
 
@@ -1367,16 +1383,15 @@ snapshot = store.publication("scoreboard").open(   # frozen Workspace
 )
 ```
 
-Three rules make that snapshot worth serving:
+Four rules make that snapshot worth serving:
 
 - **The app, not the session.** The published commit holds the files
   under `paths` (`("app/",)` by default) and the filesystem rows that
   describe them, and nothing else — not the cache, not the working
   directory, not the ws-git blob, not the conversation record, not the
-  uploads and scratch files sitting outside `app/`. A handler under a
-  frozen workspace can read the whole tree, and an export hands over
-  the whole tree, so "the whole tree" had better be the app. If your
-  handlers read data outside `app/`, name it: `paths=("app/",
+  uploads and scratch files sitting outside `app/` (why the commit is
+  derived rather than tagged: [design.md](design.md#publications)). If
+  your handlers read data outside `app/`, name it: `paths=("app/",
   "data/seed.csv")`. Backend modules the handlers import are the same
   rule read the other way: they belong under `app/api/` as
   `_`-prefixed files, where the publication carries them.
@@ -1394,12 +1409,10 @@ Three rules make that snapshot worth serving:
   was. Data an app needs precomputed belongs in a file under the
   published paths — write it out, commit it, publish it, and the
   handler reads it back.
-- **Provenance is a soft reference.** The session a version came from
-  is recorded in the commit's info as `published_from`, not as a parent
-  pointer. So a version pins none of that session's history alive, the
-  session can be deleted with every version of it still serving, and a
-  fork of a version starts as an app rather than as somebody's old
-  conversation.
+- **Provenance is a soft reference.** `published_from` in the commit's
+  info, not a parent pointer, names the session a version came from, so
+  the session can be deleted with every version still serving, and a
+  fork of a version starts as an app.
 
 Rolling `current` back and forward is a **code** move. A version's data
 lives in the external store its handlers reach through `host_objects`,
@@ -1456,12 +1469,11 @@ frozen workspace with an executor like any other.
 
 ### Token, database, route: the embedder's table
 
-The publication registry is deliberately generic — versions, the tag
-and ref of each, and which one is current. It carries no token, no
-route and no database path, because those are not properties of a
-published app; they are properties of one deployment of it. An embedder
-that serves publications keeps its own table keyed by name, and
-`resolve` is where the two meet:
+The publication registry holds versions, the tag and ref of each, and
+which one is current — no token, route or database path, which describe
+a deployment rather than the app ([design.md](design.md#publications)).
+An embedder that serves publications keeps those in its own table keyed
+by name, and `resolve` is where the two meet:
 
 ```python
 # the embedder's row: {token, publication name, db path, owner, ...}

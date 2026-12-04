@@ -176,12 +176,15 @@ source agent that has not committed since — merges the source's
 migrated head when no file changed between the two, and is refused
 otherwise.
 
+<a id="store-resolve"></a>
 **`store.resolve(ref)`** opens a frozen `Workspace` at the exact
 commit a ref names — files, cache and cwd, with no tag needed. A `Ref` is `session@commit`, optionally
 `session@commit:/path` (the path is carried, not yet interpreted);
 `Ref.parse(str)` and `str(ref)` are the two directions. Resolving into
 a session the store has never held raises rather than creating the
-branch. **A commit may be spelled short**, wherever a ref is taken
+branch. `root=` is the workspace root to read under: a commit holds its
+files at whatever root the session that made them used, so resolving at
+the wrong one reads an empty tree. **A commit may be spelled short**, wherever a ref is taken
 (`store.resolve`, `ws.checkout`, `ws.take`, `ws.fork(at=)`,
 `ws.files.attach`, `store.tags.add`, the ws-git verbs):
 a unique prefix of seven hex characters or more — the length every
@@ -280,8 +283,10 @@ checked first, so a ref into a session the store never held says so
 (`ValueError`) instead of reporting on a commit nothing could hold;
 a word that is neither tag nor commit raises `CommitNotFoundError`.
 
+<a id="store-tags"></a>
 **`store.tags`** — the store-scoped half of tags, the names that
-deliberately outlive the session that made them:
+deliberately outlive the session that made them (the two scopes, and
+what a tag is, are under [Tags](versioning.md#tags-wscapstags)):
 
 ```python
 store.tags.add(source, name, *, info=None) -> str      # source: a
@@ -294,6 +299,12 @@ store.tags.delete(name) -> None
 store.tags.at(name, **settings) -> Workspace           # frozen snapshot;
                                                       # close it
 ```
+
+`list_info()` is the bulk read: every store-scoped tag described on
+one backend open, where `info(name)` opens the store for each call — a
+store keeps no handle of its own, and holding a branch open by name
+would create that branch. `list()` stays the cheaper answer when only
+the commit ids are wanted.
 
 A store tag is a **ref**, spelled where `session@commit[:/path]` is
 spelled, so a new name may hold neither `@` nor `:` — the two
@@ -343,6 +354,7 @@ a name that is not a session id and so cannot reach it, and `clean()`
 keeps it: a branch head is a GC root, and the commit it holds owns
 nothing to sweep.
 
+<a id="frozen-opens"></a>
 **Frozen opens take execution settings.** `store.tags.at(name,
 **settings)`, `store.resolve(ref, *, root=None, **settings)` and
 `Publication.open(version=None, **settings)` accept `Store.open`'s
@@ -365,23 +377,17 @@ how a published handler reaches a live database. `Publication.open`
 takes no `root`: a version records the workspace root its files were
 published under, and reading them at another one finds an empty tree.
 A session's own `ws.tags.at(name)` is the other shape — it inherits
-the settings of the session it came from.
+the settings of the session it came from. What any frozen workspace
+refuses, whichever door it came through, is under
+[Frozen workspaces](versioning.md#frozen-workspaces).
 
 **A publication with no handlers opens static**, and that is the
-default tier. A published tree with no `.py` file directly under
-`app/api/` (an `_`-prefixed module there is a helper no URL routes to,
-not a handler) has nothing to execute, so `Publication.open` builds no
-executor for it at all — no sandbox, no worker, nothing warmed — and
-the files serve as the bytes they are. `ws.runtime.executes` says
-which tier a handle is on; on a static one every execution raises a
-`WorkspaceError` naming the publication and the ref to resolve if code
-is what you wanted. The execution settings are still accepted there
-and go unused — `executor_factory` is never called — so an embedder
-serving every publication from one table need not know a tree's tier
-before opening it. Only `Publication.open` decides this: `store.resolve`
-and `store.tags.at` name arbitrary states, and a frozen snapshot of a
-session is a legitimate thing to run code against. `docs/apps.md` has
-the serving half.
+default tier: with no handler under `app/api/`, `Publication.open`
+builds no executor, `ws.runtime.executes` is False, every execution
+raises a `WorkspaceError`, and the execution settings are accepted and
+go unused. `store.resolve` and `store.tags.at` never open static.
+[apps.md](../apps.md#static-publications-files-only-and-no-executor)
+has the rules and the serving half.
 
 A **writable mount is refused** (`ValueError` naming the point). A
 frozen workspace accepts no writes from anyone, and a mount is the one

@@ -249,6 +249,8 @@ its name.
   still alternate for every provider.
 - **`on_fold(record)`** is the embedder's hook for showing it: the
   studio emits a transcript marker.
+- **A failure inside the adapter** is logged, never raised into the
+  agent's model call: the request goes out uncompacted.
 
 **The cache-friendly summary.** The cheapest summary is written by the
 agent's own model, sent the same messages the agent was about to be

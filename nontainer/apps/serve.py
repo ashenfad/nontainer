@@ -82,11 +82,9 @@ def build_csp(
 
     ``'wasm-unsafe-eval'`` is present because browsers gate WebAssembly
     compilation on ``script-src``: without it, a vendored library with a
-    wasm core (duckdb-wasm, sql.js, pyodide) verifies green under
-    test_app — which enforces the allowlist by intercepting requests, not
-    by sending this header — and then dies only once published. That is
-    the verify-green/publish-broken split this whole declaration exists
-    to close. It permits wasm compilation ONLY; it does not enable
+    wasm core (duckdb-wasm, sql.js, pyodide) cannot load, under test_app
+    (which serves this header on the pages it loads) and once published
+    alike. It permits wasm compilation ONLY; it does not enable
     ``eval``, and it is far narrower than the ``'unsafe-inline'`` already
     on this line.
 

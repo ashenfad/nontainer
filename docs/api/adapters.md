@@ -377,7 +377,8 @@ both produce the same binding, the same file, and the same
 
 The agent's conversation stored in the workspace branch, so one commit
 holds the turn's files, `cache`, cwd **and** memory — `ws.checkout(commit)`
-restores all four, `fork_session()` branches all four.
+restores all four, `fork_session()` branches all four. Design and
+rationale: [agno-sessions.md](../agno-sessions.md).
 
 ```python
 from nontainer.adapters.agno_db import KvgitSessionDb, fork_session
@@ -397,83 +398,44 @@ which defeats the prompt cache. `sys.maxsize` sends them all, and
 [compaction](../compaction.md) keeps that inside the context window.
 
 `KvgitSessionDb` is an agno `JsonDb` whose **sessions table** lives in
-the branch:
+the branch, on the conversation plane: `__conversation__/index`,
+`__conversation__/record` and one `__conversation__/runs/<run_id>` key
+per run, as JSON-shaped dicts ([key layout, and the older `__agno__/`
+plane](../agno-sessions.md#where-the-session-goes)). Every other
+`BaseDb` table is inherited unchanged and writes to `db_path`.
 
-| key | value |
-|---|---|
-| `__conversation__/index` | core's index: harness `"agno"`, the session, ordered run ids, lineage |
-| `__conversation__/record` | session dict minus runs (and minus `run_ids`, which the index holds) |
-| `__conversation__/runs/<run_id>` | one run dict each |
-
-A session written before the plane was neutral holds `__agno__/session`
-and `__agno__/runs/<run_id>` instead; it reads the same and moves to
-`__conversation__/` on its next write (see
-[agno-sessions.md](../agno-sessions.md#where-the-session-goes)).
-
-One key per run so kvgit shares every earlier run by hash; values are
-the JSON-shaped dicts agno hands over, never pickled agno objects.
-Every other `BaseDb` table (memories, metrics, traces, evals,
-knowledge) is inherited unchanged and writes to `db_path`: those are
-cross-session and must not version with one branch.
-
-**The commit trigger.** `upsert_session` writes its keys and then, when
-the upsert added or changed a run, commits with `{"tool": "turn",
-"runs": {run_id: status}}` — so the commit happens at the moment agno
-persists the run, and names the runs that write changed, each with the
-status agno gave it: `"COMPLETED"` for a finished run, `"RUNNING"` for
-one agno checkpointed mid-run (`checkpoint="tool-batch"`, agno 3), which a
-later commit names again when it ends. A run agno hands back unchanged
-is not written again, so it is not named: reading a history for the
-commit that landed a run is a walk for the first one that names it. This is
-why `session_db=` exists: agno runs post hooks *before* it persists the
-session, so `tk.end_turn` would commit the files without the
-conversation. With a session db wired, `end_turn` is a no-op and stays
-harmless to leave in `post_hooks`. While a turn is open on the
-workspace (`ws.turn`), the write is left staged and the turn's end lands
-it, stamped with the turn's status rather than agno's.
-
-**One session per workspace.** `get_session` answers only for the
-branch's session id, `get_sessions` returns at most one, and an upsert
-with any other id raises `NotSupportedError` naming `fork_session` —
-which is what stops agno's own `Agent.fork_session` over a per-branch
-db (it copies runs into a *new* session id through the *same* db). Note
-that agno logs and swallows exceptions from `upsert_session`, so what
-the caller sees is that nothing was written. Team and workflow sessions
-raise too. For agno's cross-session features, and for agno's own fork,
-use `KvgitStoreDb` below.
-
-**Import.** `db.seed(session)` writes a whole `AgentSession` into a
-branch that holds no runs yet and commits it — the path for moving an
-existing conversation out of another agno db. The session and its runs
-land under the branch's own id, whatever id they carried at the source,
-so an agent opened on `session_id=ws.session` finds them. It refuses a
-branch that already holds runs, which is what keeps the rewind guard
-meaningful everywhere else.
-
-**Rewind.** Leave `Agent.cache_session` at its default (`False`): agno
-then re-reads the session every run, so a checkout needs no
-invalidation.
-With it on, an upsert whose prior runs are not a tail of the branch's
-`run_ids` raises (naming `cache_session`) and writes nothing. A tail,
-not the whole list, because agno 3.x reads with a run limit and writes
-back only the most recent runs; the branch keeps its full list.
+- **Commit trigger.** `upsert_session` writes its keys and, when the
+  upsert added or changed a run, commits with `{"tool": "turn",
+  "runs": {run_id: status}}`, agno's status for each run that write
+  changed. With `session_db=` wired, `tk.end_turn` is a no-op. Under an
+  open `ws.turn` the write stays staged and the turn's end commits it
+  with the turn's status. [Why](../agno-sessions.md#the-commit-trigger).
+- **One session per workspace.** `get_session` answers only for the
+  branch's session id; `get_sessions` returns at most one. An upsert
+  with any other id, and any team or workflow session, raises
+  `NotSupportedError` (agno logs and swallows it, so nothing is
+  written); this is what refuses agno's own `Agent.fork_session`. For
+  cross-session features use `KvgitStoreDb`.
+  [Details](../agno-sessions.md#one-session-per-workspace).
+- **`db.seed(session)`** writes and commits a whole `AgentSession`
+  under the branch's own id; it refuses a branch that already holds
+  runs. [Import and rewind](../agno-sessions.md#rewind).
+- **Rewind.** Leave `Agent.cache_session` at `False`. With it on, an
+  upsert whose prior runs are not a tail of the branch's `run_ids`
+  raises (naming `cache_session`) and writes nothing.
+  [Why](../agno-sessions.md#rewind).
 
 ```python
-child = fork_session(ws, "what-if", conversation="inherit")  # or "fresh"; at= a commit
+fork_session(ws, name, *, conversation="inherit", at=None) -> Workspace
+# conversation: "inherit" (carry the runs) or "fresh" (drop them and their folds)
+# at: a commit of this session to branch from; default the head
+
+child = fork_session(ws, "what-if", conversation="inherit")
 ```
 
-Returns the forked `Workspace`. The fork's record carries
-`session_id = name` and `session_data["forked_from_session_id"]
-= <parent>` (where agno keeps fork lineage), written in a commit of
-the fork's own, so its head is consistent — `ws.fork` rebinds a
-conversation it carries. Drive it with an agent whose `session_id` is
-the fork name. `"fresh"` drops the run keys (and compaction's folds
-over them) and empties `run_ids`, leaving the record: a clean chat over the forked files, under a
-session the db can write to. `at=` branches from an earlier commit of
-this session, files and conversation as they stood there, without
-rewinding this session to get there.
-
-Driving the fork is the same three constructions over the child:
+The fork's `session_id` is `name`, with the parent in
+`session_data["forked_from_session_id"]`. Driving the fork is the same
+three constructions over the child:
 
 ```python
 db2 = KvgitSessionDb(child, db_path="/var/agno")
@@ -482,7 +444,7 @@ agent2 = Agent(model=..., db=db2, session_id=child.session, tools=[tk2])
 ```
 
 kvgit refuses to fork a branch with staged changes, so fork between
-turns; in per-turn mode that is exactly when the workspace is clean.
+turns. [Fork](../agno-sessions.md#fork).
 
 #### `KvgitStoreDb` — one db per store, a branch per session
 
@@ -499,35 +461,23 @@ tk = WorkspaceTools(ws, commit="turn", session_db=db)
 agent = Agent(model=..., db=db, session_id="chat-42", tools=[tk])
 ```
 
-The agno-shaped face over the per-branch view: every session call is
-routed to a `KvgitSessionDb` over the workspace `open` returns, so the
-commit trigger and the guards are the same. `open` must return the
-live workspace for an open session (the one its toolkit writes through)
-and resume or create the branch otherwise; `WorkspaceTools` checks that
-through `db.owns(workspace)`.
+Every session call is routed to a `KvgitSessionDb` over the workspace
+`open` returns, so the commit trigger and the guards are the same.
+`open` must return the live workspace for an open session and resume
+or create the branch otherwise; `WorkspaceTools` checks that through
+`db.owns(workspace)`. On top of that:
 
-What the store adds: `get_sessions` lists every branch (committed heads,
-read without opening; filters, `sort_by` `created_at`/`updated_at`
-with ties by session id, `limit`/`page`; records loaded for the
-returned page only, and their runs unless `include_runs=False`; a
-small row per head, kept by commit hash, is what the filters and the
-count read, so only heads that moved since the last listing are read
-again), so
-`search_past_sessions` and the AgentOS routers see the store's
-sessions. `Agent.fork_session` works: a new id carrying
-`session_data["forked_from_session_id"]` forks the parent's branch and
-seeds agno's re-keyed copy of the runs — files shared by hash, the
-conversation copy not. `get_session` for an unknown id returns `None`
-and creates nothing. `delete_session` clears the conversation and
-leaves the branch to the embedder (`Store.delete`).
+- `get_sessions` lists every branch's committed head, with agno's
+  filters, `sort_by` `created_at`/`updated_at` (ties by session id) and
+  `limit`/`page`; `include_runs=False` leaves `runs` as `None`.
+- `Agent.fork_session` works: it forks the parent's branch and seeds
+  agno's re-keyed copy of the runs.
+- `get_session` for an unknown id returns `None` and creates nothing.
+- `delete_session` clears the conversation and leaves the branch
+  (`Store.delete` is the embedder's).
 
-This db is store-shaped already: its two arguments are a `Store` (or
-its path) and an `open(session_id) -> Workspace`, which is exactly the
-store and a `Store.open` the embedder wraps. The wrapper is the
-embedder's because `open` must hand back the *live* workspace for a
-session already open — a second `Workspace` over the same branch would
-split the turn across two staging buffers — and only the embedder
-knows which ones it is holding.
+How listing reads heads, and why `open` is the embedder's:
+[the store-level db](../agno-sessions.md#the-store-level-db).
 
 ### agno traces (`nontainer.adapters.agno_traces`, no extra)
 
@@ -560,22 +510,23 @@ alone, so reading an agno session's trace needs no agno install.
 
 ### agno compaction (`nontainer.adapters.agno_compaction`, `[agno]` extra, agno 2.5+)
 
-`CompactingCompression(ws, policy, *, on_fold=None, summary_model=None)`
-is an agno `CompressionManager` that keeps a long conversation inside
-the context window. Pass it as the agent's `compression_manager`, with
-`add_history_to_context=True` and `num_history_runs=sys.maxsize`.
-Before every model call it splices the fold in force over the earlier
-runs; once a request reaches `policy.budget` tokens it folds every
-earlier run into one summary, records it in the workspace, and calls
-`on_fold(fold)`. The run in progress is never folded. It compresses no
-tool result, and a failure inside it is logged, never raised into the
-agent's call.
+```python
+CompactingCompression(ws, policy, *, on_fold=None, summary_model=None)
+# an agno CompressionManager; pass it as the agent's compression_manager
+```
+
+Use it with `add_history_to_context=True` and
+`num_history_runs=sys.maxsize`. Once a request reaches `policy.budget`
+tokens it folds every earlier run into one summary, records it in the
+workspace and calls `on_fold(fold)`. It compresses no tool result, and
+a failure inside it is logged, never raised into the agent's call.
+Usage and parameters: [compaction.md](../compaction.md#api); how it
+folds: [the agno adapter](../compaction.md#the-agno-adapter).
 
 The harness-neutral half is `nontainer.compaction`:
 `Policy(budget, window=None)`, the `Fold` record, `record(ws, fold)`
 (staged for the turn's commit), `folds(ws)` (oldest first) and
-`in_force(ws_or_folds, message_ids)`. nontainer keeps the record and
-its rules; how and when to fold is each loop's. The design, what agno behaviour
+`in_force(ws_or_folds, message_ids)`. The design, what agno behaviour
 it rides on, and its limits (one run longer than the window still
 fails) are in [compaction.md](../compaction.md).
 

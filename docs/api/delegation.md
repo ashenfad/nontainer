@@ -5,8 +5,10 @@ Part of the [API reference](../api.md).
 ## Delegation (`nontainer.sessions`)
 
 Delegating to a subagent is a fork, and the helper, the `Job` /
-`Answer` records, the `SessionRunner` seam and the `sessions` tool are
-in [sessions.md](../sessions.md). The surface:
+`Answer` records and the `sessions` tool are in
+[sessions.md](../sessions.md); the `SessionRunner` seam is in
+[extending.md](../extending.md#sessionrunner--the-agent-loop). The
+surface:
 
 ```python
 Sessions(ws, runner, *, budget=None, max_workers=4, chain=(),
@@ -44,23 +46,18 @@ answer_notes(helper, inbox) -> list[Note]   # landed answers as delivered notes;
                                             # none for a helper with an inbox
 ```
 
-An async runner (`run` is `async def`, typed `AsyncSessionRunner`) runs
-on `loop`, `max_workers` at a time, and landing its answer runs on a
-thread; `close()` on that loop with runs in flight is refused (`aclose`
-awaits them). `ask(runner=)` runs one job on a runner of its own, sync
-or async, on a helper whose runner is another: a task's typed call on
-a helper driving another harness's delegates, say. An async one runs on
-the helper's loop, the `loop=` it was built with, or the loop the ask
-is made from.
+An async runner (`run` is `async def`, typed `AsyncSessionRunner`)
+runs on `loop`, `max_workers` at a time; what else changes is in
+[extending.md](../extending.md#sessionrunner--the-agent-loop).
+`ask(runner=)` runs one job on a runner of its own, sync or async, on a
+helper whose runner is another ([sessions.md](../sessions.md#the-helper-nontainersessions)).
 
 A ledger or an inbox that belongs to another session is refused with
-`SessionsError`, and so is an in-memory inbox beside a shared ledger:
-another process's helper would record answers into an inbox this one
-cannot see.
+`SessionsError`, and so is an in-memory inbox beside a shared ledger.
 
 `until_settled` runs a delegate's turns (`run_turn(None)` is a woken
 turn, opened with `turn.opening()`) until neither its own delegates nor
 a note in its inbox is outstanding, within `max_wakes` or until the
 helper closes. It is built on the [wake policy](inbox.md#the-wake-policy), with
-`max_wakes` as a budget no note refills.
-
+`max_wakes` as a budget no note refills; why a runner needs it is in
+[extending.md](../extending.md#sessionrunner--the-agent-loop).
