@@ -18,8 +18,8 @@ class HostObject:
     the object alone.
 
     ``type`` declares ``obj`` data of that type, sent into the sandbox
-    by value on every rung: in-process the object itself; under process
-    isolation and on dud a copy, pickled in (the safe direction: the
+    by value on every rung: in-process a copy made for each run; under
+    process isolation and on dud a copy, pickled in (the safe direction: the
     sandbox only unpickles what the host wrote), with the record and
     enum classes it holds imported there or rebuilt from their module's
     source. It is checked against the type here, strictly

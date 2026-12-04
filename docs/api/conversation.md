@@ -58,6 +58,7 @@ TraceEvent(kind, text, tool=None, args=None, error=False)   # kind: user | assis
 class TraceSource(Protocol):
     def read(self, body) -> TraceRun    # one run's stored body, in its harness's format
 NeutralTraces()                         # the source for runs stored as TraceRun.to_dict()
+                                        # (harness name NEUTRAL, "neutral")
 
 TraceCommit(id, tool, added=(), modified=(), removed=())   # paths relative to the root
 run_ranges(runs, infos) -> dict[str, range]   # each run's commits, by position in infos (oldest first)
@@ -78,7 +79,8 @@ harness recorded them and never summed, since providers disagree on
 what input and output include. `runs` are in the conversation index's
 order, and a run's ordinal is its position from 1.
 
-A store maps harness names to sources (`Store(traces=...)`), and
+A store maps harness names to sources (`Store(traces=...)`; agno's is
+`nontainer.adapters.agno_traces.AgnoTraces`), and
 `ws.files.attach(ref, at, trace=True)` mounts the conversation at a
 commit as these files ([Versioning](versioning.md#versioning-gated-by-wscaps)).
 
@@ -114,8 +116,9 @@ Encoded.from_bytes(blob)              # Malformed for anything else
 
 check(value, tp, *, names=None, full=False)   # Spec.of(tp).check, in one call
 decode(encoded_or_blob, tp, *, names=None)    # Spec.of(tp).decode, in one call
+kinds_of(tp, *, names=None)                   # Spec.of(tp).kinds, in one call
 copy(value)                     # a copy no route reaches the original through
-find_live(value) -> str | None  # where a value holds a live object
+find_live(value, *, full=False) -> str | None  # where a value holds a live object
 
 export_specs({"shape": spec, "result": spec}) -> dict   # specs as JSON data, "nt-spec/1"
 load_specs(data, *, module=None) -> dict[str, Spec]     # read back over classes built here
@@ -166,10 +169,12 @@ included. `load_specs` reads it back over classes it builds: a dataclass
 per record (a NamedTuple, TypedDict or pydantic model included) and an
 enum of the same kind per enum (a `Flag` stays a flag, so its
 combinations still decode), with the same names, fields and docstrings,
-shared across the specs, so values
-made there encode and decode into the writer's own classes. What a shape
-leaves behind is behaviour: methods, validators, and fields the class
-sets itself (`init=False`), which run when the writer decodes a value.
+shared across the specs, so values made there encode and decode into
+the writer's own classes. A field that isn't required and has no
+default written defaults to `None`. What a shape leaves behind is
+behaviour: methods, validators, and fields the class sets itself
+(`init=False`), which run when the writer decodes a value.
+
 The classes `load_specs` builds are shapes (`values.is_shape(cls)`):
 loading the same types into the same `module` again gives the same
 classes while any of them is in use (and they are let go with the
@@ -177,10 +182,12 @@ last), and they pickle as the data they were built from, since no
 module holds them. So they work as `PythonConfig.classes` and as the
 types of `HostObject(type=)` data on every rung: a worker process or a
 dud machine builds them again from that data.
-A live type, two different types under one name, or a name the reader
-would refuse (a keyword, say), is `Unsupported` when written. Reading back evaluates nothing: every name must be an
-identifier, every node a kind a spec has, nesting is bounded, and
-anything else is `Malformed`.
+
+Writing refuses, with `Unsupported`, a live type, two different types
+under one name, and a name the reader would refuse (a keyword, a
+dunder, a member with a leading underscore). Reading back evaluates
+nothing: every name must be an identifier, every node a kind a spec
+has, nesting is bounded, and anything else is `Malformed`.
 
 `encode` needs no type. A value becomes a JSON tree; what JSON lacks
 rides as numbered binary parts its leaves point to, tagged `"$nt"`:
@@ -202,8 +209,9 @@ ws.turns.current -> Turn | None      # the turn open now
 
 with ws.turn(run_id, inbox=inbox, harness="mine") as turn:   # or async with
     ...                                  # the loop: model calls, tool calls
-    turn.complete(body=run)              # or leave the block normally
+    turn.complete(body=run, record=...)  # or leave the block normally
 turn.bind(run_id)                        # once, for a loop that mints the id
+turn.run_id, turn.open                   # the run it names; whether it is still open
 turn.deliver(result) -> (text, notes)    # a tool result with its queued notes
 await turn.adeliver(result)              # the same, awaiting on_delivered
 turn.collect() -> list[Note]             # the notes alone, for a non-text result
@@ -222,27 +230,53 @@ session, and a workspace has one open at a time (another refuses with
 1. stores the run's `body` under its id when one is given (and the
    harness's session `record`), the run joining the conversation's index
    (`nontainer.conversation`; `harness` names who wrote it);
-2. settles the inbox's delivered notes;
+2. settles what the inbox's current attempt delivered;
 3. lands **one** commit with everything the turn left staged, stamped
    `{"tool": "turn", "runs": {run_id: status}}`, plus `"message"` when
    one is given. Nothing commits when nothing changed.
+
+When storing the run raises, the stored conversation is left as it
+was and the attempt's notes go back to the front of the queue rather
+than settling, since no stored run holds them; the error goes on. A
+status that is not a `RunStatus` is refused with `ValueError` and the
+turn stays open; a second end raises `RuntimeError`.
 
 Notes reach the model on tool results: call `turn.deliver(result)` on
 each one before the model sees it, and it appends what is queued in the
 inbox, then whatever each of `sources` adds (pass
 `lambda inbox: nontainer.sessions.answer_notes(helper, inbox)` for the
-answers of a helper built without an inbox; one built with
-`inbox=` puts them in the inbox itself). The notes are delivered, not settled,
+answers of a helper built without an inbox; one built with `inbox=`
+puts them in the inbox itself). The notes are delivered, not settled,
 until the turn ends; notes that cannot be appended stay queued for the
-next result. The inbox's `on_delivered` hears of each delivery.
+next result, and a tool that raised delivers nothing. The inbox's
+`on_delivered` hears of each delivery. For a result that is not text
+(one carrying images), `turn.collect()` hands over the notes to attach
+yourself (`inbox.render(notes)`, and `inbox.restore(notes)` if they
+can't be).
 
 A turn started for its delegates' answers or a queued note, rather than
 by a prompt, opens with `turn.opening()`: the notes are delivered from
 there as `deliver` delivers them, settle with the turn, and go back to
 the queue if they cannot be rendered.
 
+**Attempts.** Everything a turn delivers, and what its end settles,
+belongs to the inbox object's current attempt (`inbox.attempt`; see
+[the inbox](inbox.md#the-inbox-nontainerinbox)). A loop that throws an
+attempt's tool results away (a retry) calls `inbox.begin()`, which puts
+that attempt's notes back at the front of the queue and starts
+another. A loop that calls it at the start of every run, as the agno
+toolkit's `begin_turn` does, settles an opening's notes at once
+(`inbox.settle()`) before the run starts: the opening is the run's own
+message, which a retry keeps, so those notes must not go back. A host that
+took what was waiting with `inbox.claim()` makes that attempt current
+with `inbox.begin(attempt)` before the turn delivers anything, so the
+end settles the claimed notes; it renders them itself
+(`inbox.render(notes)`), since `opening()` delivers only what is still
+pending.
+
 Leaving the `with` block normally completes the turn; a
-`CancelledError` cancels it and any other exception fails it, and the
+`CancelledError` (or any other `BaseException` that is not an
+`Exception`) cancels it, any other exception fails it, and the
 exception goes on. A block that ended the turn itself is left alone.
 `ws.turn(run_id, resume=True)` continues an interrupted run in place,
 which the conversation must hold. A cancelled or failed run should be
@@ -252,7 +286,7 @@ still commit per call under `commit="call"`; while a turn is open, the
 agno db and `tk.end_turn` leave the run's commit to it.
 
 ```python
-RunStatus = Literal["completed", "cancelled", "interrupted", "failed"]
+RunStatus = Literal["completed", "cancelled", "interrupted", "failed"]   # RUN_STATUSES
 
 RunStarted(run_id)                         # first, always
 TextDelta(text), ThinkingDelta(text)       # streamed model output
@@ -266,14 +300,17 @@ RunEnded(status: RunStatus, message)       # last, always
 DeliveredNote(id, text, kind, label, job, answer)  # answer: a delegate's Answer
 DeliveredNote.of(note), Compacted.of(fold)  # from an inbox Note, a compaction Fold
 
-TurnEvent = Union[...]                     # the nine above
-event_from_dict(data) -> TurnEvent         # the reverse of dataclasses.asdict
+TurnEvent = Union[...]                     # the nine above (TURN_EVENTS)
+event_from_dict(data) -> TurnEvent         # the reverse of dataclasses.asdict;
+                                           # ValueError for an unknown kind
 ```
 
 One vocabulary for what a turn streams, whatever loop produced it.
 Each event is a frozen, keyword-only dataclass whose `kind` is its
-class name (`RunStarted(run_id="r1")`). A
-harness that owns its loop yields them directly; the agno adapter's
+class name (`RunStarted(run_id="r1")`); the JSON Schema of the union is
+`nontainer/conformance/schema/turn_event.schema.json`. It is the live
+stream only; stored formats stay the harness's own. A harness that
+owns its loop yields them directly; the agno adapter's
 conformance harness maps agno's run events onto them. What each status
 means, and the harness corpus that checks a harness against the
 contract (`nontainer.conformance`: tiers 0–5, `AgnoHarness`, and

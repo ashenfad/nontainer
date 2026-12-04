@@ -7,8 +7,9 @@ on is in the [design notes](design.md).
 
 Status: implemented. Ships under the `[agno]` extra as
 `nontainer.adapters.agno_db` (`KvgitSessionDb`, `KvgitStoreDb`,
-`fork_session`); the
-API reference has the usage shape.
+`fork_session`); the [API
+reference](api/adapters.md#agno-sessions-nontaineradaptersagno_db-agno-extra)
+has the usage shape.
 
 ## Goal
 
@@ -16,10 +17,10 @@ One kvgit commit holds everything a turn touched: files, `cache`,
 cwd, **and the agent's conversation**. `ws.checkout(commit)` rewinds
 all four together; `ws.fork(name)` branches all four together.
 
-Today the conversation lives wherever the embedder points agno's
-`db=` (sqlite, json, postgres), so an embedder that wants to rewind
-memory alongside files has to stamp the workspace head onto each
-turn, truncate agno's run list by hand, and hope the two writes
+With any other agno db, the conversation lives wherever the embedder
+points agno's `db=` (sqlite, json, postgres), so an embedder that wants
+to rewind memory alongside files has to stamp the workspace head onto
+each turn, truncate agno's run list by hand, and hope the two writes
 never diverge. Putting the session in the workspace makes the join
 disappear: there is one store, one commit, one checkout.
 
@@ -30,7 +31,7 @@ extension point rather than through agex.
 
 agno's `AgentSession.to_dict()` is a flat dict plus a `runs` list of
 run dicts, each carrying a `run_id`. The workspace stores it on the
-harness-neutral conversation plane ([`nontainer.conversation`](api.md)),
+harness-neutral conversation plane ([`nontainer.conversation`](api/conversation.md#nontainerconversation--the-stored-conversation)),
 **one key per run**, not one blob:
 
 ```
@@ -114,8 +115,7 @@ too, in agno 3's shape, for a caller that looks for them.
 
 A `KvgitSessionDb` is constructed from one workspace and holds
 exactly one session: the one the conversation's index names. There is
-no routing. Whatever agno writes
-through it lands in that branch.
+no routing. Whatever agno writes through it lands in that branch.
 
 - `get_session(session_id)` returns the branch's session when the id
   matches, else `None`.
@@ -128,14 +128,14 @@ through it lands in that branch.
   rewrites the record.
 
 Every refusal here lands softly: agno's run loop wraps its storage calls
-in a catch-all that logs a warning and carries on. Calling the db
-directly raises; driving it through an `Agent` shows a warning and the
-observable effect is that nothing was written. In per-turn mode without
-a turn, a refused or failed upsert also means no commit fired, so the
-turn's staged files ride into the next turn's commit; under a turn
-(`ws.turn`), the turn's end commits whatever was staged. That is agno's behaviour,
-not a choice here, and it is why the guards refuse *before* writing
-anything.
+in a catch-all that logs a warning and carries on. That is agno's
+behaviour, not a choice here, and it is why the guards refuse *before*
+writing anything. Calling the db directly raises; driving it through an
+`Agent` shows a warning and the observable effect is that nothing was
+written. In per-turn mode without a turn, a refused or failed upsert
+also means no commit fired, so the turn's staged files ride into the
+next turn's commit; under a turn (`ws.turn`), the turn's end commits
+whatever was staged.
 
 Only `AgentSession` is supported. Team and workflow sessions raise
 `NotSupportedError`.
@@ -150,8 +150,9 @@ draws everywhere: session state versions, world state does not.
 
 Subclassing `JsonDb` rather than implementing `BaseDb` from scratch
 is deliberate. `BaseDb` is roughly 150 abstract methods; the sessions
-table is seven of them. Overriding seven public
-methods is the whole exposure to agno churn.
+table is seven of them, and agno 3's run methods (above, with
+`upsert_run`) five more. Overriding those public methods is the whole
+exposure to agno churn.
 
 ## Values
 
@@ -161,20 +162,27 @@ depends on agno's class layout, and the exporter story (dump a
 branch to plain files) stays trivial. `AgentSession.from_dict` /
 `RunOutput.from_dict` rebuild the objects on read.
 
+Two things change on the way in. The messages compaction inserted are
+dropped (above). And a call through nontainer's toolkit that failed (a
+non-zero exit, python that raised) is flagged `tool_call_error` on its
+tool message and its `tools` entry, which agno sets only when the tool
+function itself raises; a flag once stored is kept on later writes.
+That is what lets a trace (`AgnoTraces`) count those failures.
+
 ## The commit trigger
 
-The two commit modes stay as they are. What changes is what
-fires the per-turn commit when a session db is wired in.
+The two commit modes are the toolkit's own. A session db changes only
+what fires the per-turn commit.
 
-`WorkspaceTools(commit="turn")` means one commit per turn. Today
-that commit comes from the `end_turn` post hook. With a
-`KvgitSessionDb` on the same workspace it comes from the db instead:
-`upsert_session` writes its keys and then, if the upsert added or
-changed a run, commits them, with `info={"tool": "turn", "runs":
-{run_id: status}}` naming the runs that write changed. The post hook
-becomes a no-op on such a
-workspace, so wiring it stays harmless and existing embedder code
-keeps working.
+`WorkspaceTools(commit="turn")` means one commit per turn. Without a
+session db, that commit comes from the `end_turn` post hook. With a
+`KvgitSessionDb` on the same workspace (`session_db=db`) it comes from
+the db instead: `upsert_session` writes its keys and then, if the
+upsert added or changed a run, commits them, with `info={"tool":
+"turn", "runs": {run_id: status}}` naming the runs that write changed,
+each with agno's status (`"COMPLETED"`, or `"RUNNING"` for a run agno
+checkpointed mid-run). The post hook becomes a no-op on such a
+workspace, so wiring it stays harmless.
 
 So the turn's files, cache, cwd, and conversation land in one
 commit, and the commit happens at the moment agno persists the run.
@@ -200,15 +208,9 @@ agno may also upsert the session before the first run (creating the
 record). That write carries no run, so it does not commit; it is
 staged and rides into the turn's commit.
 
-One commit per turn is a preference, not a requirement. It keeps
-the "a commit is a turn" invariant that `ws.checkout(commit)` and
-`ws.log()` lean on, and it costs nothing when the db is the
-trigger. If that proves awkward in practice, the acceptable fallback
-is the post hook committing files and the db committing the
-conversation as a second commit, with the first stamped
-`info={"tool": "turn", "partial": True}` so history consumers can
-skip it. That fallback is what the two-commit shape costs: step
-counts off by one unless callers skip partials.
+One commit per turn keeps the "a commit is a turn" invariant that
+`ws.checkout(commit)` and `ws.log()` lean on, and it costs nothing
+when the db is the trigger.
 
 Under `commit="call"` every mutating tool call still commits,
 and the db commits its own trailing write, so the head at the next
@@ -284,13 +286,13 @@ rebinds the index as it takes it: the index names `name` and records
 the session the conversation came from, and the db reads those back
 as `session_id` and `session_data["forked_from_session_id"]`, where
 agno keeps fork lineage, so agno's own readers find it and it rides
-along on every later upsert. A branch holds one session's conversation, and the
-fork is a new session. With `conversation="fresh"` the run keys are
-deleted, with compaction's folds over them, and `run_ids` cleared,
-giving a clean chat over the forked
-files under a session the db can write to. Run ids are
-left as they are: agno mints fresh ones on its own fork only to
-avoid collisions inside a shared db, and branches never share one.
+along on every later upsert. A branch holds one session's
+conversation, and the fork is a new session. With
+`conversation="fresh"` the run keys are deleted, with compaction's
+folds over them, and `run_ids` cleared, giving a clean chat over the
+forked files under a session the db can write to. Run ids are left as
+they are: agno mints fresh ones on its own fork only to avoid
+collisions inside a shared db, and branches never share one.
 
 agno's `Agent.fork_session` cannot be used over a per-branch db. It
 deep-copies every run into a *new session id through the same db*,
@@ -299,8 +301,9 @@ guard above turns that into a `NotSupportedError` whose message
 names `fork_session(ws, ...)`. Over the store-level db below it
 works, because the store can create the branch.
 
-Rewind-then-fork branches from any commit with the conversation
-as it was at that commit.
+`fork_session(ws, name, at=commit)` branches from any earlier commit of
+the session, with the files and the conversation as they were there,
+without rewinding the session itself.
 
 ## The store-level db
 
@@ -364,8 +367,10 @@ branch; a branch's life belongs to the embedder. The inherited
 tables at `db_path` are shared by every session, which is what agno
 expects of memories and metrics.
 
-The store path is the same `store=` the embedder passes to
-`workspace()`; the kvgit store is its `kvgit/` subdirectory.
+A path in place of the `Store` is taken as `Store(path)`, the same
+`store=` the embedder passes to `workspace()`, and finds the backend
+as that does (on disk, `<path>/kvgit`). Pass the `Store` itself when
+it was built with `kv=` or in memory.
 
 ## agno assumptions this rides on
 
@@ -380,6 +385,9 @@ CI's `agno-versions` matrix runs the session-db tests on agno 2.1.0,
   not implement it, nothing in agno calls it, and this db inherits
   that not-implemented state rather than answering a different
   question under the same name.
+- agno 3's run methods and signatures: `upsert_run` (called right
+  after `upsert_session` with the run it stored), `get_run`,
+  `get_runs`, `delete_run` and `delete_runs`.
 - `AgentSession.to_dict()` emits `runs` as a list of dicts with
   `run_id`; `AgentSession.from_dict` accepts the same. `RunOutput`
   carries `forked_from_session_id`; a forked session carries its
@@ -406,8 +414,9 @@ CI's `agno-versions` matrix runs the session-db tests on agno 2.1.0,
 - Concurrency: one agent per workspace, which the workspace's
   single-writer lock already assumes.
 - The embedder's own event log or transcript is not addressed here.
-  With runs individually addressable it can become a projection of
-  the run keys later; it is not required to.
+  With runs individually addressable it can be a projection of the run
+  keys, as the trace files are (`nontainer.traces`, read through
+  `AgnoTraces`); it is not required to be.
 - The app `db` host object is unaffected. External state has no
   history, on purpose.
 - No attempt to version user memories or any cross-session table.

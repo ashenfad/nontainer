@@ -24,7 +24,7 @@ Supported: the dispatch core, the handler contract, a `ws-curl` terminal
 builtin, `ws-pytest` and `ws-vitest` ones ([testing.md](testing.md) —
 the unit tier below a request, where a handler is reached with
 `call(...)` and a frontend module runs in a browser page of its own),
-`test_app` via Playwright, a Starlette `APIRouter` for live serving, and
+`test_app` via Playwright, a mountable Starlette `Router` for live serving, and
 embedder-supplied static assets served alongside the app
 (`AppsConfig.static_assets` — vendored libraries, fonts; the air-gap
 path).
@@ -42,7 +42,7 @@ HTM+Preact path only).
 /workspace/app/api/scores.py       ← handlers: routes /api/scores
 /workspace/app/api/_lib.py         ← _-prefixed: shared backend code —
                                      importable, never routable
-/workspace/app/logs/api.log        ← one line per request, + tracebacks
+/workspace/app/logs/api.log        ← one line per /api request, + tracebacks
                                      and handler print() output
 /workspace/app/screenshots/        ← test_app's page captures
 ```
@@ -104,12 +104,19 @@ itself, which `ws-pytest` reaches with `call("scores", db=fake)` — is in
 
 ## Handler contract
 
-File-based routing + verb exports (the Next.js/SvelteKit idiom):
+File-based routing + verb exports (the Next.js/SvelteKit idiom).
+Routing is one level deep: `/api/<name>` runs `app/api/<name>.py`, and
+nothing in a subdirectory of `api/` is routed. A method the file has no
+function for answers 405, and a top-level function that is not a verb
+gets a note in `api.log`, since no request ever calls it.
 
 ```python
 # /workspace/app/api/scores.py
+import json
+
 def get(req):
-    rows = json.loads(open('/data/scores.json').read())
+    with open("/workspace/app/data/scores.json") as f:
+        rows = json.load(f)
     return {"scores": rows[: int(req.params.get("limit", 10))]}
 
 def post(req):
@@ -120,14 +127,17 @@ def post(req):
 
 - **Request** is a frozen dataclass: `method`, `path`, `params`
   (query, str→str), `headers` (allowlisted subset, lowercased names), `body: bytes`,
-  `json` (lazy parse), plus `require(name, type)` sugar → clean 400s.
+  `json` (the body parsed host-side when it is JSON, else `None`), plus
+  `require(name, type)` sugar → clean 400s.
   It is picklable data — it crosses the sandbox boundary as an input.
-- **Liberal returns**: `dict`/`list` → JSON 200 · `str` → text/html by
-  extension sniff · `bytes` → octet-stream · a table (`DataFrame`,
+- **Liberal returns**: `dict`/`list` → JSON 200 · `str` →
+  `text/plain` · `bytes` → octet-stream · `None` → 204 · a table (`DataFrame`,
   `Series`, pyarrow `Table`, anything with `__arrow_c_stream__`) → JSON
   rows, or an Arrow stream when the request asks for one (see [Table
   returns](#table-returns)) · `Response(status=, body=, headers=)` for
-  control · `raise HttpError(404, "msg")` for error paths. Anything
+  control, including a `content-type` header for HTML or any other
+  type · `raise HttpError(404, "msg")` for error paths, answered with a
+  JSON `{"error": "msg"}` body. Anything
   else → 500 + logged. Response headers are
   allowlisted on the way out (content/caching metadata plus `x-*`); see
   the CSP section below for what is dropped and why.
@@ -155,9 +165,10 @@ def post(req):
   to the value, in the response's `error` and the `BAD RETURN` line of
   `api.log`: `$.rows[3].tags: set is not JSON-encodable (its order is
   unstable; return sorted(...))`.
-- **Status**: a `Response` status, or an `HttpError`'s, must be an
-  integer from 100 to 599; anything else is refused like an
-  unencodable return (500 + `BAD RETURN` in the log).
+- **Status**: a `Response` status must be an integer from 100 to 599,
+  and an `HttpError`'s from 400 to 599 (a success is a `Response`);
+  anything else is refused like an unencodable return (500 +
+  `BAD RETURN` in the log).
 - **Size**: a text body (JSON, `text/*`, XML, JavaScript) is capped at
   `max_response_bytes` (10 MB) and any other body at
   `max_binary_response_bytes` (32 MB); see [Response size](#response-size).
@@ -200,7 +211,7 @@ def get(req):
 
 | Returned | Request's `Accept` | Response |
 |---|---|---|
-| `DataFrame`, `Series`, pyarrow `Table`, or an object with `__arrow_c_stream__` (polars, a DuckDB relation, ...) | lists `application/vnd.apache.arrow.stream` | an Arrow IPC **stream** (`application/vnd.apache.arrow.stream`) |
+| `DataFrame`, `Series`, pyarrow `Table` or `RecordBatch`, or an object with `__arrow_c_stream__` (polars, a DuckDB relation, ...) | lists `application/vnd.apache.arrow.stream` | an Arrow IPC **stream** (`application/vnd.apache.arrow.stream`) |
 | the same | anything else, or none | JSON rows: `[{"year": 2023, "revenue": 1.5e6}, ...]`, the shape of `df.to_dict("records")`, encoded by the rules above (NaN → `null`, dates → ISO 8601) |
 | a table nested in a `dict`/`list` (`{"rows": df, "total": 42}`) | any | JSON, the table as its rows; Arrow applies only to a table that is the whole return |
 
@@ -360,9 +371,10 @@ extension surface (`Runtime.exec_python`, no commit) with:
   `<root>/app` before the agent has built anything, and embedders
   answer "is there an app yet?" with `isdir(<root>/app)`. Static
   assets are not logged; they would bury the tracebacks.
-- request lines from READ-ONLY requests buffer in memory while the
-  workspace is clean, and flush when writing is free (the workspace is
-  dirty anyway), when a diagnostic is written, or on an explicit
+- request lines buffer in memory while the workspace is clean (as it
+  is after a read-only request), and flush when writing is free (the
+  workspace is dirty anyway, the provider has no staging, or a log sink
+  takes the lines), when a diagnostic is written, or on an explicit
   `AppRuntime.flush_log()`. This is not an optimization: per-request
   atomicity below is gated on `not ws.uncommitted`, so a log line written
   during a GET would silently disable handler rollback for the next
@@ -370,7 +382,7 @@ extension surface (`Runtime.exec_python`, no commit) with:
   runtime cannot claim the dirt as its own and roll back anyway,
   because `discard()` is all-or-nothing at the provider level and the
   protocol exposes only a boolean: "my log line" is indistinguishable
-  from a screenshot written mid-run. `curl` and `test_app` flush when
+  from a screenshot written mid-run. `ws-curl` and `test_app` flush when
   they finish — both run inside a tool call that commits anyway,
   and both are followed by the agent reading the log.
 
@@ -431,11 +443,13 @@ declares that as its ceiling (see [Response size](#response-size)).
 On a VM rung the guest has no nontainer installed, so the encoder
 arrives the way the contract classes do: as the source of
 `nontainer/apps/contract.py`, which the guest builds into a module. That
-module imports only the standard library (numpy and pandas only when
-encoding a value of theirs), and a test pins it.
+module imports only the standard library (numpy, pandas and pyarrow
+only when encoding a value of theirs), and a test pins it.
 
-Handler executions hold the same per-workspace lock as tool calls —
-serialized per session, by design (handlers are ms-scale).
+While an app is authored, handler executions hold the same
+per-workspace lock as tool calls — serialized per session, by design
+(handlers are ms-scale). A frozen snapshot takes no lock, and its
+requests run side by side ([below](#live-serving-frozen-snapshots)).
 
 Consumers:
 
@@ -445,11 +459,12 @@ Consumers:
    The agent's fast inner loop; no browser, no server.
 2. **`test_app`** (headless verify): Playwright intercepts ALL requests
    from a fresh browser context via `page.route` — static paths served
-   from the workspace fs, `/api/*` through dispatch, external hosts
-   default-denied except `AppsConfig.script_hosts` (default: esm.sh
-   and friends for HTM/Preact). The workspace IS the origin; no port,
-   no server.
-3. **Live serving** (embedder opt-in): a Starlette `APIRouter` mounted
+   from the workspace fs, `/api/*` through dispatch, external scripts
+   refused except from `AppsConfig.script_hosts` (default: esm.sh and
+   friends for HTM/Preact), external data, imagery, styles and fonts
+   let through from any https host as the served CSP allows. The
+   workspace IS the origin; no port, no server.
+3. **Live serving** (embedder opt-in): a Starlette `Router` mounted
    by the host app at `/apps/{token}/{path}`, resolving token →
    workspace via an embedder-supplied lookup. Same dispatch, same
    static serving.
@@ -514,10 +529,11 @@ Structural constraint first: termish commands are pure-Python over the
 `FileSystem` protocol — **external binaries (esbuild, node) cannot see
 a virtual filesystem**. That wall sorts the options:
 
-What the DEFAULT `frontend_notes` block offers, for an embedder that
-vendors nothing and can reach the CDN allowlist. An embedder that ships
-its own stack replaces this wholesale — including which of these to
-prefer, which is why the list is no longer phrased as a ranking.
+What works without a build, for an embedder that vendors nothing and
+can reach the CDN allowlist. The built-in `frontend_notes` block
+recommends plain DOM first and teaches (1) for components; an embedder
+that ships its own stack replaces that block wholesale, including which
+approach to prefer, so the list is not a ranking.
 
 1. **HTM + Preact, no build** — `import from 'https://esm.sh/preact'`
    + `html\`...\`` templates. What the built-in block teaches.
@@ -727,9 +743,11 @@ AppsConfig(handler_example=(
 ))
 ```
 
-- `None` (default) keeps the built-in `get`/`post` pair, which keeps
-  state in `cache` — right for a deployment whose apps have a cache and
-  nothing else.
+- `None` (default) keeps the built-in `get`, which reads a file under
+  `app/data/` and writes nothing. It keeps no state in `cache` or in
+  workspace files because a published app can do neither: a
+  publication carries `app/` and no cache, and its handlers are
+  read-only for every verb.
 - `""` omits it, leaving the rules with no worked example.
 - A string replaces it. `__WS__` becomes the workspace root, as
   everywhere else in the notes, and the block carries its own opening
@@ -737,8 +755,9 @@ AppsConfig(handler_example=(
 
 **What stays nontainer's either way:** only verb functions
 (get/post/put/delete/patch) are routed, the return shapes, `HttpError`,
-and the read-only filesystem and cache a GET handler runs under. Those
-are the dispatcher's contract, not a house style.
+and the read-only filesystem and cache a GET handler runs under (every
+handler, once published or under `readonly_handlers`). Those are the
+dispatcher's contract, not a house style.
 
 ### Script hosts: one declaration, four surfaces
 
@@ -800,8 +819,8 @@ and the tile server or API answers on plain `http://`, which
 `connect-src 'self' https:` refuses.
 
 Interception follows the resolved policy for those resources, not just
-for scripts. It has its own rule — scripts from `script_hosts`, data and
-imagery from any https host — and a request the *policy* permits is now
+for scripts. It has its own rule — scripts from `script_hosts`; data,
+imagery, styles and fonts from any https host — and a request the *policy* permits is
 let through on top of it, so an http host in `img-src` or `connect-src`,
 or a framed origin in `frame-src`, verifies the way it serves. Widening
 a directive an embedder cannot verify against would be the divergence
@@ -812,7 +831,8 @@ returning its own `Content-Security-Policy` header does not get it
 served — contained code does not choose its own containment. That is
 one case of a general rule: handler response headers are allowlisted
 the way request headers are. `content-type`, `cache-control`, `vary`,
-`etag`, `last-modified`, `content-disposition`, `location`, and any
+`etag`, `last-modified`, `content-disposition`, `location`,
+`accept-ranges`, `content-range`, and any
 `x-*` custom header reach the browser; everything else is dropped,
 because the rest grant privileges on the *embedder's* serving origin —
 `set-cookie` plants a cookie there, `access-control-allow-*` hands
@@ -862,17 +882,21 @@ A private npm registry (Artifactory etc.) is not directly usable here:
 registries serve package *tarballs* (CJS, bare specifiers), not
 browser-loadable ES modules. The working pattern is a self-hosted
 esm.sh instance configured with the private registry as its upstream,
-added to `script_hosts` as above — or prebuilt ESM bundles vendored
-into the workspace (`/vendor/lib.js`), which needs no config at all
-since `'self'` is always allowed.
+added to `script_hosts` as above — or prebuilt ESM bundles served
+same-origin, which need no `script_hosts` entry since `'self'` is
+always allowed: declared as `static_assets`, or written into the app
+tree (`app/vendor/lib.js`, imported by the relative URL
+`vendor/lib.js`).
 
-Air-gapped deployments, where agents' trained reflexes point at public
-hosts that don't resolve, are a designed-for-later shape (a
-`script_mirrors` host→mirror map: test_app reroutes intercepted
-requests; served HTML gets an injected import map remapping the URL
-prefixes). Where the deployment can manage split-horizon DNS plus an
-internal CA, that solves it below nontainer with no config at all —
-only the test_app browser's CA trust needs care.
+An air-gapped deployment today declares `static_assets`, replaces
+`frontend_notes` to say where the libraries are, and sets
+`script_hosts=()`. What it cannot yet do is catch the public URLs an
+agent reaches for by reflex: rerouting those is a designed-for-later
+shape (a `script_mirrors` host→mirror map: test_app reroutes
+intercepted requests; served HTML gets an injected import map remapping
+the URL prefixes). Where the deployment can manage split-horizon DNS
+plus an internal CA, that solves it below nontainer with no config at
+all — only the test_app browser's CA trust needs care.
 
 ## Namespace access from app code
 
@@ -968,8 +992,9 @@ holds it: at `"desktop"` every screenshot of it loses its right third.
   a promise the expression returns.) But
   expectation-free `read` observations have no outcome to retry
   against (`networkidle` is sticky post-navigation and discouraged
-  upstream), so click/type — and `read` itself, before observing —
-  settle via an idle-gap heuristic: track in-flight requests, wait for
+  upstream), so the actions that change the page (`click`, `type`,
+  `select`, `press`, `goto`) settle after acting, and `read` and `eval`
+  before observing, via an idle-gap heuristic: track in-flight requests, wait for
   a 300ms quiet gap, capped (`settle_cap`, default 5s). A settle that
   exits via the cap attaches a stale-risk note to that action's result
   instead of silently passing — false-green is the failure an agent
@@ -1049,8 +1074,10 @@ holds it: at `"desktop"` every screenshot of it loses its right third.
   diagnostic is worse than an absent one, because it sends the repair
   loop somewhere the agent cannot fix.
 - `TestAppResult.ok` is: loaded, no action errored, no assert falsy, no
-  CSP violation stopped code running, and no request used an **absolute
-  url**. A refused image or font is a warning; refused *code* is a
+  page error, no CSP violation stopped code running, and no request
+  used an **absolute url**. A request the app answered with an error
+  status is listed (`failed_requests`) but does not fail the run by
+  itself, since a check may expect it. A refused image or font is a warning; refused *code* is a
   failure, and so is a relocatability bug — the harness 404s an absolute
   path with a JSON body, so an app that calls `.json()` without checking
   `.ok` renders as if fine while being broken in production.
@@ -1062,17 +1089,21 @@ holds it: at `"desktop"` every screenshot of it loses its right third.
   `data-key`s actually present — Playwright says only what it waited
   for, which leaves an agent re-guessing blind.
 - `TestAppResult`: per-action results, console messages, page errors,
-  screenshots as PNG bytes (host-side; adapters write them to
-  `/workspace/app/screenshots/` and return workspace paths in the observation —
-  bytes never inline in model text; vision-capable harnesses can load
-  the file). Each run's captures are named for it
+  refused requests phrased as fixes (`rejected`), requests answered
+  with an error status (`failed_requests`), the run's binding
+  (`bound`), a `load_error`, and screenshots as workspace paths (the
+  run writes the PNGs to `/workspace/app/screenshots/` — bytes never
+  inline in model text; vision-capable harnesses can load the file).
+  Each run's captures are named for it
   (`<run>-<label>-<n>.png`, the run's start in UTC to the millisecond
   and four random hex digits),
   so a path names one capture and keeps naming it; the directory keeps
   the newest 50 (`KEPT_SCREENSHOTS`), and the session's history the
   rest.
-- Result caps mirror `max_observation`; screenshot count capped per
-  call.
+- Results are capped by count: 100 distinct console lines (the
+  rendering shows the last 10, plus up to 5 earlier errors or warnings
+  they would have buried), 20 refused requests, 20 page errors, and
+  `max_screenshots` captures per run (default 5).
 - **Grids: many frames for the context cost of one.** Screenshots that
   name the same `grid` are not returned one by one. When the run ends,
   each grid becomes one image: its frames tiled in the order they were
@@ -1269,7 +1300,7 @@ Killing a worker process is where ownership matters:
 
 nontainer's delivery surface is exactly: the `/workspace/app` convention, the
 dispatch function, `store.publish` and its registry, the mountable
-`APIRouter`, and the token shape. Hosting, TLS, domains, user auth,
+router, and the token shape. Hosting, TLS, domains, user auth,
 deploy targets — the harness's. Some
 of those are not merely yours to choose but load-bearing for the
 guarantees above: **Hosting for real (the embedder's half)**, below,
@@ -1321,7 +1352,7 @@ they are two deployments of one app.
 ### `store.publish` makes the snapshot
 
 The snapshot a router serves is a **publication**: a named, versioned
-state produced by `store.publish(ws, name)` (see `docs/api/store.md`).
+state produced by `store.publish(ws, name)` (see the [store API](api/store.md)).
 
 ```python
 pub = store.publish(ws, "scoreboard")      # -> v1, and current

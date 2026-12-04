@@ -10,7 +10,7 @@ pip install nontainer[agno]     # + agno Toolkit adapter
 pip install nontainer[mcp]      # + MCP server
 pip install nontainer[apps]     # + app handlers, ws-curl, test_app, serving
 pip install nontainer[agentfs]  # + AgentFS backend
-pip install nontainer[dud]      # + real-machine / microVM execution (3.11+)
+pip install nontainer[dud]      # + real-machine / microVM execution
 pip install nontainer[postgres] # + Postgres for the store (Store(kv="postgresql://..."))
 ```
 
@@ -35,8 +35,8 @@ print(f"{count} rows")
 
 Both tools share one world: files written by the shell are read by
 python and vice versa, and `cd` is stateful across calls. Results
-never raise for agent-code failure — check `r.exit_code` / `r.error`
-or just truthiness.
+never raise for agent-code failure — check `r.exit_code` (terminal) or
+`r.error` (python), or just truthiness.
 
 ## The versioned workspace (kvgit backend, the default)
 
@@ -141,7 +141,7 @@ child.index.commit("refactored auth")
 
 # see what it did before deciding — grouped by what you sent it to do
 d = ws.diff(ws.head, child.index.head)
-d.in_seed, d.elsewhere                  # {auth.py}, {notes.md}
+d.in_seed, d.elsewhere                  # {'/workspace/auth.py'}, {'/workspace/notes.md'}
 
 ws.index.merge("refactor")              # or take a subset instead:
 # ws.take("refactor", paths=["auth.py"])
@@ -175,8 +175,8 @@ called, which no adapter does for you; until then the agent gets
 `ws-git: command not found`. It returns whether the agent can type the
 verb — True when it installed it and True when it was already there,
 False on an executor that neither runs injected commands nor ferries
-`ws-*` verbs into a guest, where nothing can be installed at all. Both drive the same index, so host and
-agent see one composition. [ws-git.md](ws-git.md) is the reference for
+`ws-*` verbs into a guest, where nothing can be installed at all. Both
+halves drive the same index, so host and agent see one composition. [ws-git.md](ws-git.md) is the reference for
 the agent's half — every verb, what it prints, and what it refuses.
 
 [examples/tour.py](../examples/tour.py) runs all of it end to end.
@@ -229,7 +229,7 @@ Notes:
   `readonly=True` (the default) and copy inputs in when the agent
   should own them. `Mount(fs=obj)` mounts a filesystem object instead
   of a directory, read as the agent touches it (not on `DudExecutor`;
-  see the [API reference](api.md)).
+  see the [API reference](api/runtime.md#pythonconfig)).
 - The sandbox is a walled garden for cooperative LLM-generated code
   (see sandtrap's security docs); `PythonConfig(isolation="process")`
   or `"kernel"` when you want real distance.
@@ -319,7 +319,8 @@ the same tools, defined once: each `Tool` has a `name`, a `description`,
 a JSON Schema for its `parameters`, and a `call` (or `acall`) that
 returns a `ToolOutput`. Wrap each run in `with ws.turn(run_id) as
 turn:` and pass each result's text through `turn.deliver(output.text)`,
-which appends any notes waiting for the model; the loop keeps
+which returns it with any notes waiting for the model appended (and
+the notes themselves); the loop keeps
 `images`, `written` and `is_error` itself. Ending the turn lands one
 commit stamped with how the run ended. See the
 [API reference](api/conversation.md#nontainerturns--the-turn-and-what-it-streams).
@@ -329,10 +330,19 @@ quoting-free path for multiline files and surgical exact-string edits
 (the Claude-Code Write/Edit contract models already know).
 
 Commit granularity is yours: the default commits every mutating
-call (max durability); `WorkspaceTools(ws, commit="turn")` plus
+call (max durability); `tk = WorkspaceTools(ws, commit="turn")` plus
 `Agent(post_hooks=[tk.end_turn])` gives the agex model — one commit
 per agent turn, so checking out the commit before one undoes a whole
 turn.
+
+Words for an agent that is already working, a person's follow-up or a
+delegate's answer, go in its inbox and ride out with its next tool
+result: wire `pre_hooks=[tk.begin_turn]` and `tool_hooks=[tk.deliver]`
+beside `end_turn`, and call `tk.inbox.put(...)` from any thread.
+`WorkspaceTools(ws, inbox=ws.inbox())` keeps the notes in the store
+instead, shared by every process and host on it, and `nontainer.wake`
+says whether the notes left over when a turn ends start another one.
+See [Inbox and wake](api/inbox.md).
 
 The conversation can live in the workspace too, so a checkout or a
 fork carries the agent's memory along with the files:
@@ -355,7 +365,7 @@ objects built over `child`. When agno's cross-session features matter — its
 past-sessions tool, AgentOS, its own `fork_session` — use
 `KvgitStoreDb` over the whole store instead of a db per workspace.
 The reasoning is in [agno-sessions.md](agno-sessions.md); the shapes
-are in the [API reference](api.md).
+are in the [API reference](api/adapters.md).
 
 Values an agent wants *shown* go in a `ui` dict: anything that can
 cross as data stays as it is, and a live object that cannot — a plotly
@@ -363,13 +373,14 @@ figure, a DataFrame, a matplotlib figure, a PIL image — is written to
 `<root>/ui/<name>.<ext>` and the binding names where it went. The
 adapters append one line to the tool result naming what was written,
 so the agent can embed it in its reply. The full contract —
-`ArtifactPath`, `read_artifact`, the note grammar — is in
-[api.md](api.md).
+`ArtifactPath`, `read_artifact`, the note grammar — is in the
+[API reference](api/adapters.md).
 
-Tool exposure is automatic: a plain python environment gets ONE
-`terminal` tool (with a `python` builtin); an augmented one (cache,
-host objects or `classes`) gets a separate `run_python` tool whose description
-explains the magic. Override with `tools="terminal"` / `"split"`.
+Tool exposure is automatic: a python environment with `cache`, host
+objects or `classes` (the cache is on by default) gets a separate
+`run_python` tool whose description explains the magic; a plain one
+(`cache=False` and nothing injected) gets ONE `terminal` tool, with a
+`python` builtin. Override with `tools="terminal"` / `"split"`.
 
 ## Apps: the agent builds and verifies a web app
 
@@ -444,8 +455,9 @@ and `static_assets` serves the bytes alongside the app; together they
 are what a house design system rides on, and what makes an
 **air-gapped** deployment work with no CDN in reach. Leave both unset
 and agents get the built-in guidance — plain DOM first, Preact and
-plotly from the CDN allowlist. Every field is in [api.md](api.md); why
-each one exists is in [apps.md](apps.md).
+plotly from the CDN allowlist. Every field is in the
+[API reference](api/apps.md); why each one exists is in
+[apps.md](apps.md).
 
 Serving is read-only and concurrent. Mutable app state does **not** go
 in the workspace — it goes to an external store (a sqlite/postgres
@@ -456,4 +468,5 @@ over at the open as above; the same keywords work on `store.tags.at`
 and `store.resolve`. See the `webapp` example for the full pattern.
 
 See [apps.md](apps.md) for the full design (handler contract, frozen
-serving, threat model) and [api.md](api.md) for every signature.
+serving, threat model) and the [API reference](api/apps.md) for every
+signature.

@@ -27,13 +27,14 @@ Public surface:
             CommitNotFoundError, BookkeepingLost, SessionsError,
             JobRunning, BranchExpired, CacheError, HarvestLost,
             LegacyLayoutError, LegacyDiskStoreError, WorkerSetupError,
-            HeadMoved, LandConflict
+            HeadMoved, LandConflict, ChangesTooLarge, TurnInProgress
 
 Extension surfaces (built by the embedder, never assumed present):
 
     nontainer.sessions.Sessions  -- delegation over one workspace
     nontainer.inbox.Inbox        -- notes delivered with a tool result
     nontainer.ledger.LedgerStore -- where Sessions keeps its jobs
+    nontainer.wake.Wake          -- what a session does once a turn ends
     nontainer.apps.enable_apps   -- the apps loop
 
 Adapters (optional extras):

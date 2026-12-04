@@ -62,15 +62,20 @@ ws.ignore   # ("__pycache__/", "*.log", "/build/")
 A name with no `/` (or only a trailing one) matches at any depth; a
 leading or inner `/` anchors to the root; a trailing `/` matches a
 directory and everything below it; `*` and `?` stay within a segment
-and `**` crosses them; `#` lines and blank lines are skipped. Negation
-(`!`) is refused at construction rather than half-supported. Forks,
-tags and publications inherit the patterns. See `nontainer.ignore`.
+and `**` crosses them; `[abc]` is a character class; `#` lines and
+blank lines are skipped. Negation (`!`) is refused at construction
+rather than half-supported. Forks and the session's own tag snapshots
+(`ws.tags.at`) inherit the patterns. A store-level frozen open
+(`store.resolve`, `store.tags.at`, `pub.open`) has no session to
+inherit from and takes `ignore=` at the call, like its other settings.
+See `nontainer.ignore`.
 
 ## `Workspace`
 
-One instance == one session's world. Not thread-safe: one workspace,
-one thread at a time (adapters enforce this with a lock). Context
-manager (`with ... as ws:` closes on exit).
+One instance == one session's world. Single-writer: mutating calls
+hold the workspace's lock (`ws.lock`), so calls from several threads
+serialize rather than interleave (see *The two tools*). Context manager
+(`with ... as ws:` closes on exit).
 
 The session's own state — the two tools, the commit flow, the lock —
 is on the object; everything else is reached through a namespace that
@@ -83,7 +88,7 @@ says which seam it belongs to:
 | `ws.index.tags` | the agent's own bookmarks | add / list / info / delete |
 | `ws.tags` | this session's tags | add / list / info / delete / at |
 | `ws.runtime` | how code runs | the executor, commands, shell variables, the raw calls |
-| `store.tags` | names that outlive the session | add / list / info / delete / at |
+| `store.tags` | names that outlive the session | add / list / list_info / info / delete / at |
 
 The namespaces are views: they hold the workspace and no state, so
 `ws.files` is the same object every time you ask and costs nothing to
@@ -97,8 +102,9 @@ runtime and its executor, closes anything attached under
 provider the embedder built and passed in. A workspace is the owner of
 its substrate, not a borrower of one, so a caller that wants the
 provider to outlive the workspace has to say so by not handing it over.
-`ws.drain()` closes the same way, after confirming that what the
-workspace's execution started is gone (see `rt.drain` below).
+`ws.drain(timeout=10.0)` closes the same way, after confirming that
+what the workspace's execution started is gone, and returns a
+`DrainResult` (see `rt.drain` in [Runtime](runtime.md)).
 
 **Every frozen open is a workspace to close.** `ws.tags.at(name)`,
 `store.tags.at(name)`, `store.resolve(ref)` and
@@ -195,7 +201,7 @@ corrupting staged state. Read-only accessors don't take the lock.
 you'd rather not use the facade.
 
 `terminal` executes pipes, redirects (`> >> <`), `&&`/`||`/`;`,
-quoting, ~33 builtins (via termish) plus injected commands. `cd`
+quoting, ~50 builtins (via termish) plus injected commands. `cd`
 persists across calls (and is committed with them on kvgit, so a
 checkout restores it).
 A reserved `python` builtin bridges into `run_python` with script
@@ -206,7 +212,9 @@ dropped.
 `run_python` scope: whitelisted `modules`, injected `host_objects`
 (as bare names, and as `from host import db` — which a module on the fs
 can use too), `cache` (when enabled), stdlib `open()`/`os` routed to the
-workspace fs (monkeyfs), imports from `helpers/` on the fs. Script model:
+workspace fs (monkeyfs), and imports of modules on the fs, resolved from
+the workspace root (`from helpers import x` finds `<root>/helpers.py`
+or a `<root>/helpers/` package). Script model:
 top-level bindings do NOT persist between calls — they are *reported*
 via `result.namespace`.
 
@@ -219,7 +227,9 @@ class TerminalResult:
     commit: str | None = None       # commit this call created
     # truthy iff exit_code == 0
     # stderr: the failing final command's own, unredirected; "" when it
-    # failed silently or 2>&1 / 2>/dev/null / 2>file sent it elsewhere
+    # failed silently or 2>&1 / 2>/dev/null / 2>file sent it elsewhere;
+    # a rung running real bash merges stderr into stdout and keeps this
+    # for its own notices (a timeout)
 
 @dataclass(frozen=True)
 class PythonResult:
@@ -251,8 +261,9 @@ class RemoveOutcome:                    # from files.remove
 Every mutating call's result pins the commit its autocommit
 created — `ws.checkout(result.commit)` is compensation by identity,
 no step counting. `commit` is `None` when nothing was committed:
-read-only call, no-op edit, turn-mode committing (the id comes from
-`end_turn()` instead), or an unversioned provider. Host-facing like
+read-only call, no-op edit, turn-mode committing (the turn's commit
+carries the id instead: `turn.commit`, or what `ws.commit()` returns),
+or an unversioned provider. Host-facing like
 `namespace` — adapters never render it into the model's observation.
 
 Oversized stdout from `print()` is rebuilt **budget-aware** from
@@ -280,7 +291,7 @@ ws.files.list(path=".", recursive=False) -> list[str]
 ws.files.fs                 # termish-protocol filesystem (seed/harvest directly)
 ws.cache              # MutableMapping; raises NotSupportedError if disabled
 ws.files.write(path, content) -> WriteOutcome   # parents created; committed
-ws.files.edit(path, old, new, replace_all=False) -> EditOutcome
+ws.files.edit(path, old_string, new_string, *, replace_all=False) -> EditOutcome
     # exact-string replacement with agent-tolerant fallbacks (the agex
     # strategy set, ported): exact → trailing-ws-flexible →
     # indent-flexible (replacement re-indented to the file's baseline);
@@ -310,7 +321,7 @@ using it while agent calls run holds `ws.lock` itself. It bypasses the
 workspace's *policy* gates — the view rule, the commit flow — and never
 its frozenness: on a frozen workspace every mutating verb
 (`write`, `makedirs`, `remove`, `rename`, …) raises `PermissionError`
-naming the tag, while reads pass through.
+naming the tag or commit it is frozen at, while reads pass through.
 
 Cache key rules: str keys, no `__` prefix, no `/`; values validated
 picklable at write (`CacheError` otherwise). Cache holds **data**;
@@ -322,13 +333,15 @@ reusable code belongs in `helpers/` files.
 ws.session: str
 ws.caps: Capabilities         # what the PROVIDER can do
 ws.root: str                  # the workspace root (see the factory)
-ws.frozen: bool               # a read-only snapshot at a tag (tags.at)
+ws.frozen: bool               # a read-only snapshot (tags.at, resolve,
+                              # pub.open)
 ws.store: Store | None        # the store this session was opened from
 ws.inbox() -> Inbox           # its session's shared inbox, one per workspace
 ws.provider: WorkspaceProvider   # the substrate under it
 ws.runtime: Runtime           # how code runs against this state (below)
 ws.runtime.supports_commands: bool    # executor capability, below
 ws.runtime.supports_ws_verbs: bool
+ws.runtime.executes: bool     # False on a static publication: no executor
 ws.runtime.cache_enabled: bool
 ws.runtime.python_config: PythonConfig
 ws.runtime.guest_to_host(path) -> str | None   # a guest path, host-spelled
@@ -377,7 +390,8 @@ provider's:
 | `DudExecutor` | `False` | a guest runs actual bash, so injected commands don't reach it — but `ws-*` verbs (ws-git, ws-curl, ws-pytest) ferry in over hostcall |
 
 Tool descriptions gate on it — the apps primer teaches `ws-curl` only
-where it exists (injected commands, or the `ws-*` ferry on guests), since promising an agent a command that answers
+where it exists (injected commands, or the `ws-*` ferry on guests,
+`supports_ws_verbs`), since promising an agent a command that answers
 `command not found` costs it turns.
 
 On an executor without it, `test_app` is the verification path.

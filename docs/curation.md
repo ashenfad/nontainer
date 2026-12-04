@@ -1,6 +1,11 @@
 # Curation
 
-> **Status, 2026-10-02: a design; nothing here is built.** How agents
+> **Status, 2026-12-04: partly built.** The trace projection
+> (`.trace/`, `changed.md`, `--since`), `ws-git show <ref>:<path>`,
+> the run stamp, the release take (`ws.take`) and the named-base
+> three-way (`ws.index.apply`) exist, and the projection and `show`
+> are ported to agex-ts; the skills verbs, `take=`, and the loop
+> itself are still a design. How agents
 > in nontainer could learn from each other's sessions. A
 > **maintainer** reads other sessions' conversations and code and
 > keeps a wiki of what recurs; a **builder** turns the wiki into
@@ -130,7 +135,7 @@ skill stays the unit — `SKILL.md` is still what the model reads first
 | publishing a subtree as an immutable version — from a past commit, too | exists: `store.publish(store.resolve(ref), ...)` |
 | a release recorded without becoming current (`publish(current=False)`) | exists |
 | taking a published skill into a session (`ws.take("sheets/v1", paths=[...])`) | exists, and records `taken_from` |
-| importing skill code (`from skills.sheets.cells import f`) | exists for modules; not for packages or hyphenated names |
+| importing skill code (`from skills.sheets.cells import f`) | exists for modules and, since 0.8.14, packages; not for hyphenated names |
 | skill tests left out of a session's default `ws-pytest` run | exists, by design |
 | three-way upgrade of a vendored skill (`ws.index.apply(v1, v2, paths=skill)`) | exists, in the agent's graph |
 | the trace projection: `.trace/` beside a worktree's files (`worktree add --trace`, `files.attach(trace=True)`, `Store(traces=...)`) | exists, local rung and lazy; pinned by the ws-git corpus; [checked live](#checked-live) with curators on both loops |
@@ -225,11 +230,11 @@ were run, not just read.
   fail a session's run; naming a path runs it.
 - **Imports resolve from the workspace root.** `from
   skills.sheets.cells import read_range` imports
-  `<root>/skills/sheets/cells.py`. `import skills.sheets` and `from
-  skills.sheets import read_range` are refused — the sandbox resolves
-  `.py` modules, not a package's `__init__.py` as an import's target —
-  and a directory with a hyphen in its name cannot be named in an
-  import at all.
+  `<root>/skills/sheets/cells.py`, and since 0.8.14 a package imports
+  as in CPython: `import skills.sheets` runs
+  `skills/sheets/__init__.py` first, so `from skills.sheets import
+  read_range` works when that file re-exports it. A directory with a
+  hyphen in its name still cannot be named in an import at all.
 - **`publish` takes a frozen workspace.**
   `store.publish(store.resolve("lib@4f2a1c9"), "sheets",
   paths=("skills/sheets/",))` publishes exactly the commit a gate
@@ -894,13 +899,14 @@ harm: a library function handed a live `db` can do whatever the
 session's code could do with it. Hence review at the gate for code,
 below.
 
-Three things are in the way today:
+Three things were in the way; the first is fixed:
 
-1. **Package imports are refused.** `from skills.sheets.cells import
-   read_range` works; `from skills.sheets import read_range` does not,
-   because the sandbox resolves `.py` modules and not a package's
+1. **Package imports were refused.** `from skills.sheets.cells import
+   read_range` worked; `from skills.sheets import read_range` did not,
+   because the sandbox resolved `.py` modules and not a package's
    `__init__.py` as an import's target. Agents reach for package style
-   by habit, so sandtrap's VFS importer should learn `__init__.py`.
+   by habit, so sandtrap's VFS importer learned `__init__.py`
+   (sandtrap 0.4.1, nontainer 0.8.14).
 2. **Hyphens.** The [Agent Skills
    spec](https://agentskills.io/specification) allows lowercase letters,
    digits and hyphens in a name, and requires the directory to match it;
@@ -1311,10 +1317,16 @@ away.
 - **The conversation is not always there.** An MCP session's
   conversation lives in its client. `--trace` refuses there; the corpus
   is the sessions whose conversations the store holds.
-- **The job table is process-local.** A gate that restarts mid-trial
-  recovers from branches, not jobs, as delegation always has.
+- **The job table is process-local by default.** A gate that restarts
+  mid-trial recovers from branches, not jobs, unless its `Sessions`
+  keeps its ledger in the store (`ledger=store.ledger(session)`, #239,
+  unreleased), which finds the jobs and their answers again.
 
 ## API sketch
+
+Built so far: both agent-facing verbs, `ws.files.attach(trace=,
+since=)`, `Store(traces=)`, `ws.index.apply` and `TraceSource`. The
+rest is proposed.
 
 Agent-facing:
 
@@ -1328,7 +1340,7 @@ Host-facing, core:
 ```python
 ws.files.attach(ref, at, *, trace=False, since=None)
 Store(..., traces: Mapping[str, TraceSource] | None = None)   # by harness name: how runs are read
-ws.index.apply(base, theirs, *, paths=None) -> MergeOutcome
+ws.index.apply(base, theirs, *, paths=None, message=None) -> MergeOutcome
     # the named-base three-way, public, landing in the agent's graph as revert does
 Sessions.ask(..., take={path: ref})                 # a fork point with paths taken in
 store.heads(sessions=None) -> dict[str, str]        # a watermark in one call
@@ -1355,23 +1367,24 @@ skills.frontmatter(content)                        # reads one level of nesting,
 ```
 
 The trials and probation are not API. They are the embedder's code —
-the example's, first — over `Sessions.ask`, `take=`, `RunInfo` and
+the example's, first — over `Sessions.ask`, `take=`, `TraceRun` and
 `publish(current=False)`, and nothing in core can tell a trial from
 any other fork.
 
 Elsewhere:
 
-- the agno adapter's `AgnoTraces`;
-- agex's own source, beside its run record (`agex/record.py`), for the
-  sessions agex drives over nontainer. It reads the record's parts
+- the agno adapter's `AgnoTraces` (built);
+- agex's own source (built, as `agex.traces.AgexTraces`), beside its
+  run record (`agex/record.py`), for the sessions agex drives over
+  nontainer. It reads the record's parts
   (text, thinking, tool calls, and tool results flagged as errors),
   its status, which is already core's, and its usage. agex rebuilds the
   system prompt every turn and stores none, so its runs read "(not
   kept)" until it does. agex stores its runs in snake_case and agex-ts
   in camelCase under the same `"agex"` harness name, and each has its
   own source, since a store holds one or the other;
-- sandtrap importing a package's `__init__.py`, and matching `-` to
-  `_` in path segments;
+- sandtrap matching `-` to `_` in path segments (importing a
+  package's `__init__.py` is built);
 - the MCP adapter cataloging skills in its server instructions, as the
   agno toolkit already does;
 - the `sessions` tool's `result` naming `ws-git worktree add --trace`
@@ -1391,8 +1404,9 @@ Later: `store.specimen(...)`, `.trace/abandoned/`, and a self-trace
    answer. agex-ts ports it from the corpus. All of it is built, in
    both.
 3. **Skills as versioned libraries**: install from a release,
-   `.installed`, `ws.index.apply`, upgrade, agent-graph commits,
-   `metadata.requires`; and the two sandtrap import fixes.
+   `.installed`, upgrade, agent-graph commits, `metadata.requires`;
+   and the sandtrap hyphen fix. `ws.index.apply` and package imports,
+   also on this step, are built.
 4. **`Sessions.ask(take=)`.**
 5. **The loop as an example** — workers, a maintainer pass, a builder
    pass, and a gate with label-free checks and paired trials under a

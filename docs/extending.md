@@ -25,7 +25,7 @@ need to be: `Workspace` owns the single-writer invariant.
 
 ```
 session · caps · fs · kv · dirty · head · frozen · frozen_at
-commit / checkout / history / fork / discard / merge / apply / commit_at
+commit / checkout / history / fork / discard / merge / apply / commit_at / land
 commit_keys / files_at / working_files / working_diff / key_at
 branch_head / expand_commit
 tag / check_tag / tags / tag_info / delete_tag / at_tag / diff
@@ -169,15 +169,19 @@ it).
 ## `Executor` — where code runs
 
 `WorkspaceProvider` says where state *lives*; `Executor` says how code
-*runs* against it. The contract has two capability flags, one optional
-capability object, two lifecycle methods and an optional reaper, two
-execution methods, two staging methods and one path mapper. Choosing and configuring one of the two that ship is the
-embedder's side, in the [API reference](api/runtime.md#executors).
+*runs* against it. The contract has two capability flags, two lifecycle
+methods, two execution methods, two staging methods and one path
+mapper; every other member is optional, and `Runtime` probes for it and
+answers a default where it is missing. Choosing and configuring one of
+the two that ship is the embedder's side, in the
+[API reference](api/runtime.md#executors).
 
 ```python
 supports_commands: bool
 supports_ws_verbs: bool
 app_driver: AppDriver | None   # optional
+view_result_limit: int | None  # optional
+view_deadline: bool            # optional
 copies_tree: bool              # optional
 
 def open(self, context: ExecutionContext) -> None
@@ -185,8 +189,10 @@ def close(self) -> None
 def reap_idle(self, max_age: float) -> int   # optional
 def warm(self) -> None                        # optional
 def warm_view(self, view: ViewSpec) -> int    # optional
+def interrupt(self) -> bool                   # optional
+def drain(self, timeout: float) -> DrainResult   # optional
 def exec_python(code, *, inputs=None, stdin=None, argv=None,
-                echo=None, view=None) -> PythonResult
+                echo=None, view=None, keep=None) -> PythonResult
 def exec_shell(script: str) -> TerminalResult
 def diff(self) -> StagedDiff | None
 def sync(self) -> None
@@ -304,6 +310,26 @@ not define the name — `DudExecutor` does not, since its one guest
 serves every call and nothing sits idle beside it. An executor that
 does define it must make it safe to call from any thread while view
 calls are in flight, and after `close()`.
+
+**`interrupt()`** *(optional)* — stop the executions running now, and
+return whether there were any. `Runtime.interrupt` calls it from
+another thread while the call it stops holds the workspace lock, so it
+must not wait on that call. `LocalExecutor` cancels each running
+sandbox at its next checkpoint; `DudExecutor` cancels the guest exec in
+flight. Without it, `Runtime.interrupt` answers False.
+
+**`drain(timeout)`** *(optional)* — close, then wait up to `timeout`
+seconds for confirmation that every process the executor started is
+gone, as a `DrainResult`. `Runtime.drain` answers `"unsupported"` for
+an executor that does not define it (`DudExecutor`); `LocalExecutor`
+confirms under `PythonConfig.supervise_tree` and answers
+`"unsupported"` without it.
+
+**`exec_python(keep=)`** names the bindings `PythonResult.namespace`
+must carry (`None`: every one), so an executor that carries the
+namespace across a boundary can leave the rest unserialized. Callers
+that select pass it and others don't, so an executor without the
+parameter still serves the latter.
 
 ### Concurrency
 
@@ -515,7 +541,8 @@ embedder's loop (`Sessions(..., loop=)`, or the one it is built in),
 and `cancel` stops it. A reply is the answer only once the child has
 nothing outstanding, so a runner drives the child's turns through
 `nontainer.sessions.until_settled` (or `auntil_settled`), which wakes it
-until its own delegates and its inbox are settled.
+until its own delegates and its inbox are settled, on the
+[wake policy](api/inbox.md#the-wake-policy).
 
 ## A harness — the loop that drives a session
 
@@ -547,8 +574,10 @@ fails the turn and a `CancelledError` cancels it, so those endings hold
 by construction. A hook-based harness, whose run starts and ends in
 different callbacks, uses `ws.turns.begin` and `turn.end`. On each tool
 result the harness calls `turn.deliver(result)`, which appends the
-notes queued mid-turn (and delegate answers, through a source) so the
-model reads them, and the end settles them.
+notes queued mid-turn so the model reads them, and the end settles
+them. Delegate answers arrive among them: a helper built with the
+turn's inbox puts them there, and one built without it is read by a
+source (`answer_notes`).
 
 A run ends `completed`, `cancelled` (stopped from outside), `interrupted`
 (an error the harness may resume from, such as a provider failure: the
@@ -637,6 +666,8 @@ expected to pass:
 | `tests/test_wspytest_conformance.py`, `tests/test_wsvitest_conformance.py` | the same for the two test verbs |
 | `tests/test_conformance_agno.py` | the agno adapter against the harness corpus, known gaps expected to fail |
 | `tests/test_corpus.py` | the corpus format and runner, against a reference harness that passes every scenario |
+| `tests/test_inbox_stores.py` | an [`InboxStore`](api/inbox.md#a-shared-inbox): the inbox's rules on every store, yours added to `STORES` |
+| `tests/test_ledger.py` | a [`LedgerStore`](sessions.md#the-job-table-a-ledger): the job ledger's rules on every store, yours added to `STORES` |
 
 The cross-rung suites are the discriminating ones for a new executor:
 a same-script write-then-verb flow passes trivially where the command

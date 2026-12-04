@@ -70,7 +70,7 @@ wherever cheap; each deviation carries a recorded reason:
   file of another session's trace with nothing mounted.
 - ``diff <name>`` and ``log <name>`` read another session, and where
   that session has a narrowed view ``diff`` groups its changes under
-  ``# ... in <name>'s view`` / ``# ... elsewhere``. git has no such
+  ``# ... in <name>'s seed`` / ``# ... elsewhere``. git has no such
   headers; the collateral a delegate touched outside what it was sent
   to do is the thing a caller must not miss.
 - The index names paths, not snapshots, so ``--cached`` shows staged

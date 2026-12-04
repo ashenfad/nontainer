@@ -7,10 +7,36 @@ Part of the [API reference](../api.md).
 **The inbox: words for a model that is already working.** A run is
 opaque while it happens — nothing can reach the model between the
 moment it starts and the moment it ends. The seam that does exist is
-the tool result, so that is where a note is delivered:
+the tool result, so that is where a note is delivered. An `Inbox` is a
+queue anyone can put a note into, from any thread (and, shared, from
+any process); whatever drives the agent drains it at each tool result
+and appends what it took:
 
 ```python
-tk = WorkspaceTools(ws, commit="turn")
+from nontainer.inbox import Inbox
+
+inbox = Inbox()
+inbox.put("switch the chart to a log scale")   # from any thread, mid-run
+
+notes = inbox.drain()                  # at a tool result
+result += inbox.render(notes)          # appended, framed
+inbox.settle()                         # the turn ended: done with them
+```
+
+The note rides out with the agent's **next tool result**, never sooner:
+nothing is interrupted and no message the model has already read is
+rewritten. A run that ends without another tool call leaves the note
+pending, for the embedder to start the next turn with (the [wake
+policy](#the-wake-policy) says when). The inbox imports no agent
+framework, and a harness seldom calls those three itself: a
+[turn](conversation.md#nontainerturns--the-turn-and-what-it-streams)
+(`ws.turn(run_id, inbox=inbox)`) drains and renders at
+`turn.deliver(result)` and settles at its end. The agno toolkit is one
+such delivery point, wired through its hooks (the details are in [the
+agno adapter](adapters.md#agno-nontaineradaptersagno-agno-extra)):
+
+```python
+tk = WorkspaceTools(ws, commit="turn")     # tk.inbox: an Inbox, unless inbox= is passed
 agent = Agent(model=..., tools=[tk],
               pre_hooks=[tk.begin_turn], post_hooks=[tk.end_turn],
               tool_hooks=[tk.deliver])       # sync tools -> the sync hook,
@@ -18,54 +44,75 @@ agent = Agent(model=..., tools=[tk],
 tk.inbox.put("switch the chart to a log scale")   # from any thread
 ```
 
-The note rides out with the agent's **next tool result**, never sooner:
-nothing is interrupted and no message the model has already read is
-rewritten. A run that ends without another tool call leaves the note
-pending, for the embedder to start the next turn with. `tk.inbox` is an
-`Inbox` (`nontainer.inbox`, no agno import) unless one is passed in:
+The surface:
 
 ```python
 inbox = Inbox(*, frame=None, on_delivered=None, settled_ttl=SETTLED_TTL, store=None,
               beat_every=30, orphan_after=300,   # leases on deliveries (below)
-              max_hold=3600)             # longest gap between a turn's drains
+              max_hold=MAX_HOLD)         # longest a delivery goes without progress
+inbox = Inbox.shared(kv, name, *, frame=None, ...)  # Inbox(store=KvInboxStore(kv, name))
 note = inbox.put(text, *, id=None, kind="principal", label="", job=None, answer=None)
                                            # id=: a retry returns the note already there
 inbox.deliver_now(text, *, kind=..., label=..., job=None, answer=None,
                   attempt=None) -> Note    # minted delivered: what a turn source adds
-inbox.pending() / inbox.withdraw(note.id) / inbox.drain(*, attempt=None)
-inbox.delivered(*, attempt=None) / inbox.settle(*, attempt=None)
-inbox.requeue(*, attempt=None) -> int
+inbox.pending() -> list[Note]              # queued, in arrival order
+inbox.withdraw(note_id) -> bool            # False once it is on its way, or unknown
+inbox.drain(*, attempt=None) -> list[Note] # pending -> delivered
+inbox.delivered(*, attempt=None) -> list[Note]   # every attempt's unless named
+inbox.settle(*, attempt=None)              # delivered -> settled
+inbox.requeue(*, attempt=None) -> int      # delivered -> the front of the queue
 inbox.restore(notes)                       # just-drained notes back to the queue head
 inbox.attempt -> str                       # the current attempt (below)
 inbox.begin(attempt=None) -> str           # requeue the current one, start another
 inbox.claim() -> (attempt, notes)          # pending notes into a fresh attempt
 inbox.recover() -> int                     # abandoned deliveries back to the front
 inbox.wait(timeout=None, *, poll=0.5) -> list[Note]   # until something is pending
-await inbox.await_pending(timeout=None, *, poll=0.5)
+await inbox.await_pending(timeout=None, *, poll=0.5) -> list[Note]
 inbox.render(notes) -> str                 # with this inbox's frame
 inbox.announce(notes, *, allow_async)      # tells on_delivered
 inbox.on_delivered = lambda notes: ...     # awaited by adeliver / aopening if awaitable
                                            # (a sync hook discards an awaitable)
+inbox.name -> str | None                   # a shared store's name for it
+inbox.store -> InboxStore
+
+Note(id, text, kind="principal", label="", created=0.0, job=None, answer=None)
+render(notes, *, frame=None) -> str        # MARK, each framed note, a trailer; "" for none
+default_frame(note) -> str                 # the one line before each note's text
+split(text) -> (bare result, rendered notes)
 ```
 
-Each note is framed with one line naming who is speaking. `kind`
-is `"principal"` — whoever this session works for, the person at the
-keyboard for a top-level session and the parent for a delegate — or
-`"mechanism"`, the machinery around the agent, which is framed as
-evidence rather than instruction — or `"event"`, something outside the
-session reporting what happened (a webhook, a schedule, a file
-arriving), framed as data from its source (`label`) and no one's
-instruction. Text inside a tool result reads as the tool's output
-unless something says otherwise, and the three carry different
-authority.
+**A note's three states.** **Pending** is queued and not yet seen.
+**Delivered** is drained into a tool result the model has now read,
+under an attempt that may yet be thrown away. **Settled** is done: the
+turn that carried it ended, and nothing will deliver it again.
+`settle()` and `requeue()` are the two ways out of the middle state,
+and the harness binds them to the run's own boundaries: a turn's end
+settles, and a retry that discards the attempt's messages requeues,
+putting the notes back at the front of the queue because they were said
+first. `restore(notes)` is for a delivery that failed after the drain
+(the tool result could not take the text): only those notes go back.
+`withdraw` takes back a pending note and nothing else, since delivery
+cannot be taken back; `False` says it is too late.
+
+**Who is speaking.** Each note is framed with one line naming who is
+speaking. `kind` is `"principal"` — whoever this session works for, the
+person at the keyboard for a top-level session and the parent for a
+delegate — or `"mechanism"`, the machinery around the agent (a
+delegate's answer arriving), which is framed as evidence rather than
+instruction — or `"event"`, something outside the session reporting
+what happened (a webhook, a schedule, a file arriving), framed as data
+from its source (`label`) and no one's instruction. Text inside a tool
+result reads as the tool's output unless something says otherwise, and
+the three carry different authority. `frame=` replaces
+`default_frame` for a deployment that names its principal differently.
 
 **Attempts.** A delivery belongs to an attempt: one try at a turn.
 Each `Inbox` object has a current one (`inbox.attempt`), which
 `drain`, `deliver_now`, `settle` and `requeue` act on unless given
-`attempt=`, so a caller that never names one sees one queue, as
-before. `begin()` puts back what the current attempt delivered and
-nothing settled, then starts another: the toolkit's `begin_turn` calls
-it, since a retry threw the attempt's tool results away. `claim()`
+`attempt=`, so a caller that never names one sees a single queue.
+`begin()` puts back what the current attempt delivered and nothing
+settled, then starts another: the agno toolkit's `begin_turn` calls it,
+since an agno retry throws the attempt's tool results away. `claim()`
 takes every pending note into a fresh attempt and leaves the current
 one alone: a host that starts a turn for what is waiting once a run
 ends claims it, then makes the claim current with `begin(attempt)`
@@ -86,6 +133,8 @@ any process delivers them. An object never recovers its own attempts.
 Delivery after a crash is therefore at least once: a note the dead
 turn's model had read is read again rather than lost. In memory,
 where nothing renews a lease, only an explicit `recover()` does.
+`beat_every` must be positive and shorter than `orphan_after`, or
+`Inbox()` raises `ValueError`.
 
 The heartbeat proves the process is alive, not that its turn is
 moving, so renewal is capped: an attempt that makes no progress for
@@ -98,24 +147,27 @@ counts as stuck. `max_hold=None` lifts it.
 **Ids.** `put(id=...)` names the note, so a producer that retries
 after losing the acknowledgment gets the note back, in whatever state
 it is in, rather than queueing it twice; the same id with a different
-text, kind, label or job raises `ValueError`. A settled note with a
-producer's id is remembered for `settled_ttl` (`SETTLED_TTL`, seven
-days); a minted id is forgotten once its note settles. A withdrawn
-note with a producer's id counts as settled, so a retry does not bring
-it back.
+text, kind, label or job raises `ValueError`. An id is 1 to
+`MAX_ID_LENGTH` (200) characters with no whitespace or control
+characters; one that is not raises `ValueError` too. A settled note
+with a producer's id is remembered for `settled_ttl` (`SETTLED_TTL`,
+seven days); a minted id (a random token) is forgotten once its note
+settles. A withdrawn note with a producer's id counts as settled, so a
+retry does not bring it back.
 
 <a id="a-shared-inbox"></a>
 **A shared inbox.** `Inbox()` keeps its notes in this process.
-`store.inbox(session)` (or `ws.inbox()`, one per workspace) keeps the
-session's in the store's kvgit backend, beside its branches and outside
-all of them: every process and host on the store sees the same notes,
-every change is a compare-and-swap, and the notes outlive the
-processes. Restoring the session to an earlier commit unsends nothing,
-a fork starts with an empty inbox, and `store.delete` deletes it. Each
-process brings its own `frame` and `on_delivered` and has its own
-attempts, so one process's `requeue` never takes back another's
+`store.inbox(session)` (or `ws.inbox()`, one object per workspace)
+keeps the session's in the store's kvgit backend, beside its branches
+and outside all of them: every process and host on the store sees the
+same notes, every change is a compare-and-swap, and the notes outlive
+the processes. Restoring the session to an earlier commit unsends
+nothing, a fork starts with an empty inbox, and `store.delete` deletes
+it. Each process brings its own `frame` and `on_delivered` and has its
+own attempts, so one process's `requeue` never takes back another's
 delivery. It needs a kvgit store of the store's own layout; elsewhere
-it raises `NotSupportedError`.
+it raises `NotSupportedError`, as `ws.inbox()` does on a frozen
+snapshot or a workspace no store opened.
 
 ```python
 inbox = store.inbox("analyst")             # or ws.inbox()
@@ -125,17 +177,19 @@ inbox = Inbox(store=my_store)              # an InboxStore of your own
 ```
 
 `InboxStore` is the seam for a backend of an embedder's own (Redis, a
-table in an app's database): `rows()`, `notes(ids)`, and
-`change(decide)`, which reads the rows, runs `decide(rows, read)` on a
-copy and stores the result atomically, deciding again when another
-writer got there first. `read(ids)` gives `decide` note bodies from
-inside the change, and `decide` calls nothing else on the store, so a
-store may hold a plain lock or an open transaction while it runs. Rows are `InboxRow(id, state, attempt, at, named)`. Every
-rule about how notes move is the inbox's, so a new store gets them for
-free; `tests/test_inbox_stores.py` is the contract both shipped stores
-pass.
+table in an app's database): a `shared` flag (whether other processes
+see the same notes, which turns leases and lazy recovery on), `rows()`,
+`notes(ids)`, and `change(decide)`, which reads the rows, runs
+`decide(rows, read)` on a copy and stores the result atomically,
+deciding again when another writer got there first. `read(ids)` gives
+`decide` note bodies from inside the change, and `decide` calls nothing
+else on the store, so a store may hold a plain lock or an open
+transaction while it runs. Rows are `InboxRow(id, state, attempt, at,
+named)`. Every rule about how notes move is the inbox's, so a new store
+gets them for free; `tests/test_inbox_stores.py` is the contract both
+shipped stores (`MemoryInboxStore`, `KvInboxStore(kv, name)`) pass.
 
-`nontainer.inbox.split(text) -> (bare result, rendered notes)` is how an embedder
+`split(text) -> (bare result, rendered notes)` is how an embedder
 strips the block from a transcript or exempts it from tool-result
 compression; the two halves concatenate back. It recognises a block by
 the trailer `render` closes it with — the block's own length — not by
@@ -150,32 +204,42 @@ What a session does once a turn ends, decided from its inbox without a
 loop: the embedder runs the turn it is told to.
 
 ```python
-wake = Wake(budget=10, *, refill=True)   # budget 0: waking off
+wake = Wake(budget=WAKE_BUDGET, *, refill=True)   # 10; budget 0: waking off
 wake.heard()                  # the principal spoke: on again, budget refilled
 wake.ended(status)            # cancelled / failed / interrupted turns waking off
+wake.on, wake.left            # whether it may wake; wakes left in the budget
 decision = wake.next(inbox, *, answers_waiting=False)
 # Idle()                      nothing waiting, or waking is off
 # Message(notes)              the principal said something: the next turn's
 #                             message (.text), answers first; refills the budget
 # Woken(notes)                answers or events alone: a woken turn, one of the
-#                             budget's
+#                             budget's (notes empty for answers_waiting alone)
 # Spent(notes, say)           budget gone; say is true once per refill
 ```
 
-The rules are the ones a studio lands on: a message from the principal
-(the person, or a delegate's parent) starts the next turn and refills
-the budget; delegate answers and events alone wake the agent, at most
-`budget` times before the principal speaks; and a turn that did not
-complete stays stopped, queued messages included, until the principal
-speaks again. Deciding delivers nothing; the turn that follows does,
-opening with `turn.opening()`, which settles the notes with the turn.
-`refill=False` is for a principal that is not a person: every turn
-counts, so nothing that keeps leaving notes keeps the loop going.
-`answers_waiting` counts answers outside the inbox, from a helper built
-without one.
+The rules: a message from the
+principal (the person, or a delegate's parent) starts the next turn and
+refills the budget; delegate answers and events alone wake the agent,
+at most `budget` times before the principal speaks; and a turn that did
+not complete stays stopped, queued messages included, until the
+principal speaks again. While waking is off `next` answers `Idle()`
+whatever is pending, so the embedder calls `heard()` when the principal
+speaks after a stop. Deciding delivers nothing; the turn that follows
+does, opening with `turn.opening()`, which settles the notes with the
+turn. An embedder that sends `Message.text` as the turn's own message
+instead takes those notes first (`drain()`, then `settle()` once the
+message is sent), or they are still pending and the turn's first tool
+result delivers them again. `refill=False` is for a principal that is not a person: every
+turn counts, a principal's included, so nothing that keeps leaving
+notes keeps the loop going. `answers_waiting` counts answers outside
+the inbox, from a helper built without one.
+[`until_settled`](delegation.md#delegation-nontainersessions) is one
+loop built on this policy.
 
 `inbox.wait(timeout)` blocks until a note is pending, which is how an
-idle session hears there is something to decide: a put through the
+idle session hears there is something to decide: a change through the
 same object wakes it at once, and a shared store is read again every
-`poll` seconds, since another process's put wakes nobody here.
-
+`poll` seconds, since another process's put wakes nobody here (an
+embedder with a push channel of its own can wait on that and call
+`pending()` instead). `await inbox.await_pending(timeout)` is the same
+from a coroutine.
