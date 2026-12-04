@@ -1320,7 +1320,7 @@ away.
 - **The job table is process-local by default.** A gate that restarts
   mid-trial recovers from branches, not jobs, unless its `Sessions`
   keeps its ledger in the store (`ledger=store.ledger(session)`, #239,
-  unreleased), which finds the jobs and their answers again.
+  0.18.0), which finds the jobs and their answers again.
 
 ## API sketch
 

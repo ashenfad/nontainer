@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 0.18.0 - 2026-12-04
 
 ### Added
 - **A session's inbox can be shared** (#351): `store.inbox(session)` and `ws.inbox()` keep its notes in the store's kvgit backend, outside every branch, for every process and host on the store.
@@ -21,11 +21,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`Wake.take(inbox, decision)` takes what is waiting as the turn's own message**: it drains and settles the notes at once and returns the answers rendered first, then the principal's words, so no tool result delivers them again.
 - **`inbox.wait(timeout)` and `await_pending`** block until a note is pending, polling a shared store for other processes' puts.
 - **An inbox note may be an `event`** (`Inbox.put(text, kind="event", label=source)`): something outside the session reporting what happened, framed as untrusted data from its source rather than as the principal or the mechanism.
-
 - **A publication keeps its author's ignore patterns**: `store.publish` records `ws.ignore` as `Version.ignore`, and `Publication.open`, `store.tags.at` and `store.resolve` on the version use them unless the call passes `ignore=`.
 - **A store tag made from a workspace records its ignore patterns** in its info under `"ignore"`, and `store.tags.at` opens with them by default.
 
 ### Changed
+- **Requires kvgit 0.5.2**, whose `Disk.close()` waits for calls in progress on other threads: closing a disk store under a thread still reading it could crash the interpreter.
 - **Breaking: `ignore` is a reserved info key**: `store.publish(info=)` and `store.tags.add(info=)` refuse it.
 - **Breaking: `Inbox.settle()` and `requeue()` act on the inbox object's current attempt**, not every delivery; a caller that never names an attempt sees no change. The agno toolkit's `begin_turn` calls `inbox.begin()`.
 - **`answer_notes` returns nothing for a helper with an inbox**, whose answers are already notes there.
@@ -35,7 +35,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - **`ws-pytest` runs the methods of a `class Test*`**, which it skipped without a word: each on a fresh instance with `setup_method` / `teardown_method`, named `file::TestX::test_y`, and a class it cannot build (an `__init__`, a base defined elsewhere, a `unittest.TestCase`, `setup_class`) is reported as an error.
 - **`ws-pytest` runs a test file's `setup_module` / `teardown_module` and `setup_function` / `teardown_function`**, which it ignored: once around the file and around each top-level test, as pytest does, and a `setup_module(module)`, which has no module to receive here, is reported as an error for the file.
-- **Requires kvgit 0.5.2**, whose `Disk.close()` waits for calls in progress on other threads: closing a disk store under a thread still reading it could crash the interpreter.
 - **A second `Sessions.close()` waits for the close in flight** (and so does `aclose()`): it returned at once, so a caller could close the store under a worker still landing an answer, which crashed the interpreter.
 - **Cancelling an async delegate run just as it began no longer wedges its job**: the cancel could free a run that had in fact started, which then took the next run's child handle and left that job running forever.
 
