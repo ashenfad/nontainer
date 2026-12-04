@@ -609,7 +609,8 @@ returns the same commit for a caller holding only the job name.
 ## A harness — the loop that drives a session
 
 A harness is what runs the model against a session: the agno adapter
-today, agex next. nontainer holds the conversation in the branch,
+ships here, and [agex](https://github.com/ashenfad/agex) is a harness of
+its own built on nontainer. nontainer holds the conversation in the branch,
 delivers mid-turn notes and keeps the commits; a harness owns the loop.
 Two things are shared so that every harness can be read and checked
 the same way.
