@@ -123,6 +123,27 @@ _FROZEN_SETTINGS = (
 )
 
 
+# The info key a published version's commit and a store tag made from a
+# workspace record that workspace's ignore patterns under. A frozen open
+# of what was recorded uses them unless the caller passes ``ignore=``:
+# the store opens a tree rather than a session, and this is the one
+# setting that describes the tree rather than the embedder's world.
+_IGNORE_INFO_KEY = "ignore"
+
+
+def _recorded_ignore(info: "Mapping[str, Any] | None") -> tuple[str, ...] | None:
+    """The ignore patterns ``info`` records, or ``None`` when it records
+    none. Only a list of strings counts: a tag made before the key was
+    reserved may carry the caller's own value under it, and that is no
+    set of patterns."""
+    value = (info or {}).get(_IGNORE_INFO_KEY)
+    if not isinstance(value, (list, tuple)):
+        return None
+    if not all(isinstance(line, str) for line in value):
+        return None
+    return tuple(value)
+
+
 def _check_frozen_settings(
     caller: str,
     settings: Mapping[str, Any],

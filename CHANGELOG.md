@@ -22,7 +22,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`inbox.wait(timeout)` and `await_pending`** block until a note is pending, polling a shared store for other processes' puts.
 - **An inbox note may be an `event`** (`Inbox.put(text, kind="event", label=source)`): something outside the session reporting what happened, framed as untrusted data from its source rather than as the principal or the mechanism.
 
+- **A publication keeps its author's ignore patterns**: `store.publish` records `ws.ignore` as `Version.ignore`, and `Publication.open`, `store.tags.at` and `store.resolve` on the version use them unless the call passes `ignore=`.
+- **A store tag made from a workspace records its ignore patterns** in its info under `"ignore"`, and `store.tags.at` opens with them by default.
+
 ### Changed
+- **Breaking: `ignore` is a reserved info key**: `store.publish(info=)` and `store.tags.add(info=)` refuse it.
 - **Breaking: `Inbox.settle()` and `requeue()` act on the inbox object's current attempt**, not every delivery; a caller that never names an attempt sees no change. The agno toolkit's `begin_turn` calls `inbox.begin()`.
 - **`answer_notes` returns nothing for a helper with an inbox**, whose answers are already notes there.
 - **`until_settled` runs on the wake policy**: a note from the parent counts against `max_wakes` as a woken turn always did, and the loop stops waiting once nothing that could come would wake it.

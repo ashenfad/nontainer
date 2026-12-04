@@ -306,6 +306,12 @@ store keeps no handle of its own, and holding a branch open by name
 would create that branch. `list()` stays the cheaper answer when only
 the commit ids are wanted.
 
+A tag made from a workspace records its ignore patterns (`ws.ignore`)
+in its info under `"ignore"` when it has any, and `store.tags.at`
+opens with them unless the call passes `ignore=`; one made from a ref
+records none. The key is reserved, so `add` refuses an `info` that
+sets it.
+
 A store tag is a **ref**, spelled where `session@commit[:/path]` is
 spelled, so a new name may hold neither `@` nor `:` — the two
 delimiters that grammar owns — and `add` refuses one that does, since
@@ -373,7 +379,14 @@ sqlite handle is not a file, which is why `host_objects` are injected
 rather than committed. So the store, which opens a tree rather than a
 session, has no settings to inherit, and the embedder supplies them at
 the call — `pub.open(python=PythonConfig(host_objects={"db": db}))` is
-how a published handler reaches a live database. `Publication.open`
+how a published handler reaches a live database. `ignore` is the one
+setting that describes the tree rather than the embedder's world, so a
+version and a tag made from a workspace record it, and a frozen open of
+either uses what was recorded unless the call passes `ignore=`
+(`ignore=None` leaves the default, `ignore=()` opens with none).
+`store.resolve` does the same for a published version's ref and a
+store tag's; a `session@commit` ref records nothing to default to.
+`Publication.open`
 takes no `root`: a version records the workspace root its files were
 published under, and reading them at another one finds an empty tree.
 A session's own `ws.tags.at(name)` is the other shape — it inherits
@@ -426,6 +439,7 @@ Version:     .name, .version, .tag, .ref, .published_from, .created
              .info -> Mapping[str, Any]      # the caller's publish info
              .paths -> tuple[str, ...]       # what was published
              .exclude -> tuple[str, ...]     # what was left out of it
+             .ignore -> tuple[str, ...]      # its workspace's ignore patterns
 ```
 
 What lands is **the subtree, not the session**. `publish` derives a new
@@ -473,12 +487,19 @@ off the registry row rather than the tag: listing publications with
 their display titles and owners is one registry read and no backend
 open. It carries what the caller passed and nothing else — what publish
 writes itself is already spelled out by `name`, `version`,
-`published_from`, `paths` and `exclude`. A row written before the field
-existed reads as an empty mapping, and `paths` and `exclude` as empty
-tuples. `info` counts for equality but is left out of the hash, so a
-`Version` — and a `Publication` holding one — goes in a set or a dict
-key like any other frozen record: the mapping holds whatever JSON the
-caller passed, and that is not hashable.
+`published_from`, `paths`, `exclude` and `ignore`. A row written before
+the field existed reads as an empty mapping, and `paths`, `exclude` and
+`ignore` as empty tuples. `info` counts for equality but is left out of
+the hash, so a `Version` — and a `Publication` holding one — goes in a
+set or a dict key like any other frozen record: the mapping holds
+whatever JSON the caller passed, and that is not hashable.
+
+`Version.ignore` is the publishing workspace's ignore patterns
+(`ws.ignore`), recorded in the commit and on the row. `Publication.open`
+uses them unless the call passes `ignore=`, so what the author's
+workspace treated as never work stays so where the version is served.
+A version published before they were recorded opens with none, as it
+always did.
 
 `Version.info` and `Publication.meta` both read as **read-only views
 all the way down**: nested mappings are read-only too, and a JSON array
@@ -490,8 +511,9 @@ view read off a record is accepted straight back, so
 changes.
 
 `info` may not set `tool`, `name`, `version`, `published_from`,
-`paths` or `exclude`: those are what publish writes into the commit,
-and the commit is where a reader checks where a version came from. A clash raises `ValueError`
+`paths`, `exclude` or `ignore`: those are what publish writes into the
+commit, and the commit is where a reader checks where a version came
+from. A clash raises `ValueError`
 naming the keys, rather than being silently overridden — a false
 provenance in an immutable commit outlives every chance to notice it.
 
@@ -575,9 +597,9 @@ One publish writes three things:
 
   A process that dies mid-publish leaves its reservation, a branch,
   and usually its tag. Publishing the same thing again adopts them: the
-  same source commit, `paths` and `exclude` write the same tree, so the
-  commit becomes this publish's and the record is written over it, one
-  version, one branch, no duplicate. That holds while the first attempt
+  same source commit, `paths`, `exclude` and ignore patterns write the
+  same version, so the commit becomes this publish's and the record is
+  written over it, one version, one branch, no duplicate. That holds while the first attempt
   is still running, too, on another host: the branch's own
   compare-and-swap lands one commit, and the other attempt adopts it.
   A publish of anything else under that version is refused by name,

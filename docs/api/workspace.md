@@ -65,10 +65,14 @@ directory and everything below it; `*` and `?` stay within a segment
 and `**` crosses them; `[abc]` is a character class; `#` lines and
 blank lines are skipped. Negation (`!`) is refused at construction
 rather than half-supported. Forks and the session's own tag snapshots
-(`ws.tags.at`) inherit the patterns. A store-level frozen open
-(`store.resolve`, `store.tags.at`, `pub.open`) has no session to
-inherit from and takes `ignore=` at the call, like its other settings.
-See `nontainer.ignore`.
+(`ws.tags.at`) inherit the patterns. The store-level frozen opens have
+no session to inherit from, so the patterns travel with the state
+instead: `store.publish` records them with the version and
+`store.tags.add(ws, name)` with the tag, and `Publication.open`,
+`store.tags.at` and `store.resolve` on either one's ref open with them
+unless the call passes `ignore=` (`ignore=()` for none). A
+`session@commit` ref records nothing, and opens with what the call
+passes. See `nontainer.ignore`.
 
 ## `Workspace`
 
