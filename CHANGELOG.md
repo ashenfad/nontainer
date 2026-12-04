@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 0.19.0 - 2026-12-04
 
 ### Added
 - **`ask(resume=)` reaches a delegate that is still working** (#369): the task goes into the child's shared inbox as a principal note, its run reads it at the next tool result, and the answer covers both; one the run never reads starts the next run.
