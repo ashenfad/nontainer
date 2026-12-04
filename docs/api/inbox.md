@@ -226,10 +226,14 @@ principal speaks again. While waking is off `next` answers `Idle()`
 whatever is pending, so the embedder calls `heard()` when the principal
 speaks after a stop. Deciding delivers nothing; the turn that follows
 does, opening with `turn.opening()`, which settles the notes with the
-turn. An embedder that sends `Message.text` as the turn's own message
-instead takes those notes first (`drain()`, then `settle()` once the
-message is sent), or they are still pending and the turn's first tool
-result delivers them again. `refill=False` is for a principal that is not a person: every
+turn. An embedder that sends the principal's words as the turn's own
+message instead takes everything pending first and sends all of it:
+`drain()`, then the answers and events among the notes rendered
+(`inbox.render(...)`) ahead of `Message.text`'s words, then `settle()`
+once the message is sent. `Message.text` alone carries only the
+principal's notes, and a delegate's answer drained beside them and not
+sent would be settled unread; notes left pending would be delivered
+again by the turn's first tool result. `refill=False` is for a principal that is not a person: every
 turn counts, a principal's included, so nothing that keeps leaving
 notes keeps the loop going. `answers_waiting` counts answers outside
 the inbox, from a helper built without one.
