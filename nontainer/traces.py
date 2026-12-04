@@ -23,7 +23,7 @@ by where each one landed.
 
 Rendering is pinned, so every rule a port could read differently is
 spelled out where it is applied: times, durations, truncation, file
-names, JSON. ``docs/curation.md`` has the design this implements.
+names, JSON. ``docs/roadmap/curation.md`` has the design this implements.
 """
 
 from __future__ import annotations

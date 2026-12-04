@@ -912,9 +912,11 @@ Three tiers, three mechanisms (all reuse existing machinery):
 2. **Host objects do real I/O naturally when they're C-backed.** An
    embedder-provided sqlite client in `host_objects` works against
    real files with no grant: C extensions bypass monkeyfs's
-   Python-level patches. Caveat: *Python-level* `open()` inside a
-   host object's methods runs while the patch context is active and
-   hits the VFS — C-level I/O is the clean path. (Known gap: no
+   Python-level patches. Caveat: in-process, *Python-level* `open()`
+   inside a host object's methods runs while the patch context is
+   active and hits the VFS — C-level I/O is the clean path. Under
+   process isolation a host object's methods run in the host process,
+   outside the patch, so its `open()` reaches the real filesystem. (Known gap: no
    per-host-object grant flags yet, parallel to `ModuleGrant`; add a
    `HostObjectGrant` if a pure-Python host resource needs real fs.)
 3. **Frontends get NO framework bridge — they talk to agent-written

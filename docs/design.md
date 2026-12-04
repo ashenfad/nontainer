@@ -652,7 +652,7 @@ pitch; the pitch is the *workspace*.
   browser with the host-object bridge as the only server contact, and
   a third rung whose guest is a Pyodide worker in a tab, so the server
   keeps the provider and the loop and each user's machine runs each
-  user's agent. Written up in [browser-roadmap.md](browser-roadmap.md):
+  user's agent. Written up in [roadmap/browser.md](roadmap/browser.md):
   the trust boundary a browser-served publication moves and the rule
   that answers it (a visitor-facing host object is a public API the
   embedder shapes for that audience), the one contract note (`open`
@@ -669,7 +669,7 @@ pitch; the pitch is the *workspace*.
   from what recurs, skills that ship code and upgrade three-way, and a
   gate that has no answer key, so it tries a skill on forks of real
   states and then on probation. Written up in
-  [curation.md](curation.md), with a ledger of what is built.
+  [roadmap/curation.md](roadmap/curation.md), with a ledger of what is built.
 - **Compaction** — past a token budget, the older turns of a
   conversation are replaced in what the model is sent by one summary,
   recorded in the workspace so rewind and fork carry it; the stored

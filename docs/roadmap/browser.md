@@ -17,8 +17,8 @@
 > [nontainer-studio](https://github.com/ashenfad/nontainer-studio); the
 > nontainer half is written down here so the studio half has a contract
 > to build against. Why the seams make this cheap is in the
-> [design notes](design.md#three-seams-and-where-a-session-ends); the
-> seam itself is in [extending.md](extending.md#executor--where-code-runs).
+> [design notes](../design.md#three-seams-and-where-a-session-ends); the
+> seam itself is in [extending.md](../extending.md#executor--where-code-runs).
 
 ## The idea
 
@@ -364,7 +364,7 @@ start*, in preview and published alike.
 ### Two principals, two endpoints, two origins
 
 The bridge serves two principals, and they do not share an endpoint
-because [apps.md](apps.md#hosting-for-real-the-embedders-half) already
+because [apps.md](../apps.md#hosting-for-real-the-embedders-half) already
 forbids them sharing an origin — *give the app origin no ambient
 authority; `{token}` is the capability and it is sufficient*:
 
