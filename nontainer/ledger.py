@@ -3,7 +3,9 @@
 :class:`~nontainer.sessions.Sessions` keeps one row per child it has
 asked: the :class:`~nontainer.Job`, the run in flight on it, where it
 was forked from, whether its answer has been collected, and who is
-running it. The answer itself is kept beside the row, by run.
+running it. The answer itself is kept beside the row, by run, and so
+are the answers of earlier runs that are still to be folded into the
+job's answer (:attr:`JobRow.prior`).
 
 Where the rows live is a :class:`LedgerStore`. In memory
 (:class:`MemoryLedgerStore`, the default) they last as long as the
@@ -89,6 +91,12 @@ class JobRow:
     beat: float = 0.0
     """When :attr:`owner` last refreshed its lease, unix epoch seconds."""
 
+    prior: tuple[str, ...] = ()
+    """Earlier runs of the job whose answers had not been heard when
+    the job went on (a follow-up continued it), oldest first. Their
+    answers are kept under their runs and folded into the answer the
+    job ends with, so going on never loses one."""
+
     def held(self, now: float, orphan_after: float) -> bool:
         """Whether a run holds the child's lease at ``now``."""
         return self.owner is not None and now - self.beat < orphan_after
@@ -106,6 +114,7 @@ class JobRow:
             "noted": self.noted,
             "owner": self.owner,
             "beat": self.beat,
+            "prior": list(self.prior),
         }
 
     @classmethod
@@ -122,6 +131,7 @@ class JobRow:
             noted=bool(data.get("noted", False)),
             owner=data["owner"],
             beat=float(data["beat"]),
+            prior=tuple(data.get("prior", ())),
         )
 
 

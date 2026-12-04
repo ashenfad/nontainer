@@ -49,6 +49,7 @@ inbox.deliver_now(text, *, kind=..., label=..., job=None, answer=None,
                   attempt=None) -> Note    # minted delivered: what a turn source adds
 inbox.pending() -> list[Note]              # queued, in arrival order
 inbox.withdraw(note_id) -> bool            # False once it is on its way, or unknown
+inbox.retire(ids) -> dict[str, RowState]   # end notes whatever their state; states before
 inbox.drain(*, attempt=None) -> list[Note] # pending -> delivered
 inbox.delivered(*, attempt=None) -> list[Note]   # every attempt's unless named
 inbox.settle(*, attempt=None)              # delivered -> settled
@@ -84,7 +85,18 @@ putting the notes back at the front of the queue because they were said
 first. `restore(notes)` is for a delivery that failed after the drain
 (the tool result could not take the text): only those notes go back.
 `withdraw` takes back a pending note and nothing else, since delivery
-cannot be taken back; `False` says it is too late.
+cannot be taken back; `False` says it is too late. A note taken back
+ends **withdrawn**, not settled, so a reader can tell "nobody read it"
+from "read and done"; `pending()` and `delivered()` list neither.
+
+`retire(ids)` ends notes whatever state they are in, and returns each
+one's state before (`pending`, `delivered`, `settled` or `withdrawn`;
+an id the inbox does not hold is left out). A pending note ends
+withdrawn and a delivered one settled. Either way it is finished for
+good: no `recover`, `requeue` or drain brings it back. It is for a
+producer whose reader is gone while another may come along, which is
+how [an ask to a running delegate](../sessions.md#asking-a-delegate-that-is-still-working)
+is taken back, and its state before says whether it was read.
 
 **Who is speaking.** Each note is framed with one line naming who is
 speaking. `kind` is `"principal"` — whoever this session works for, the
@@ -150,8 +162,8 @@ text, kind, label or job raises `ValueError`. An id is 1 to
 characters; one that is not raises `ValueError` too. A settled note
 with a producer's id is remembered for `settled_ttl` (`SETTLED_TTL`,
 seven days); a minted id (a random token) is forgotten once its note
-settles. A withdrawn note with a producer's id counts as settled, so a
-retry does not bring it back.
+settles. A withdrawn note is kept and forgotten the same way, so a retry
+does not bring it back.
 
 <a id="a-shared-inbox"></a>
 **A shared inbox.** `Inbox()` keeps its notes in this process.

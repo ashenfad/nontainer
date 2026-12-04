@@ -19,6 +19,7 @@ Public surface:
     ExecutionContext, StagedDiff, ViewSpec -- what its methods speak
     SessionRunner       -- the loop seam (AsyncSessionRunner: async def run)
     Job, Answer         -- what a delegation is, and what it says back
+    Ask, AskState       -- a follow-up asked of a job, and what became of it
     JobStatus, AnswerStatus -- the words their ``status`` can hold
     Capabilities, CommitInfo, TagInfo, WorkspaceDiff,
     MergeOutcome, WorkspaceStatus
@@ -73,6 +74,8 @@ from .protocol import (
     SESSION_ID_RE,
     Answer,
     AnswerStatus,
+    Ask,
+    AskState,
     AsyncSessionRunner,
     Capabilities,
     CommitInfo,
@@ -155,6 +158,8 @@ __all__ = [
     "ViewSpec",
     "AsyncSessionRunner",
     "SessionRunner",
+    "Ask",
+    "AskState",
     "Job",
     "Answer",
     "JobStatus",

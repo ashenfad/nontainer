@@ -1649,10 +1649,11 @@ def test_resume_refuses_a_fork_point_the_child_did_not_come_from(
             sessions.ask("more", fork_from="rates-2026", resume=mine.branch)
 
 
-def test_a_resume_is_refused_while_the_run_it_continues_is_in_flight(parent, store):
-    """A child runs one task at a time. The runner cannot be
-    interrupted, so a second run on the same branch would drive the
-    child the first is still driving and land against the wrong job."""
+def test_a_resume_while_the_run_is_in_flight_goes_to_that_run(parent, store):
+    """A child runs one task at a time, so a second task never starts a
+    second run beside the first: it is sent to the run in flight. This
+    runner reads no inbox, so the task is carried into the next run, and
+    the answer the job ends with covers both."""
     release = threading.Event()
     runner = Echo(release, hold=("polish the report",))
     with Sessions(parent, runner) as sessions:
@@ -1660,19 +1661,21 @@ def test_a_resume_is_refused_while_the_run_it_continues_is_in_flight(parent, sto
         while not runner.seen:
             time.sleep(0.01)
 
-        with pytest.raises(SessionsError, match="still finishing"):
-            sessions.ask("now the summary", resume=first.name)
+        sent = sessions.ask("now the summary", resume=first.name)
+        assert [(a.task, a.state) for a in sent.asks] == [("now the summary", "sent")]
+        assert len(runner.seen) == 1  # no second run beside the first
 
         release.set()
-        _settle(sessions, first.name)
+        answer = sessions.ask("and the title", resume=first.name, wait=True)
 
-        # once it is done the resume proceeds, and the answer that
-        # lands under the child's name is the one to the new task
-        answer = sessions.ask("now the summary", resume=first.name, wait=True)
-
-    assert answer.text == "answering now the summary"
-    assert sessions.result(first.name).text == "answering now the summary"
-    assert [j.task for j in sessions.list()] == ["now the summary"]
+    assert answer.text.startswith(
+        "answering polish the report"
+        + "\n\n[and then, asked again before that answer was read:]\n\n"
+    )
+    assert "now the summary" in answer.text and "and the title" in answer.text
+    [job] = sessions.list()
+    assert job.task == "polish the report" and job.status == "answered"
+    assert [a.state for a in job.asks] == ["carried", "carried"]
 
 
 def test_a_cancelled_run_still_holds_its_child_until_the_runner_is_done(parent, store):
@@ -1687,7 +1690,7 @@ def test_a_cancelled_run_still_holds_its_child_until_the_runner_is_done(parent, 
             time.sleep(0.01)
         assert sessions.cancel(first.name).status == "cancelled"
 
-        with pytest.raises(SessionsError, match="still finishing"):
+        with pytest.raises(SessionsError, match="still stopping"):
             sessions.ask("now the summary", resume=first.name)
 
         release.set()
@@ -1706,10 +1709,7 @@ def test_two_resumes_of_one_child_yield_one_run(parent, store):
 
         def go(task):
             gate.wait()
-            try:
-                out.append(("ok", sessions.ask(task, resume=first.branch)))
-            except SessionsError as exc:
-                out.append(("refused", str(exc)))
+            out.append(("ok", sessions.ask(task, resume=first.branch)))
 
         threads = [threading.Thread(target=go, args=(t,)) for t in ("a", "b")]
         for t in threads:
@@ -1717,12 +1717,18 @@ def test_two_resumes_of_one_child_yield_one_run(parent, store):
         for t in threads:
             t.join(10)
         release.set()
-        sessions.close()
+        _settle(sessions, first.branch)
+        [job] = sessions.list()
 
-    assert sorted(kind for kind, _ in out) == ["ok", "refused"]
-    assert "still finishing" in next(text for kind, text in out if kind == "refused")
+    assert [kind for kind, _ in out] == ["ok", "ok"]
     tasks = [task for _, task, _ in runner.seen]
+    # one of them started the run; the other was sent to it, and carried
     assert tasks.count("a") + tasks.count("b") == 1
+    # the first answer was read (wait=True), so the winner started a new job
+    assert job.task in ("a", "b")
+    assert [(a.task, a.state) for a in job.asks] == [
+        ({"a": "b", "b": "a"}[job.task], "carried")
+    ]
 
 
 def test_a_job_cancelled_before_it_ran_frees_its_child(parent, store):
@@ -1903,13 +1909,19 @@ def test_a_finished_run_releases_only_its_own_hold_on_the_child(parent, store):
         closing.set()
         future.result(5)  # the first run is now fully out
 
-        # the second run still holds the child, so a third is refused
-        with pytest.raises(SessionsError, match="still finishing"):
-            sessions.ask("third", resume=first.name)
+        # the second run still holds the child, so a third is sent to it
+        # rather than starting a run of its own
+        sent = sessions.ask("third", resume=first.name)
+        assert sent.asks[-1].task == "third" and sent.asks[-1].state == "sent"
 
         second_ran.set()
         _settle(sessions, second.name)
-        assert sessions.result(second.name).text == "answering second"
+        text = sessions.result(second.name).text
+        assert text.startswith(
+            "answering first"
+            + "\n\n[and then, asked again before that answer was read:]\n\nanswering second"
+        )
+        assert text.endswith("third")
 
 
 def test_a_keep_while_a_resume_is_being_set_up_survives_it(parent, store):
@@ -2012,10 +2024,10 @@ def test_take_and_result_share_one_collected_mark(parent, store):
         assert sessions.take() == []
 
 
-def test_a_resume_discards_the_unread_answer_and_its_mark(parent, store):
-    """A resume replaces the run, answer included, exactly as it does
-    for ``result``: nothing to take until the new answer lands, and
-    then only the new one."""
+def test_a_resume_carries_the_unread_answer_into_the_next(parent, store):
+    """A resume of a job whose answer was not collected does not lose
+    that answer: nothing to take until the job's next answer lands, and
+    then one answer carrying both."""
     runner = Scripted(store, {}, text="first")
     with Sessions(parent, runner) as sessions:
         job = sessions.ask("one")
@@ -2024,8 +2036,27 @@ def test_a_resume_discards_the_unread_answer_and_its_mark(parent, store):
         sessions.ask("two", resume=job.name)
         assert sessions.take() == []
         landed(sessions, job.name)
-        assert [(n, str(a)) for n, a in sessions.take()] == [(job.name, "second")]
+        assert [(n, str(a)) for n, a in sessions.take()] == [
+            (
+                job.name,
+                "first"
+                + "\n\n[and then, asked again before that answer was read:]\n\nsecond",
+            )
+        ]
         assert sessions.take() == []
+
+
+def test_a_resume_after_the_answer_was_read_starts_a_new_job(parent, store):
+    runner = Scripted(store, {}, text="first")
+    with Sessions(parent, runner) as sessions:
+        job = sessions.ask("one")
+        landed(sessions, job.name)
+        sessions.result(job.name)
+        runner.text = "second"
+        answer = sessions.ask("two", resume=job.name, wait=True)
+        assert str(answer) == "second"
+        [again] = sessions.list()
+        assert again.task == "two" and again.asks == ()
 
 
 def test_take_touches_the_job_the_way_result_does(parent, store):
@@ -2238,4 +2269,9 @@ def test_a_resume_between_landing_and_the_hook_does_not_silence_it(
     with Sessions(parent, Echo(), max_workers=2, on_answer=on_answer) as sessions:
         sessions.ask("first")
         assert two.wait(10)
-    assert sorted(heard) == ["answering again", "answering first"]
+    # the first was not heard when the resume came, so the second carries it
+    assert heard == [
+        "answering first",
+        "answering first"
+        + "\n\n[and then, asked again before that answer was read:]\n\nanswering again",
+    ]

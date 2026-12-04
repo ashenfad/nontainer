@@ -67,7 +67,9 @@ class ReferenceSession:
         self.clock = clock
         self.budget = budget
         self.sessions = sessions
-        self.inbox = Inbox()
+        # the session's own shared inbox: where a note put by its name,
+        # from this process or another, arrives
+        self.inbox = ws.inbox()
         self._cancelled = False
         self._interrupted = None
         self._run_id = None
@@ -276,6 +278,24 @@ def test_a_harness_that_breaks_the_contract_is_caught():
 
     scenario = by_name("a-note-rides-the-next-tool-result-once")
     assert set(check(scenario, run(scenario, LeakyHarness()))) == {"inbox"}
+
+
+def test_a_harness_with_an_inbox_of_its_own_is_caught():
+    """A note is put by the session's name, the way a parent's ask
+    reaches its running delegate: a harness that reads a private inbox
+    never delivers it."""
+
+    class Private(ReferenceSession):
+        def __init__(self, *args, **kw):
+            super().__init__(*args, **kw)
+            self.inbox = Inbox()
+
+    class PrivateHarness(ReferenceHarness):
+        def open(self, ws, clock):
+            return Private(ws, clock)
+
+    scenario = by_name("a-note-rides-the-next-tool-result-once")
+    assert "turn1.events" in check(scenario, run(scenario, PrivateHarness()))
 
 
 def test_a_harness_that_asks_for_more_than_the_script_is_caught():

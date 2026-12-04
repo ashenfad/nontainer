@@ -43,8 +43,11 @@ class Echo:
 
     def __init__(self, store):
         self.store = store
+        self.gate: threading.Event | None = None
 
     def run(self, session, task, *, budget=None):
+        if self.gate is not None:
+            assert self.gate.wait(10), "the test never opened the gate"
         child = self.store.open(session)
         try:
             child.files.write("/workspace/notes.md", f"{task}\n")
@@ -164,14 +167,46 @@ def test_result_leaves_a_note_already_delivered(helper):
     assert [n.id for n in helper.inbox.delivered()] == [delivered.id]
 
 
-def test_a_resume_withdraws_the_answer_it_replaces(helper):
+def test_a_resume_withdraws_the_answer_it_carries(helper):
+    """The unread answer is kept as a prior first, its note withdrawn
+    second, and the job's next answer carries it."""
     job = helper.ask("first")
     landed(helper, job.name)
     [old] = helper.inbox.pending()
     helper.ask("second", resume=job.name, wait=False)
+    states = {row.id: row.state for row in helper.inbox.store.rows()}
+    assert states[old.id] == "withdrawn"
     landed(helper, job.name)
     [new] = helper.inbox.pending()
-    assert new.id != old.id and str(new.answer) == "did second"
+    assert new.id != old.id
+    assert str(new.answer).startswith("did first") and str(new.answer).endswith(
+        "did second"
+    )
+
+
+def test_an_answer_read_while_the_job_went_on_is_not_carried_again(helper):
+    """Heard is decided when the folding run lands: an answer whose note
+    a turn got to first is left out of the fold."""
+    job = helper.ask("first")
+    landed(helper, job.name)
+    gate = threading.Event()
+    helper._runner.gate = gate
+    helper.ask("second", resume=job.name, wait=False)
+    # the resume withdrew the note; put it back as delivered, as if a
+    # turn had drained it just before the withdrawal
+    [old] = [r for r in helper.inbox.store.rows() if r.state == "withdrawn"]
+
+    def deliver(rows, read):
+        for row in rows:
+            if row.id == old.id:
+                row.state, row.attempt = "delivered", "a-turn"
+        return None, {}, set()
+
+    helper.inbox.store.change(deliver)
+    gate.set()
+    landed(helper, job.name)
+    [new] = helper.inbox.pending()
+    assert str(new.answer) == "did second"
 
 
 def test_a_sweep_withdraws_the_answers_it_expires(helper, store):

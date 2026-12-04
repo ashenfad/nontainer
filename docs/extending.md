@@ -595,6 +595,18 @@ same way. `Settled` holds the last `reply`, the `wakes` taken, the
 sets how often the inbox is looked at (half a second by default). Nudges,
 what counts as a reply and how a turn is run stay the runner's.
 
+**The child's inbox is its own.** A parent asking a delegate that is
+still working puts the ask into `store.inbox(session)`, by the child's
+name, from whichever process it is in. So a runner opens the child's
+workspace from the store and drives its turns with the child's own
+`ws.inbox()`: the inbox it passes to `until_settled` and gives the
+agent (`WorkspaceTools(child, inbox=child.inbox())` with agno). An
+`Inbox()` of its own, for a session a store holds, never sees those
+asks. Nothing is lost then, since an ask the run never reads starts the
+next one, but the delegate answers its first task before it hears the
+correction. The conformance corpus holds a harness to this: its notes
+are put by the session's name ([sessions.md](sessions.md#asking-a-delegate-that-is-still-working)).
+
 `forked_at` is the parent's commit the child was forked from (`None`
 when the parent's provider keeps no commits). It is a parameter rather
 than only a line of the answer's provenance because a runner needs it

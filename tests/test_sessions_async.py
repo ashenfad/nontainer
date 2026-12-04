@@ -74,7 +74,7 @@ async def resume_when_free(sessions, name, task):
         try:
             return await sessions.aask(task, resume=name, wait=True)
         except SessionsError as exc:
-            if "still finishing" not in str(exc):
+            if "still stopping" not in str(exc):
                 raise
             await asyncio.sleep(0.01)
     raise AssertionError(f"{name} was never freed")
@@ -306,7 +306,11 @@ def test_a_cancel_stops_the_run_a_resume_just_started(parent, store):
             await asyncio.wait_for(stopped.wait(), 5)
             runner.gate = None
             answer = await resume_when_free(sessions, first.name, "notes.md")
-            assert answer.text == "did notes.md"
+            # api.py's answer was never read: the cancel kept it, and the
+            # job's next answer carries it
+            assert answer.text.startswith("did api.py")
+            assert "[then cancelled" in answer.text
+            assert answer.text.endswith("did notes.md")
         finally:
             # bounded: a run the cancel missed would hold aclose forever
             await asyncio.wait_for(sessions.aclose(), 5)

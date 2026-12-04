@@ -701,10 +701,13 @@ about its work, or have it carry on. inherit="fresh" gives it that
 state's files and no conversation instead, though the files alone are
 already in reach (`ws-git show <session>:<path>`, `ws-git worktree add`).
 resume=<name> gives a new task to a delegate you
-already have, conversation kept; it does one task at a time, so resume
-it after its answer arrives. It goes on from its own branch as it left
-it, so resume one to revise its work (what to change, after reading its
-diff), and ask afresh for new work on your tree as it is now.
+already have, conversation kept. One still working reads it at its next
+tool result; otherwise it starts the next run. Either way the answer it
+gives covers it, so resume to correct or add to a task mid-flight as
+well as after reading the answer. It goes on from its own branch as it
+left it, so resume one to revise its work (what to change, after
+reading its diff), and ask afresh for new work on your tree as it is
+now.
 
 A delegate's branch does not live forever: one that has gone unread
 long enough is swept, and its job then reads `expired` with nothing
