@@ -176,3 +176,38 @@ def test_await_pending_waits_without_blocking_the_loop():
 
     notes, ticks = asyncio.run(main())
     assert [n.text for n in notes] == ["later"] and ticks > 3
+
+
+def test_cancelling_await_pending_leaves_nothing_running():
+    """An untimed wait cancelled at shutdown must not hold a thread:
+    ``asyncio.run`` waits for its executor's workers, so one left
+    blocked on the inbox would keep the process from exiting."""
+    inbox = Inbox()
+    before = threading.active_count()
+
+    async def main():
+        waiter = asyncio.create_task(inbox.await_pending())
+        await asyncio.sleep(0.05)
+        waiter.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiter
+
+    runner = threading.Thread(target=lambda: asyncio.run(main()), daemon=True)
+    runner.start()
+    runner.join(5)
+    assert not runner.is_alive(), "asyncio.run never returned"
+    assert threading.active_count() <= before
+    assert inbox._watchers == set()
+
+
+def test_await_pending_hears_a_put_from_another_thread():
+    inbox = Inbox()
+
+    async def main():
+        threading.Timer(0.05, inbox.put, ("from a thread",)).start()
+        started = time.monotonic()
+        notes = await inbox.await_pending(timeout=5)
+        return notes, time.monotonic() - started
+
+    notes, took = asyncio.run(main())
+    assert [n.text for n in notes] == ["from a thread"] and took < 1
