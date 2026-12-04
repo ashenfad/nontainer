@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 0.18.1 - 2026-12-04
 
 ### Added
 - **`Sessions.keep(name, kept=False)` takes a keep back**: the job is the retention sweep's again, its idle time counted from then. On a shared ledger a keep outlives restarts, so this is how a later helper undoes one.
