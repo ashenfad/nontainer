@@ -1365,7 +1365,9 @@ keywords (`mounts`, `commands`, `executor_factory`, `cache`,
 `max_observation`, `ignore`, and `root` where the state is not a
 publication) on `store.tags.at(name, ...)` and
 `store.resolve(ref, ...)`. Serve a version twice with two databases and
-they are two deployments of one app.
+they are two deployments of one app. The one exception is `ignore`: a
+version records its author's ignore patterns, and serving it uses them
+unless you pass `ignore=` yourself.
 
 ### `store.publish` makes the snapshot
 

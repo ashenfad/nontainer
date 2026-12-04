@@ -10,6 +10,7 @@ from ..protocol import (
     TagInfo,
 )
 from .layout import (
+    _IGNORE_INFO_KEY,
     _TAG_REF_PREFIX,
     _check_frozen_settings,
 )
@@ -148,11 +149,28 @@ class StoreTags:
 
         Tags never move: an existing name raises rather than being
         repointed.
+
+        A tag made from a workspace records its ignore patterns
+        (``ws.ignore``) in the tag's info under ``"ignore"``, when it
+        has any, and :meth:`at` opens with them by default — the
+        workspace that made the tag knew what in its tree is never work,
+        and the store, which opens a tree rather than a session, has no
+        other way to know it. A tag made from a ref records none. The
+        key is reserved for this, so an ``info`` that sets it is refused
+        whatever the source.
         """
         from ..workspace import Workspace
 
+        if info is not None and _IGNORE_INFO_KEY in info:
+            raise ValueError(
+                f"info may not set {_IGNORE_INFO_KEY!r}: a store tag made from "
+                "a workspace records that workspace's ignore patterns there, "
+                "and store.tags.at opens with what it holds"
+            )
         if isinstance(source, Workspace):
             self._require_own(source)
+            if source.ignore:
+                info = {**(info or {}), _IGNORE_INFO_KEY: list(source.ignore)}
             return source._tag(name, info=info, scope="store")
         ref = Ref.parse(source)
         with self._store._ref_provider(ref, "store.tags.add") as (provider, at):
@@ -234,11 +252,21 @@ class StoreTags:
         host_objects={"db": db})``). The commit holds files, never the
         objects.
 
+        ``ignore`` is the exception: a tag made from a workspace, and a
+        published version's own tag, record the patterns that workspace
+        had, and the snapshot opens with them unless the call passes
+        ``ignore=`` (``ignore=()`` for none). A tag that records none
+        opens with none, as every tag made before they were recorded
+        does.
+
         A commit needs no tag to be read: :meth:`Store.resolve` opens
         the same frozen workspace at a ``session@commit`` ref. A tag is
         for the commit that must outlive its session.
         """
         _check_frozen_settings("StoreTags.at()", settings)
         return self._store._frozen_workspace(
-            self._store._provider_at_store_tag(name), store_tag=name, **settings
+            self._store._provider_at_store_tag(name),
+            store_tag=name,
+            recorded_ignore=self._store._store_tag_ignore(name),
+            **settings,
         )

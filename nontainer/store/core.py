@@ -53,6 +53,7 @@ from .layout import (
     _check_frozen_mounts,
     _check_frozen_settings,
     _disk_backend,
+    _recorded_ignore,
 )
 from .publications import _Publishing
 from .refs import Ref, StoreTags
@@ -715,6 +716,7 @@ class Store(_Publishing, _Changes):
                 self._provider_at_store_tag(parsed.tag),
                 root=root,
                 store_tag=parsed.tag,
+                recorded_ignore=self._store_tag_ignore(parsed.tag),
                 **settings,
             )
         if not self._is_publication_branch(parsed.session):
@@ -735,8 +737,19 @@ class Store(_Publishing, _Changes):
         # pinned by the version's tag for the sweep's grace period and
         # names no branch, so nothing it does later can mint one.
         with self._ref_source_held(parsed, "resolve") as source:
+            # A published version's commit records its ignore patterns,
+            # and publish refuses a caller's info that would set them. A
+            # session's commit records none: its info is whatever the
+            # committer passed.
+            recorded = (
+                self._commit_ignore(source.commit)
+                if self._is_publication_branch(source.session)
+                else None
+            )
             provider = self._provider_at_commit(source.session, source.commit)
-        return self._frozen_workspace(provider, root=root, **settings)
+        return self._frozen_workspace(
+            provider, root=root, recorded_ignore=recorded, **settings
+        )
 
     def scratch(self, ref: "str | Ref", name: str, **settings: Any) -> "Workspace":
         """Create session ``name`` at the exact commit ``ref`` names, and
@@ -1175,6 +1188,7 @@ class Store(_Publishing, _Changes):
         *,
         root: str | None = None,
         store_tag: str | None = None,
+        recorded_ignore: "Iterable[str] | None" = None,
         **settings: Any,
     ) -> "Workspace":
         """A frozen workspace over ``provider``, built with the
@@ -1183,6 +1197,12 @@ class Store(_Publishing, _Changes):
         ``store_tag`` names the store tag the provider was opened at,
         which the workspace then quotes as its ref (see
         :attr:`Workspace.ref`).
+
+        ``recorded_ignore`` is the ignore patterns the opened state
+        records — a published version's, or a store tag's made from a
+        workspace — and the workspace takes them unless the caller
+        passed ``ignore=`` itself. ``ignore=None`` counts as not
+        passing it; ``ignore=()`` opens with no patterns.
 
         ``settings`` are the construction keywords the public frozen
         opens forward (see ``_FROZEN_SETTINGS``), already checked by
@@ -1205,6 +1225,8 @@ class Store(_Publishing, _Changes):
 
         if root is not None:
             settings["root"] = root
+        if settings.get("ignore") is None and recorded_ignore is not None:
+            settings["ignore"] = tuple(recorded_ignore)
         _check_frozen_mounts(settings.get("mounts"))
         ws = Workspace(provider, **settings)
         ws._store = self
@@ -1309,6 +1331,18 @@ class Store(_Publishing, _Changes):
             info=info.info,
             dangling=info.dangling,
         )
+
+    def _store_tag_ignore(self, name: str) -> tuple[str, ...] | None:
+        """The ignore patterns a store tag records, or ``None``."""
+        found = self._raw_tag_info(name)
+        return None if found is None else _recorded_ignore(found.info)
+
+    def _commit_ignore(self, commit: str) -> tuple[str, ...] | None:
+        """The ignore patterns a commit's info records, or ``None``."""
+        with self._repo() as repo:
+            if repo is None:
+                return None
+            return _recorded_ignore(repo.get_commit(commit).info)
 
     def _raw_tag_infos(self) -> dict[str, TagInfo]:
         """Every store-scoped tag described, on one backend open."""

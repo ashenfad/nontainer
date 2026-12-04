@@ -225,6 +225,56 @@ def test_store_tag_outlives_the_session_that_made_it(tmp_path):
         assert snapshot.terminal("cat report.txt").stdout.strip() == "published"
 
 
+def test_a_store_tag_records_its_workspaces_ignore_patterns(tmp_path):
+    """The store opens a tree, not a session, so a tag made from a
+    workspace carries the one setting that describes the tree."""
+    store = Store(tmp_path)
+    with store.open("author", ignore=["*.log"]) as author:
+        author.terminal("echo one > a.txt")
+        store.tags.add(author, "snap", info={"by": "ann"})
+        tagged_ref = author.ref
+
+    assert store.tags.info("snap").info == {"by": "ann", "ignore": ["*.log"]}
+    with store.tags.at("snap") as snap:
+        assert snap.ignore == ("*.log",)
+        by_ref = snap.ref
+    with store.resolve(by_ref) as resolved:
+        assert resolved.ignore == ("*.log",)
+    # the caller's ignore= wins, () included
+    with store.tags.at("snap", ignore=["*.tmp"]) as snap:
+        assert snap.ignore == ("*.tmp",)
+    with store.tags.at("snap", ignore=()) as snap:
+        assert snap.ignore == ()
+    with store.resolve(by_ref, ignore=()) as resolved:
+        assert resolved.ignore == ()
+    # a tag made from a ref records none
+    store.tags.add(tagged_ref, "by-ref")
+    assert store.tags.info("by-ref").info is None
+    with store.tags.at("by-ref") as snap:
+        assert snap.ignore == ()
+
+
+def test_a_store_tag_without_ignore_patterns_records_none(tmp_path):
+    store = Store(tmp_path)
+    with store.open("author") as author:
+        author.terminal("echo one > a.txt")
+        store.tags.add(author, "snap")
+    assert store.tags.info("snap").info is None
+    with store.tags.at("snap") as snap:
+        assert snap.ignore == ()
+
+
+def test_a_store_tags_info_may_not_set_ignore(tmp_path):
+    store = Store(tmp_path)
+    with store.open("author") as author:
+        author.terminal("echo one > a.txt")
+        with pytest.raises(ValueError, match="info may not set 'ignore'"):
+            store.tags.add(author, "snap", info={"ignore": ["*.log"]})
+        with pytest.raises(ValueError, match="info may not set 'ignore'"):
+            store.tags.add(author.ref, "snap", info={"ignore": ["*.log"]})
+    assert store.tags.list() == {}
+
+
 # -- frozen workspaces -------------------------------------------------------
 
 

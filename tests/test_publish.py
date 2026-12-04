@@ -97,6 +97,7 @@ def test_publish_makes_a_branch_a_tag_and_a_record(tmp_path):
                     "root": "/workspace",
                     "paths": ["app/"],
                     "exclude": ["app/logs/", "app/screenshots/"],
+                    "ignore": [],
                     "info": {},
                 }
             },
@@ -1040,6 +1041,130 @@ def test_a_commit_without_exclude_is_still_a_publish_attempt():
     assert not _is_publish_attempt(info, {"exclude": ["app/logs/"]})
 
 
+def test_a_commit_without_ignore_patterns_records_none():
+    """A version published before publish recorded ignore patterns is
+    the attempt of a publish from a workspace without any, and of no
+    other."""
+    from nontainer.store import _is_publish_attempt
+
+    info = {
+        "tool": "publish",
+        "name": "scoreboard",
+        "version": "v1",
+        "published_from": "author@abc",
+        "paths": ["app/"],
+        "exclude": [],
+    }
+    assert _is_publish_attempt(info, {"ignore": []})
+    assert not _is_publish_attempt(info, {"ignore": ["*.log"]})
+
+
+# -- ignore patterns travel with the version ---------------------------------
+
+PATTERNS = ("__pycache__/", "*.log")
+
+
+def ignoring_author(store, session="author"):
+    """A session with ignore patterns and an app to publish."""
+    ws = store.open(session, ignore=PATTERNS)
+    ws.files.write("app/index.html", "<h1>scores</h1>")
+    ws.commit(info={"tool": "seed"})
+    return ws
+
+
+def test_a_version_records_its_workspaces_ignore_patterns(tmp_path):
+    """An app served from a publication keeps the rules its author
+    had: every frozen open of the version starts from them."""
+    store = Store(tmp_path)
+    ws = ignoring_author(store)
+    pub = store.publish(ws, "scoreboard")
+    version = pub.current_version
+
+    assert version.ignore == PATTERNS
+    assert version.info == {}
+    assert _registry(store)["scoreboard"]["versions"]["v1"]["ignore"] == list(PATTERNS)
+    assert store.tags.info("scoreboard/v1").info["ignore"] == list(PATTERNS)
+
+    with pub.open() as served:
+        assert served.ignore == PATTERNS
+        assert served._ignores("/workspace/app/run.log")
+    with store.tags.at(version.tag) as tagged:
+        assert tagged.ignore == PATTERNS
+    with store.resolve(version.ref) as resolved:
+        assert resolved.ignore == PATTERNS
+    with store.resolve(Ref.at_tag(version.tag, version.ref.commit)) as by_tag:
+        assert by_tag.ignore == PATTERNS
+    # ...and a session's own ref records nothing: it is the caller's
+    with store.resolve(ws.ref) as session_state:
+        assert session_state.ignore == ()
+    ws.close()
+
+
+def test_ignore_at_the_call_replaces_what_the_version_recorded(tmp_path):
+    store = Store(tmp_path)
+    ws = ignoring_author(store)
+    pub = store.publish(ws, "scoreboard")
+    version = pub.current_version
+
+    with pub.open(ignore=["*.tmp"]) as served:
+        assert served.ignore == ("*.tmp",)
+    with pub.open(ignore=()) as served:
+        assert served.ignore == ()
+        assert not served._ignores("/workspace/app/run.log")
+    with pub.open(ignore=None) as served:  # None is not passing it
+        assert served.ignore == PATTERNS
+    with store.tags.at(version.tag, ignore=()) as tagged:
+        assert tagged.ignore == ()
+    with store.resolve(version.ref, ignore=["*.tmp"]) as resolved:
+        assert resolved.ignore == ("*.tmp",)
+    ws.close()
+
+
+def test_a_version_without_ignore_patterns_opens_with_none(tmp_path):
+    """A workspace without patterns publishes a version that records
+    none, and a row and commit written before patterns were recorded
+    read the same way."""
+    store = Store(tmp_path)
+    ws = seeded(store)
+    pub = store.publish(ws, "scoreboard")
+    assert pub.current_version.ignore == ()
+    with pub.open() as served:
+        assert served.ignore == ()
+
+    registry = _registry(store)
+    del registry["scoreboard"]["versions"]["v1"]["ignore"]
+    _set_registry(store, registry)
+    pub = store.publication("scoreboard")
+    assert pub.current_version.ignore == ()
+    with pub.open() as served:
+        assert served.ignore == ()
+    with pub.open(ignore=["*.log"]) as served:
+        assert served.ignore == ("*.log",)
+    ws.close()
+
+
+def test_a_retry_with_other_ignore_patterns_is_another_attempt(tmp_path, monkeypatch):
+    """Two publishes of one tree with different ignore patterns serve
+    differently, so a retry with other patterns does not adopt the
+    version a dead attempt left: it is refused by name."""
+    store = Store(tmp_path)
+    ws = ignoring_author(store)
+    with monkeypatch.context() as m:
+        _registry_write_dies(m)
+        with pytest.raises(RuntimeError):
+            store.publish(ws, "scoreboard", version="v1")
+    other = store.open("author", ignore=["*.tmp"])
+    try:
+        with pytest.raises(WorkspaceError, match="@store/pub/scoreboard/v1"):
+            store.publish(other, "scoreboard", version="v1")
+    finally:
+        other.close()
+    # the same patterns adopt it
+    pub = store.publish(ws, "scoreboard", version="v1")
+    assert pub.current_version.ignore == PATTERNS
+    ws.close()
+
+
 def test_unpublish_leaves_a_store_tag_it_did_not_publish_alone(tmp_path):
     """A store tag may hold a slash, so 'release/prod' is a version of
     'release' by name alone. Only what carries publish's own provenance
@@ -1415,6 +1540,7 @@ def test_info_may_not_overwrite_the_provenance_keys(tmp_path):
         {"version": "v99"},
         {"paths": ["everything/"]},
         {"exclude": []},
+        {"ignore": ["*.log"]},
     ):
         with pytest.raises(ValueError, match="info may not set"):
             store.publish(ws, "scoreboard", info=bad)

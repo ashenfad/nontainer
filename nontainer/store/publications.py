@@ -22,8 +22,10 @@ from ..protocol import (
 )
 from .layout import (
     _FROZEN_SETTINGS,
+    _IGNORE_INFO_KEY,
     _PUB_BRANCH_PREFIX,
     _check_frozen_settings,
+    _recorded_ignore,
 )
 from .refs import Ref
 
@@ -69,8 +71,10 @@ _VERSION_NUMBER_RE = re.compile(r"^v(\d+)$")
 # Keys publish() writes into the commit itself. A caller's ``info`` may
 # not spell them: the commit is immutable and is where provenance is
 # read from, so a false ``published_from`` would outlive every chance to
-# notice it — and ``published_from``, ``paths`` and ``exclude`` together
-# are what a retry compares to recognise its own interrupted attempt.
+# notice it — and ``published_from``, ``paths``, ``exclude`` and
+# ``ignore`` together are what a retry compares to recognise its own
+# interrupted attempt. ``ignore`` is the published workspace's ignore
+# patterns, which a frozen open of the version uses by default.
 _RESERVED_INFO_KEYS = (
     "tool",
     "name",
@@ -78,16 +82,29 @@ _RESERVED_INFO_KEYS = (
     "published_from",
     "paths",
     "exclude",
+    _IGNORE_INFO_KEY,
 )
 
 
 # The same keys read the other way: all of them present, carrying the
 # values a caller can name, is what marks a commit as one publish
 # attempt's work. Nothing the store did not publish is ever removed on
-# the strength of its name alone. ``exclude`` is not required: a
-# version published before publish recorded it carries none, and is a
-# publication all the same.
-_PUBLISH_IDENTITY_KEYS = tuple(k for k in _RESERVED_INFO_KEYS if k != "exclude")
+# the strength of its name alone. ``exclude`` and ``ignore`` are not
+# required: a version published before publish recorded them carries
+# neither, and is a publication all the same.
+_PUBLISH_IDENTITY_KEYS = tuple(
+    k for k in _RESERVED_INFO_KEYS if k not in ("exclude", _IGNORE_INFO_KEY)
+)
+
+
+def _recorded(record: "Mapping[str, Any]", key: str) -> Any:
+    """What a publish record or commit info holds under ``key``. One
+    written before publish recorded ignore patterns holds none, which
+    reads as the empty list a publish of a workspace without patterns
+    writes."""
+    if key == _IGNORE_INFO_KEY:
+        return list(record.get(key) or [])
+    return record.get(key)
 
 
 # What ``Publication.open`` takes: the same, without ``root``. A
@@ -186,11 +203,11 @@ def _live(record: Any) -> bool:
 
 def _same_attempt(entry: Mapping[str, Any], attempt: Mapping[str, Any]) -> bool:
     """Whether a pending reservation is one publish attempt of
-    ``attempt``: the same source commit, ``paths`` and ``exclude``.
-    Publishing that twice writes the same tree, so two such attempts may
-    share a reservation, a branch and a commit."""
+    ``attempt``: the same source commit, ``paths``, ``exclude`` and
+    ignore patterns. Publishing that twice writes the same version, so
+    two such attempts may share a reservation, a branch and a commit."""
     return entry.get("op") == "publish" and all(
-        entry.get(key) == value for key, value in attempt.items()
+        _recorded(entry, key) == value for key, value in attempt.items()
     )
 
 
@@ -246,12 +263,17 @@ class Version:
     published apps with their display titles and owners is one registry
     read and no backend open. It holds what the caller passed and
     nothing else: what publish writes itself is already spelled out by
-    ``name``, ``version``, ``published_from``, ``paths`` and
-    ``exclude``. A row written before the field existed reads as an
+    ``name``, ``version``, ``published_from``, ``paths``, ``exclude``
+    and ``ignore``. A row written before the field existed reads as an
     empty mapping.
 
     ``exclude`` is what the publish left out from under ``paths``; a
     version published before publish recorded it reads as empty.
+
+    ``ignore`` is the published workspace's ignore patterns
+    (``ws.ignore``), which :meth:`Publication.open` uses unless the call
+    passes ``ignore=``; a version published before publish recorded
+    them reads as empty, and opens with none.
 
     ``info`` reads as a read-only view all the way down: nested
     mappings are read-only too, and a JSON array reads as a tuple. A
@@ -276,6 +298,7 @@ class Version:
     )
     paths: tuple[str, ...] = ()
     exclude: tuple[str, ...] = ()
+    ignore: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -376,6 +399,13 @@ class Publication:
         ``root`` is not among them. A publication records the
         workspace root its files were published under, and reading
         them at another one finds an empty tree.
+
+        ``ignore`` defaults to the patterns the version recorded
+        (:attr:`Version.ignore`), the ones its author's workspace had,
+        so what that workspace treated as never work stays so where
+        the version is served. Passing ``ignore=`` replaces them
+        (``ignore=()`` for none); a version published before they were
+        recorded opens with none unless the call passes some.
         """
         if "root" in settings:
             raise TypeError(
@@ -518,7 +548,7 @@ def _is_publish_attempt(
         return False
     if any(key not in info for key in _PUBLISH_IDENTITY_KEYS):
         return False
-    return all(info.get(key) == value for key, value in expect.items())
+    return all(_recorded(info, key) == value for key, value in expect.items())
 
 
 def _source_commit(published_from: Any) -> Any:
@@ -667,6 +697,13 @@ class _Publishing:
         needs precomputed belongs in a file under ``paths``: write it
         out, commit it, publish it, and the handler reads it back.
 
+        The version records ``ws.ignore``, the workspace's ignore
+        patterns (:attr:`Version.ignore`), and a frozen open of it —
+        :meth:`Publication.open`, ``store.tags.at`` on its tag,
+        ``store.resolve`` on its ref — uses them unless the call passes
+        ``ignore=``. They describe the tree, not the embedder's world,
+        so they travel with it where the other settings do not.
+
         Three things come out of one call: a reserved branch
         ``@store/pub/<name>/<version>`` holding the derived commit (the
         anchor that lets the version be opened without borrowing a live
@@ -693,11 +730,11 @@ class _Publishing:
         A process that dies mid-publish leaves its reservation, a
         reserved branch and usually its tag. Publishing the same thing
         again adopts them: an attempt with the same source commit,
-        ``paths`` and ``exclude`` writes the same tree, so its commit
-        becomes this publish's and the record is written over it. A
-        publish of anything else under that version is refused by name,
-        and :meth:`unpublish` clears what the dead attempt left once it
-        is older than ``min_age``.
+        ``paths``, ``exclude`` and ignore patterns writes the same
+        version, so its commit becomes this publish's and the record is
+        written over it. A publish of anything else under that version
+        is refused by name, and :meth:`unpublish` clears what the dead
+        attempt left once it is older than ``min_age``.
 
         Args:
             ws: The session to publish from. It must be one this store
@@ -752,8 +789,8 @@ class _Publishing:
                 reserves it.
             info: Extra keys merged into the commit's info, beside the
                 ``tool``/``name``/``version``/``published_from``/``paths``/
-                ``exclude`` this writes itself. They are recorded on the
-                registry row as well and come back as
+                ``exclude``/``ignore`` this writes itself. They are
+                recorded on the registry row as well and come back as
                 :attr:`Version.info`, so listing publications with their
                 metadata costs one registry read and no backend open.
 
@@ -816,6 +853,7 @@ class _Publishing:
             _validate_version_name(version)
         if isinstance(exclude, str):
             exclude = (exclude,)
+        ignore = list(ws.ignore)
 
         # A store tag's snapshot reads through a branch it only
         # borrows, and that branch's name is no record of where the
@@ -827,15 +865,16 @@ class _Publishing:
             else Ref(session=ws.session, commit=head)
         )
         # What identifies this attempt to another one: two publishes of
-        # the same source commit, paths and exclusions, from the same
-        # workspace root, write the same tree, so they may share a
-        # reservation and a commit. The root counts because relative
-        # paths are resolved against it.
+        # the same source commit, paths, exclusions and ignore patterns,
+        # from the same workspace root, write the same version, so they
+        # may share a reservation and a commit. The root counts because
+        # relative paths are resolved against it.
         attempt = {
             "source": head,
             "root": ws.root,
             "paths": sorted(paths),
             "exclude": sorted(exclude),
+            _IGNORE_INFO_KEY: ignore,
         }
         token = uuid.uuid4().hex
         chosen = self._reserve_version(
@@ -851,6 +890,7 @@ class _Publishing:
                 "published_from": str(published_from),
                 "paths": sorted(paths),
                 "exclude": sorted(exclude),
+                _IGNORE_INFO_KEY: ignore,
                 **(info or {}),
             }
             commit, landed = self._land_version(
@@ -876,6 +916,7 @@ class _Publishing:
                 "root": ws.root,
                 "paths": list(landed.get("paths") or sorted(paths)),
                 "exclude": list(landed.get("exclude") or ()),
+                _IGNORE_INFO_KEY: list(_recorded_ignore(landed) or ()),
                 # The caller's keys only. What publish writes itself is
                 # already spelled out by the fields around this one, and
                 # the commit stays the place provenance is read from.
@@ -1706,6 +1747,7 @@ class _Publishing:
                 info=_frozen_json(row.get("info") or {}),
                 paths=tuple(row.get("paths") or ()),
                 exclude=tuple(row.get("exclude") or ()),
+                ignore=_recorded_ignore(row) or (),
             )
             for v, row in sorted(rows.items(), key=lambda kv: _version_order(kv[0]))
         )
@@ -1774,7 +1816,9 @@ class _Publishing:
                 "code. Serving its files needs none; to run code against "
                 f"this tree, open its ref instead — store.resolve({str(ref)!r})."
             )
-        return self._frozen_workspace(provider, root=root, **settings)
+        return self._frozen_workspace(
+            provider, root=root, recorded_ignore=_recorded_ignore(row), **settings
+        )
 
     def _registry_row(self, name: str, version: str) -> dict[str, Any] | None:
         """One version's live record, or ``None``: one registry read."""
@@ -1961,10 +2005,11 @@ class _Publishing:
         attempt that died before its record, or one still writing
         beside this call, leaves a reserved branch no record names. The
         retry rebuilds the same commit info, and a branch whose head
-        carries the same ``published_from`` commit, the same ``paths``
-        and the same ``exclude`` was written by an attempt of this same
-        publish: its commit is returned to be recorded as this
-        publish's, and the tag is minted if it is not there yet.
+        carries the same ``published_from`` commit, the same ``paths``,
+        the same ``exclude`` and the same ignore patterns was written by
+        an attempt of this same publish: its commit is returned to be
+        recorded as this publish's, and the tag is minted if it is not
+        there yet.
         ``None`` says the branch holds some other attempt's commit, which
         this publish may not adopt and may not overwrite.
 
