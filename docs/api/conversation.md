@@ -256,7 +256,11 @@ can't be).
 A turn started for its delegates' answers or a queued note, rather than
 by a prompt, opens with `turn.opening()`: the notes are delivered from
 there as `deliver` delivers them, settle with the turn, and go back to
-the queue if they cannot be rendered.
+the queue if they cannot be rendered. A turn that sends what is waiting
+as its own message takes it with `wake.take(inbox, decision)`
+([the wake policy](inbox.md#the-wake-policy)), which settles the notes
+at once: left delivered, the next attempt's `inbox.begin()` would put
+them back for a tool result to deliver again.
 
 **Attempts.** Everything a turn delivers, and what its end settles,
 belongs to the inbox object's current attempt (`inbox.attempt`); how a

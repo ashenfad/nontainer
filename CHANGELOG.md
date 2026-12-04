@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A delegate's answer lands in its parent's inbox as a note**: `Sessions(..., inbox=)` puts each answer there as it lands, and the note's state says whether it reached the parent; the agno toolkit's helper uses `tk.inbox`.
 - **Inbox deliveries hold leases** (`beat_every`, `orphan_after`): a shared inbox renews the attempts it delivers under, and `inbox.recover()` puts a delivery whose turn died, or made no progress for `max_hold`, back at the front of the queue; `drain`, `claim` and `pending` do it themselves on a shared store.
 - **`nontainer.wake`, the wake policy**: `Wake(budget).next(inbox)` says what comes after a turn (`Idle`, `Message`, `Woken`, `Spent`): a principal message starts the next turn and refills the budget, answers and events alone wake within it, and a turn that did not complete stays stopped.
+- **`Wake.take(inbox, decision)` takes what is waiting as the turn's own message**: it drains and settles the notes at once and returns the answers rendered first, then the principal's words, so no tool result delivers them again.
 - **`inbox.wait(timeout)` and `await_pending`** block until a note is pending, polling a shared store for other processes' puts.
 - **An inbox note may be an `event`** (`Inbox.put(text, kind="event", label=source)`): something outside the session reporting what happened, framed as untrusted data from its source rather than as the principal or the mechanism.
 

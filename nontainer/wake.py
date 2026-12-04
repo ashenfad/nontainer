@@ -21,8 +21,9 @@ embedder:
 :class:`Wake` holds that state and :meth:`Wake.next` reads the inbox and
 says what comes next. It starts nothing: the embedder runs the turn it
 is told to (opening it with ``turn.opening()``, which delivers the
-notes and settles them with the turn), and tells the policy how that
-turn ended. :func:`nontainer.sessions.until_settled` is one loop built
+notes and settles them with the turn, or sending what :meth:`Wake.take`
+takes as the turn's own message), and tells the policy how that turn
+ended. :func:`nontainer.sessions.until_settled` is one loop built
 on it.
 """
 
@@ -49,8 +50,10 @@ class Message:
     """The principal said something the agent has not read: start the
     next turn with it. ``notes`` is everything waiting, answers and
     events first, then the principal's notes; :attr:`text` is the
-    principal's words alone, for an embedder that sends them as the
-    turn's own message."""
+    principal's words alone. An embedder that sends the principal's
+    words as the turn's own message takes the notes with
+    :meth:`Wake.take`, so the turn's first tool result does not deliver
+    them again."""
 
     notes: tuple[Note, ...] = field(default=())
 
@@ -151,3 +154,48 @@ class Wake:
             return Idle()  # waking is off by setting, not by a budget run out
         say, self._said = not self._said, True
         return Spent(waiting, say=say)
+
+    def take(self, inbox: Inbox | None, decision: Decision) -> tuple[str, list[Note]]:
+        """Take what is waiting for a turn that sends it as its own
+        message; returns the message's text and the notes taken.
+
+        For ``Message`` and ``Woken``. What is pending now is drained and
+        settled at once: the notes are the run's own message, which a
+        retry of the run keeps, so no tool result delivers them and no
+        ``inbox.begin()`` puts them back. The text is the answers and
+        events rendered and framed as ``inbox.render`` does, then the
+        principal's words as plain text: answers come first, and the
+        message is the instruction. A ``Woken`` turn's text is its
+        rendered notes alone, unless a principal note arrived since.
+
+        The notes are what the drain got, not ``decision.notes``:
+        another process may have delivered some in between, and more may
+        have arrived. Taking a principal note is the principal speaking,
+        so it refills the budget as :meth:`heard` does (unless
+        ``refill=False``). ``on_delivered`` is not told: the notes ride
+        on no tool result, and the embedder records the message it sends.
+
+        ``("", [])`` when nothing is left, when ``inbox`` is ``None``,
+        and for ``Idle`` and ``Spent``, which start nothing; a ``Woken``
+        for answers outside the inbox (``answers_waiting``) takes nothing
+        here either. Notes that cannot be rendered (a frame that raises)
+        go back to the front of the queue and the error goes on.
+        """
+        if inbox is None or not isinstance(decision, (Message, Woken)):
+            return "", []
+        attempt, notes = inbox.claim()
+        if not notes:
+            return "", []
+        others = [n for n in notes if n.kind != "principal"]
+        principal = [n for n in notes if n.kind == "principal"]
+        try:
+            rendered = inbox.render(others)
+        except BaseException:
+            inbox.requeue(attempt=attempt)
+            raise
+        inbox.settle(attempt=attempt)
+        if principal and self.refill:
+            self.heard()
+        words = "\n\n".join(n.text for n in principal)
+        text = "\n\n".join(part for part in (rendered, words) if part)
+        return text, others + principal
