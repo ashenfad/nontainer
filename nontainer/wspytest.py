@@ -84,8 +84,10 @@ class TestFrame:
 @dataclass(frozen=True)
 class TestOutcome:
     """One test's result. ``name`` is the pytest id
-    (``tests/test_scores.py::test_limit``); a collection failure has no
-    ``::`` half, because no test was reached."""
+    (``tests/test_scores.py::test_limit``, or
+    ``tests/test_scores.py::TestScores::test_limit`` for a method); a
+    collection failure has no ``::`` half, because no test was
+    reached."""
 
     name: str
     file: str
@@ -103,6 +105,11 @@ class TestOutcome:
     frames: tuple[TestFrame, ...] = ()
     """The same failure as data: every frame the agent wrote, with the
     sandbox's own frames dropped."""
+    when: str = ""
+    """``setup`` or ``teardown`` for an error raised around a test
+    rather than in it — a test class's ``setup_method`` or
+    ``teardown_method`` — and empty otherwise. A teardown error is an
+    outcome of its own, beside the test's, as in pytest."""
 
 
 @dataclass(frozen=True)
@@ -273,56 +280,296 @@ def _discover(
     return [_rel(ws, p) for p in files], notes
 
 
-def _enumerate(source: str) -> tuple[list[tuple[str, int]], list[tuple[str, int, str]]]:
+@dataclass(frozen=True)
+class _Test:
+    """One runnable test. ``name`` is its id below the file
+    (``test_limit``, ``TestScores::test_limit``); ``owner`` is the
+    expression naming the class a method belongs to (``TestScores``,
+    ``TestOuter.TestInner``), empty for a function."""
+
+    name: str
+    line: int
+    owner: str = ""
+    setup: int = -1
+    """How ``setup_method`` is called: -1 the class has none, 0 with no
+    argument, 1 with the test method, as pytest decides by its
+    signature."""
+    teardown: int = -1
+    """``teardown_method``, by the same rule."""
+
+
+@dataclass(frozen=True)
+class _Refusal:
+    """A test, or a test class, that is reported rather than run.
+    ``covers`` are the test ids it stands for, which is what a selector
+    or ``-k`` is matched against."""
+
+    name: str
+    line: int
+    why: str
+    covers: tuple[str, ...] = ()
+
+
+def _refuse_function(node: Any, bound: bool) -> str | None:
+    """Why a ``test_*`` function or method cannot run here, or None.
+    ``bound`` is whether its first parameter is the instance (or the
+    class) and so not a fixture."""
+    if isinstance(node, ast.AsyncFunctionDef):
+        return (
+            "async test functions need a plugin to run them, and "
+            "there are no plugins here — make the test synchronous."
+        )
+    args = node.args
+    params = [*args.posonlyargs, *args.args]
+    if bound and params:
+        params = params[1:]
+    if params or args.kwonlyargs or args.vararg or args.kwarg:
+        names = ", ".join(a.arg for a in [*params, *args.kwonlyargs])
+        return (
+            f"fixture(s) not found: {names or '*args'}. There are no "
+            "fixtures and no conftest here: build what the test needs "
+            "in the test body, and pass a handler's dependencies to "
+            "call(..., db=fake)."
+        )
+    return None
+
+
+def _decorator_names(node: Any) -> set[str]:
+    """The last dotted part of each decorator: ``staticmethod``,
+    ``dataclass`` for ``@dataclasses.dataclass(frozen=True)``."""
+    out = set()
+    for dec in node.decorator_list:
+        target = dec.func if isinstance(dec, ast.Call) else dec
+        if isinstance(target, ast.Name):
+            out.add(target.id)
+        elif isinstance(target, ast.Attribute):
+            out.add(target.attr)
+    return out
+
+
+def _body_names(node: ast.ClassDef) -> dict[str, Any]:
+    """What a class body binds, by name, in order: its functions and
+    classes, and the targets of plain assignments (``test_x = None``
+    hides an inherited test, as it does in pytest)."""
+    out: dict[str, Any] = {}
+    for item in node.body:
+        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            out[item.name] = item
+        elif isinstance(item, (ast.Assign, ast.AnnAssign)):
+            targets = item.targets if isinstance(item, ast.Assign) else [item.target]
+            for target in targets:
+                if isinstance(target, ast.Name):
+                    out[target.id] = item
+    return out
+
+
+def _not_a_test(node: ast.ClassDef) -> bool:
+    """``__test__ = False`` in the body: pytest's opt-out."""
+    item = _body_names(node).get("__test__")
+    return (
+        isinstance(item, ast.Assign)
+        and isinstance(item.value, ast.Constant)
+        and item.value.value is False
+    )
+
+
+def _mro(
+    node: ast.ClassDef, classes: dict[str, ast.ClassDef]
+) -> tuple[list[ast.ClassDef], list[str]]:
+    """``(classes, unknown bases)``: the class and the bases this file
+    defines at top level, nearest first, and the source of every base
+    it does not (``object`` is no base)."""
+    chain: list[ast.ClassDef] = []
+    unknown: list[str] = []
+
+    def visit(cls: ast.ClassDef) -> None:
+        if any(c is cls for c in chain):
+            return
+        chain.append(cls)
+        for base in cls.bases:
+            if isinstance(base, ast.Name) and base.id == "object":
+                continue
+            if isinstance(base, ast.Name) and base.id in classes:
+                visit(classes[base.id])
+            else:
+                unknown.append(ast.unparse(base))
+
+    visit(node)
+    return chain, unknown
+
+
+def _hook_arity(chain: list[ast.ClassDef], hook: str) -> int:
+    """How pytest would call ``hook`` on an instance: -1 not defined, 0
+    with no argument, 1 with the test method."""
+    for cls in chain:
+        item = _body_names(cls).get(hook)
+        if item is None:
+            continue
+        if not isinstance(item, ast.FunctionDef):
+            return -1
+        args = item.args
+        bound = "staticmethod" not in _decorator_names(item)
+        params = [*args.posonlyargs, *args.args][1 if bound else 0 :]
+        return 1 if params or args.vararg else 0
+    return -1
+
+
+def _class_tests(
+    node: ast.ClassDef,
+    prefix: str,
+    owner: str,
+    classes: dict[str, ast.ClassDef],
+    runnable: list[_Test],
+    refused: list[_Refusal],
+) -> None:
+    """A test class's tests, collected as pytest collects them: one
+    instance per test method, inherited tests first, and a nested
+    ``Test*`` class as a class of its own. What cannot run is refused
+    once for the whole class, naming why."""
+    chain, unknown = _mro(node, classes)
+
+    # pytest's order: inherited members first, each class's in the order
+    # it defines them, and a name a subclass rebinds is the subclass's.
+    groups: list[list[tuple[str, Any]]] = []
+    seen: set[str] = set()
+    for cls in chain:
+        group = []
+        for name, item in _body_names(cls).items():
+            if name in seen:
+                continue
+            seen.add(name)
+            group.append((name, item))
+        groups.append(group)
+    members = [m for group in reversed(groups) for m in group]
+    methods = [
+        (name, item)
+        for name, item in members
+        if name.startswith("test_")
+        and isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
+    ]
+    nested = [
+        item
+        for name, item in members
+        if isinstance(item, ast.ClassDef)
+        and name.startswith("Test")
+        and not _not_a_test(item)
+    ]
+    # Every test id the class stands for, so a refusal answers to the
+    # selectors that would have picked its tests.
+    covers = [f"{prefix}::{name}" for name, _ in methods]
+    covers += [f"{prefix}::{inner.name}" for inner in nested]
+
+    why = None
+    testcase = [b for b in unknown if b.split(".")[-1].endswith("TestCase")]
+    if testcase:
+        why = (
+            f"{node.name} is a {testcase[0]}, and unittest classes are not run "
+            "here — write its tests as methods of a plain class (no base, no "
+            "__init__), or as functions, with assert."
+        )
+    elif unknown:
+        why = (
+            f"cannot collect test class '{node.name}': it derives from "
+            f"{', '.join(unknown)}, which this file does not define, so its "
+            "tests and setup are out of sight. Define the base class in "
+            "this file."
+        )
+    elif not methods and not nested:
+        return  # nothing to run, and nothing hidden
+    elif ctor := next(
+        (
+            name
+            for cls in chain
+            for name in ("__init__", "__new__")
+            if name in _body_names(cls)
+            or (name == "__init__" and "dataclass" in _decorator_names(cls))
+        ),
+        None,
+    ):
+        why = (
+            f"cannot collect test class '{node.name}' because it has a "
+            f"{ctor} constructor: a test class is made with no arguments, "
+            "once per test. Build what the tests share in setup_method."
+        )
+    else:
+        hooks = [
+            h
+            for h in ("setup_class", "teardown_class")
+            if any(h in _body_names(cls) for cls in chain)
+        ]
+        if hooks:
+            verb = "are" if len(hooks) > 1 else "is"
+            why = (
+                f"{' and '.join(hooks)} {verb} not run here — build what the "
+                "tests share in setup_method, which runs before each test."
+            )
+    if why is not None:
+        refused.append(_Refusal(prefix, node.lineno, why, tuple(covers) or (prefix,)))
+        return
+
+    setup = _hook_arity(chain, "setup_method")
+    teardown = _hook_arity(chain, "teardown_method")
+    for name, item in methods:
+        decorators = _decorator_names(item)
+        reason = _refuse_function(item, bound="staticmethod" not in decorators)
+        if reason is not None:
+            refused.append(
+                _Refusal(
+                    f"{prefix}::{name}", item.lineno, reason, (f"{prefix}::{name}",)
+                )
+            )
+            continue
+        runnable.append(_Test(f"{prefix}::{name}", item.lineno, owner, setup, teardown))
+    for inner in nested:
+        _class_tests(
+            inner,
+            f"{prefix}::{inner.name}",
+            f"{owner}.{inner.name}",
+            classes,
+            runnable,
+            refused,
+        )
+
+
+def _enumerate(source: str) -> tuple[list[_Test], list[_Refusal]]:
     """``(runnable, refused)`` from a test file's source.
 
-    Runnable is ``(name, line)`` per top-level ``def test_*()`` taking
-    no arguments. Refused is ``(name, line, why)``: a test taking
-    arguments is asking for a fixture, and an ``async def`` test needs
-    a plugin. Both are reported rather than skipped — a test that
-    silently never runs is worse than one that says why.
+    Runnable is every top-level ``def test_*()`` taking no arguments,
+    and every ``test_*`` method of a top-level ``class Test*``, as
+    pytest collects them. Refused is what pytest would run and this
+    runner cannot: a test taking arguments is asking for a fixture, an
+    ``async def`` test needs a plugin, and a test class with an
+    ``__init__``, a base this file does not define, or a
+    ``unittest.TestCase`` base cannot be built the way it would be.
+    All are reported rather than skipped — a test that silently never
+    runs is worse than one that says why. A class whose name does not
+    start with ``Test`` is a helper, as in pytest, unless it is a
+    ``TestCase``, which pytest collects by its base.
     """
     tree = ast.parse(source)
-    runnable: list[tuple[str, int]] = []
-    refused: list[tuple[str, int, str]] = []
+    runnable: list[_Test] = []
+    refused: list[_Refusal] = []
+    classes = {n.name: n for n in tree.body if isinstance(n, ast.ClassDef)}
     for node in tree.body:
+        if isinstance(node, ast.ClassDef):
+            if _not_a_test(node):
+                continue
+            if node.name.startswith("Test"):
+                _class_tests(node, node.name, node.name, classes, runnable, refused)
+                continue
+            _, unknown = _mro(node, classes)
+            if any(b.split(".")[-1].endswith("TestCase") for b in unknown):
+                _class_tests(node, node.name, node.name, classes, runnable, refused)
+            continue
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
         if not node.name.startswith("test_"):
             continue
-        if isinstance(node, ast.AsyncFunctionDef):
-            refused.append(
-                (
-                    node.name,
-                    node.lineno,
-                    "async test functions need a plugin to run them, and "
-                    "there are no plugins here — make the test synchronous.",
-                )
-            )
+        reason = _refuse_function(node, bound=False)
+        if reason is not None:
+            refused.append(_Refusal(node.name, node.lineno, reason, (node.name,)))
             continue
-        args = node.args
-        if (
-            args.args
-            or args.posonlyargs
-            or args.kwonlyargs
-            or args.vararg
-            or args.kwarg
-        ):
-            names = ", ".join(
-                a.arg for a in [*args.posonlyargs, *args.args, *args.kwonlyargs]
-            )
-            refused.append(
-                (
-                    node.name,
-                    node.lineno,
-                    f"fixture(s) not found: {names or '*args'}. There are no "
-                    "fixtures and no conftest here: build what the test needs "
-                    "in the test body, and pass a handler's dependencies to "
-                    "call(..., db=fake).",
-                )
-            )
-            continue
-        runnable.append((node.name, node.lineno))
+        runnable.append(_Test(node.name, node.lineno))
     return runnable, refused
 
 
@@ -392,6 +639,12 @@ def _match_keyword(expr: str, name: str) -> bool:
 #: Runs after the test file's own source, so the file's line numbers
 #: are the program's. Every name is ``nt__``-prefixed: a test's own
 #: names are the file's, and a collision would rebind the runner.
+#:
+#: A method runs as pytest runs one: a fresh instance per test, then
+#: ``setup_method``, the test, and ``teardown_method``. A setup that
+#: raises is an error and the test does not run; a teardown runs
+#: whenever setup finished, and one that raises is an error of its
+#: own beside the test's result.
 _EPILOGUE = """\
 import time as nt__time
 import traceback as nt__tb
@@ -401,21 +654,42 @@ except Exception:
     nt__where = nt__tb.format_exc()
 nt__results = []
 nt__budget = nt__maxfail
-for nt__name, nt__fn in ({pairs}):
+for nt__name, nt__cls, nt__fn, nt__setup, nt__teardown in ({entries}):
     nt__t0 = nt__time.perf_counter()
+    nt__err = None
+    nt__down = None
+    nt__when = "call"
     try:
+        if nt__cls is not None:
+            nt__when = "setup"
+            nt__self = nt__cls()
+            nt__fn = getattr(nt__self, nt__fn)
+            if nt__setup > 0:
+                nt__self.setup_method(nt__fn)
+            elif nt__setup == 0:
+                nt__self.setup_method()
+            nt__when = "call"
         nt__fn()
-        nt__err = None
     except Exception:
         nt__err = nt__tb.format_exc()
+    if nt__cls is not None and nt__when == "call" and nt__teardown >= 0:
+        try:
+            if nt__teardown > 0:
+                nt__self.teardown_method(nt__fn)
+            else:
+                nt__self.teardown_method()
+        except Exception:
+            nt__down = nt__tb.format_exc()
     nt__results.append(
         {{
             "name": nt__name,
             "duration": nt__time.perf_counter() - nt__t0,
             "traceback": nt__err,
+            "when": nt__when,
+            "teardown": nt__down,
         }}
     )
-    if nt__err is not None and nt__budget:
+    if (nt__err is not None or nt__down is not None) and nt__budget:
         nt__budget -= 1
         if not nt__budget:
             break
@@ -446,7 +720,7 @@ class _Program:
     """Composed line of the epilogue's locator raise."""
 
 
-def _compose(ws: Any, rel: str, source: str, names: list[str]) -> _Program:
+def _compose(ws: Any, rel: str, source: str, tests: list[_Test]) -> _Program:
     """The program one test file runs as: the handlers it calls, the
     contract seeded into the handlers it imports, then the file itself,
     then the calls.
@@ -499,10 +773,16 @@ def _compose(ws: Any, rel: str, source: str, names: list[str]) -> _Program:
         for path, start, length in spans
     )
     regions.append(_Region(head + shift + 1, shift + body_lines, rel, -shift))
-    pairs = ", ".join(f'("{n}", {n})' for n in names)
-    if pairs:
-        pairs += ","
-    epilogue = _EPILOGUE.format(pairs=pairs)
+    entries = ", ".join(
+        f'("{t.name}", {t.owner}, "{t.name.rsplit("::", 1)[-1]}", '
+        f"{t.setup}, {t.teardown})"
+        if t.owner
+        else f'("{t.name}", None, {t.name}, -1, -1)'
+        for t in tests
+    )
+    if entries:
+        entries += ","
+    epilogue = _EPILOGUE.format(entries=entries)
     return _Program(
         source="".join(lines[:head]) + preamble + "".join(lines[head:]) + epilogue,
         regions=tuple(regions),
@@ -817,8 +1097,8 @@ def run_options(ws: Any, options: Options, cwd: str | None = None) -> TestReport
             runnable, refused = _enumerate("\n".join(sources.lines(rel)) + "\n")
         except SyntaxError:
             continue  # the run reports it as the collection error it is
-        known = {n for n, _ in runnable} | {n for n, _, _ in refused}
-        missing = sorted(pinned - known)
+        known = {t.name for t in runnable} | {c for r in refused for c in r.covers}
+        missing = sorted(p for p in pinned if not any(_pins(p, k) for k in known))
         if missing:
             defines = ", ".join(sorted(known)) or "no tests"
             return _usage_report(
@@ -856,21 +1136,22 @@ def run_options(ws: Any, options: Options, cwd: str | None = None) -> TestReport
             )
             continue
 
-        selected = [
-            (n, ln) for n, ln in runnable if _wanted(n, rel, names_by_file, options)
-        ]
-        for name, line, why in refused:
-            if not _wanted(name, rel, names_by_file, options):
+        selected = [t for t in runnable if _wanted(t.name, rel, names_by_file, options)]
+        for refusal in refused:
+            if not any(
+                _wanted(name, rel, names_by_file, options)
+                for name in (refusal.name, *refusal.covers)
+            ):
                 continue
             collected += 1
             outcomes.append(
                 TestOutcome(
-                    name=f"{rel}::{name}",
+                    name=f"{rel}::{refusal.name}",
                     file=rel,
-                    line=line,
+                    line=refusal.line,
                     status="error",
-                    message=why,
-                    traceback=why,
+                    message=refusal.why,
+                    traceback=refusal.why,
                 )
             )
         # A file with nothing selected still runs: importing it IS
@@ -880,7 +1161,7 @@ def run_options(ws: Any, options: Options, cwd: str | None = None) -> TestReport
 
         budget = 0 if not options.maxfail else max(options.maxfail - failures, 1)
         try:
-            program = _compose(ws, rel, source, [n for n, _ in selected])
+            program = _compose(ws, rel, source, selected)
         except CallError as e:
             collection_errors.append(f"{rel}\n{e}")
             collected -= len(selected)
@@ -926,10 +1207,12 @@ def run_options(ws: Any, options: Options, cwd: str | None = None) -> TestReport
             continue
 
         offset = _offset(result.namespace.get("nt__where"), program.locator)
-        lines = dict(selected)
+        lines = {t.name: t.line for t in selected}
         for record in result.namespace.get("nt__results") or ():
             name = record["name"]
             raw = record.get("traceback")
+            down = record.get("teardown")
+            duration = float(record.get("duration") or 0.0)
             if raw is None:
                 outcomes.append(
                     TestOutcome(
@@ -937,26 +1220,43 @@ def run_options(ws: Any, options: Options, cwd: str | None = None) -> TestReport
                         file=rel,
                         line=lines.get(name),
                         status="passed",
-                        duration=float(record.get("duration") or 0.0),
+                        duration=duration,
                     )
                 )
-                continue
-            failures += 1
-            frames, exc = _rewrite(raw, program, offset, ws, sources)
-            outcomes.append(
-                TestOutcome(
-                    name=f"{rel}::{name}",
-                    file=rel,
-                    line=frames[-1].line if frames else lines.get(name),
-                    status="failed",
-                    duration=float(record.get("duration") or 0.0),
-                    message=exc,
-                    traceback=_render_frames(frames, exc, "short"),
-                    frames=tuple(frames),
+            else:
+                setup = record.get("when") == "setup"
+                frames, exc = _rewrite(raw, program, offset, ws, sources)
+                outcomes.append(
+                    TestOutcome(
+                        name=f"{rel}::{name}",
+                        file=rel,
+                        line=frames[-1].line if frames else lines.get(name),
+                        status="error" if setup else "failed",
+                        duration=duration,
+                        message=exc,
+                        traceback=_render_frames(frames, exc, "short"),
+                        frames=tuple(frames),
+                        when="setup" if setup else "",
+                    )
                 )
-            )
-            if options.maxfail and failures >= options.maxfail:
-                stopped = True
+            if down is not None:
+                frames, exc = _rewrite(down, program, offset, ws, sources)
+                outcomes.append(
+                    TestOutcome(
+                        name=f"{rel}::{name}",
+                        file=rel,
+                        line=frames[-1].line if frames else lines.get(name),
+                        status="error",
+                        message=exc,
+                        traceback=_render_frames(frames, exc, "short"),
+                        frames=tuple(frames),
+                        when="teardown",
+                    )
+                )
+            if raw is not None or down is not None:
+                failures += 1
+                if options.maxfail and failures >= options.maxfail:
+                    stopped = True
 
     passed = sum(1 for o in outcomes if o.status == "passed")
     failed = sum(1 for o in outcomes if o.status == "failed")
@@ -996,11 +1296,23 @@ def _wanted(
     """Whether one test survives the selectors: a ``path::name``
     positional pins the name, and ``-k`` filters what is left."""
     pinned = names_by_file.get(rel)
-    if pinned and name not in pinned:
+    if pinned and not any(_pins(p, name) for p in pinned):
         return False
     if options.keyword and not _match_keyword(options.keyword, name):
         return False
     return True
+
+
+def _pins(selector: str, name: str) -> bool:
+    """Whether a ``path::`` selector picks the test id ``name``: the id
+    itself, a class that holds it (``TestScores`` picks
+    ``TestScores::test_limit``), or, for a refusal standing for a whole
+    class, a test inside that class."""
+    return (
+        selector == name
+        or name.startswith(selector + "::")
+        or selector.startswith(name + "::")
+    )
 
 
 def _view(ws: Any) -> Any:
@@ -1068,9 +1380,15 @@ def _render_frames(frames: list[TestFrame], exc: str, tb: str) -> str | None:
             if i:
                 out.append(("_ " * (_WIDTH // 2)).rstrip())
             out.append("")
-            for no, text in frame.source or ((frame.line, ""),):
+            source = frame.source or ((frame.line, ""),)
+            # Dedented to the block's own margin, as pytest shows it: a
+            # method reads like a function.
+            margin = min(
+                (len(t) - len(t.lstrip()) for _, t in source if t.strip()), default=0
+            )
+            for no, text in source:
                 prefix = ">" if no == frame.line else " "
-                out.append(f"{prefix}   {text}".rstrip())
+                out.append(f"{prefix}   {text[margin:]}".rstrip())
             if i == len(frames) - 1:
                 for part in exc.splitlines() or [""]:
                     out.append(f"E       {part}")
@@ -1100,6 +1418,12 @@ def _traceback_text(outcome: TestOutcome, tb: str) -> str:
     if not outcome.frames:
         return outcome.traceback or outcome.message or ""
     return _render_frames(list(outcome.frames), outcome.message or "", tb) or ""
+
+
+def _title(outcome: TestOutcome) -> str:
+    """A test as a section header names it: ``test_limit``, or
+    ``TestScores.test_limit`` for a method."""
+    return outcome.name.split("::", 1)[-1].replace("::", ".")
 
 
 def _summary_text(report: TestReport) -> str:
@@ -1167,7 +1491,7 @@ def render_report(report: TestReport, *, verbosity: int = 0, tb: str = "short") 
             title = (
                 f"ERROR collecting {o.file}"
                 if "::" not in o.name
-                else f"ERROR at setup of {o.name.split('::')[-1]}"
+                else f"ERROR at {o.when or 'setup'} of {_title(o)}"
             )
             out.append(_sep(title, "_"))
             out.append(_traceback_text(o, tb))
@@ -1177,7 +1501,7 @@ def render_report(report: TestReport, *, verbosity: int = 0, tb: str = "short") 
     if failures and tb != "no":
         out.append(_sep("FAILURES"))
         for o in failures:
-            out.append(_sep(o.name.split("::")[-1], "_"))
+            out.append(_sep(_title(o), "_"))
             out.append(_traceback_text(o, tb))
         out.append("")
 
@@ -1214,12 +1538,14 @@ ws-pytest — run this workspace's unit tests
 usage: ws-pytest [paths] [-k EXPR] [-x | --maxfail=N] [-q | -v]
                  [--tb=short|long|no]
 
-Collects tests/test_*.py and runs every top-level test_* function
-through the same executor your python code runs in, so a test imports
-your workspace modules exactly as your app does.
+Collects tests/test_*.py and runs every top-level test_* function,
+and every test_* method of a class Test*, through the same executor
+your python code runs in, so a test imports your workspace modules
+exactly as your app does.
 
   <path>            run one file, or every test file under a directory
-  <path>::<name>    run one test
+  <path>::<name>    run one test (<path>::TestX::test_y for a method,
+                    <path>::TestX for a whole class)
   -k EXPR           run tests whose name matches: a substring, joined
                     with and / or / not and parentheses
   -x                stop after the first failure
@@ -1242,6 +1568,11 @@ MagicMock` where it needs a fake — and one test function per behaviour,
 so a failure names what broke. Give a shared function its dependencies
 as arguments (`def load(db, limit)`) and a test can call it with one. There are no fixtures, no conftest, no plugins and no
 markers here: setup is the test's own code, written in the test.
+
+A class Test* runs as pytest runs it: a fresh instance per test, with
+setup_method before each and teardown_method after. A test class with
+an __init__, a base this file does not define, a unittest.TestCase
+base, or setup_class is reported as an error, not run.
 
 In a test, beyond plain Python:
 

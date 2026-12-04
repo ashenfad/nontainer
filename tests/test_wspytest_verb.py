@@ -141,6 +141,7 @@ def test_help_names_the_layout_rule_and_the_flags(ws):
     assert "MagicMock" in r.stdout
     assert "one test function per behaviour" in r.stdout
     assert "dependencies\nas arguments" in r.stdout
+    assert "class Test*" in r.stdout and "setup_method" in r.stdout
 
 
 def test_help_states_what_a_test_gets_without_importing_it(ws):
@@ -172,3 +173,25 @@ def test_a_keyword_matching_nothing_is_still_an_empty_run(ws):
     r = ws.terminal("ws-pytest -k nosuchsubstring")
     assert r.exit_code == 5
     assert "no tests ran in " in r.stdout
+
+
+def test_a_test_class_runs_and_names_its_methods(ws):
+    """Agents write pytest-style classes out of habit: their methods
+    run, and each is reported under the id pytest gives it."""
+    ws.files.fs.write(
+        "/workspace/tests/test_cls.py",
+        b"class TestMath:\n"
+        b"    def test_ok(self):\n"
+        b"        assert True\n"
+        b"\n"
+        b"    def test_bad(self):\n"
+        b"        assert 1 == 2\n",
+    )
+    r = ws.terminal("ws-pytest -v tests/test_cls.py")
+    assert r.exit_code == 1
+    assert "tests/test_cls.py::TestMath::test_ok PASSED" in r.stdout
+    assert "tests/test_cls.py::TestMath::test_bad FAILED" in r.stdout
+    assert " TestMath.test_bad " in r.stdout
+    r = ws.terminal("ws-pytest tests/test_cls.py::TestMath::test_ok")
+    assert r.exit_code == 0
+    assert "collected 1 item" in r.stdout

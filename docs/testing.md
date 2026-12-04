@@ -86,12 +86,34 @@ that silently never runs is worse than one that says why. An `async
 def` test is an error too: running one needs a plugin, and there are
 no plugins.
 
+So does every `test_*` method of a top-level `class Test*`, as pytest
+runs it: a fresh instance per test, `setup_method` before it and
+`teardown_method` after, each taking the test method if its signature
+asks for one. A method is named as pytest names it,
+`tests/test_scores.py::TestScores::test_limit`, and
+`tests/test_scores.py::TestScores` selects the whole class; `-k`
+matches the class name too. Tests a class inherits from a base in the
+same file run, inherited ones first, and a nested `class Test*` is a
+class of its own. A setup that raises is an error and the test does not
+run; a teardown that raises is an error beside the test's own result. A
+class whose name does not start with `Test` is a helper, and its
+methods are not collected.
+
+What pytest would run and this cannot is reported, once for the class,
+as an error naming why: a test class with an `__init__` (pytest cannot
+build it either, and warns), one deriving from a base the file does not
+define, since its tests and setup are out of sight, a
+`unittest.TestCase` under any name, and `setup_class` /
+`teardown_class`. A test class with no tests in it hides nothing and
+goes unremarked; `__test__ = False` in a class opts it out, as it does
+in pytest.
+
 ## The flags
 
 | ws-pytest | what it does here |
 |---|---|
 | `<path>` | run one file, or every test file under a directory |
-| `<path>::<name>` | run one test |
+| `<path>::<name>` | run one test; `<path>::TestX::test_y` for a method, `<path>::TestX` for a class |
 | `-k EXPR` | run tests whose name matches: a substring, joined with `and` / `or` / `not` and parentheses |
 | `-x` | stop after the first failure |
 | `--maxfail=N` | stop after the Nth failure |

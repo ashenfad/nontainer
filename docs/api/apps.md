@@ -213,11 +213,19 @@ TestReport(tool, ok, collected, passed, failed, errors, skipped,
     # stdout: handler stdout (pytest) · the page console (vitest)
 
 TestOutcome(name, file, line, status, duration=0.0, message=None,
-            traceback=None, frames=())
+            traceback=None, frames=(), when="")
     # name is the test's id: "tests/test_scores.py::test_limit" for
-    #   pytest, "tests/util.test.js > add > adds" for vitest
+    #   pytest ("tests/test_scores.py::TestScores::test_limit" for a
+    #   method of a test class), "tests/util.test.js > add > adds" for
+    #   vitest
     # status: passed | failed | error, and skipped for vitest's
-    #   .skip / .todo / .skipIf and the tests .only leaves out
+    #   .skip / .todo / .skipIf and the tests .only leaves out. A test
+    #   class that cannot be built (an __init__, a base the file does not
+    #   define, a unittest.TestCase, setup_class) is one error named for
+    #   the class
+    # when: "setup" | "teardown" for an error a test class's
+    #   setup_method / teardown_method raised, "" otherwise. A teardown
+    #   error is an outcome of its own, beside the test's, as in pytest
     # traceback: pytest's short traceback / vitest's stack, agent frames
     #   only
     # frames: the same failure as data — TestFrame(path, line, function,
