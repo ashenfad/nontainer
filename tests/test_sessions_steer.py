@@ -689,3 +689,64 @@ def test_landing_settles_the_notes_its_run_read(parent, store):
         done = landed(sessions, job.name)
     assert asks(done) == [("also the date", "read")]
     assert set(states(store, job.name).values()) == {"settled"}
+
+
+def test_a_waiting_ask_from_the_runners_own_loop_is_refused(parent, store):
+    """Blocking the loop the delegate runs on would never let it answer."""
+    import asyncio
+
+    inner = Runner(store)
+    inner.gate = threading.Event()
+
+    async def main():
+        sessions = Sessions(parent, AsyncRunner(inner))
+        try:
+            job = await sessions.aask("the report")
+            await asyncio.to_thread(inner.wait_started)
+            with pytest.raises(SessionsError, match="aask"):
+                sessions.ask("also the date", resume=job.name, wait=True)
+            inner.gate.set()
+            return await sessions.aask("also the date", resume=job.name, wait=True)
+        finally:
+            await sessions.aclose()
+
+    answer = asyncio.run(main())
+    assert str(answer).startswith("did the report")
+
+
+def test_a_waiting_ask_ends_when_the_run_elsewhere_is_orphaned(store, parent):
+    """The run belongs to another process, which dies: its lease lapses,
+    and the wait reports it orphaned instead of waiting forever."""
+    name = "analyst.remote"
+    parent.fork(name).close()
+    ledger = store.ledger("analyst")
+
+    def plant(rows, read):
+        rows[name] = JobRow(
+            Job(name=name, task="far away", started=time.time()),
+            "remote.1",
+            owner="remote",
+            beat=time.time(),
+        )
+        return None, {}, set()
+
+    ledger.change(plant)
+    helper = Sessions(
+        parent, Runner(store), ledger=ledger, beat_every=0.1, orphan_after=1.0
+    )
+    out = []
+    try:
+        asker = threading.Thread(
+            target=lambda: out.append(
+                helper.ask("also the date", resume=name, wait=True)
+            ),
+            daemon=True,
+        )
+        asker.start()
+        asker.join(timeout=15)
+        assert not asker.is_alive(), "the wait never ended"
+    finally:
+        helper.close()
+    [answer] = out
+    assert answer.status == "failed" and "stopped without answering" in answer.text
+    assert "1. also the date" in answer.text

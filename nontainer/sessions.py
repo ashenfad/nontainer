@@ -564,6 +564,14 @@ class Sessions:
             for key in ("paths", "inherit", "fork_from", "budget", "runner")
             if options[key] is not None
         ]
+        if wait and self._loop is not None and _running_loop() is self._loop:
+            # Whichever run answers (the one in flight, or one it carries
+            # the ask into) may be an async run on this loop, which a
+            # blocking wait here would never let finish.
+            raise SessionsError(
+                "ask(wait=True) would block the loop its runner runs on: "
+                "await sessions.aask(..., wait=True) instead"
+            )
         for _ in range(_MINT_TRIES):
             sent = self._send(task, resume, wait=wait, shaping=shaping)
             if sent is not None:
@@ -2054,8 +2062,12 @@ class Sessions:
 
     def _wait_job(self, name: str) -> Answer:
         """Block until job ``name`` stops running, through every run that
-        goes on with it, and return its answer."""
+        goes on with it, and return its answer. The ledger is brought up
+        to date on every look: a run in another process whose lease
+        lapses is reported orphaned only by a reconcile, and nothing
+        else may come along to make one."""
         while True:
+            self._reconcile()
             rows = self._ledger.rows()
             row = rows.get(name)
             if row is None or row.job.status != "running":
