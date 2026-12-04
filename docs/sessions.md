@@ -260,7 +260,7 @@ lock, so code that asks a delegate and waits for it (`wait=True`, or
 or answered and not collected.
 
 **Answers as inbox notes.** `Sessions(..., inbox=inbox)` puts every
-answer into the parent's [inbox](api.md#a-shared-inbox) the moment it
+answer into the parent's [inbox](api/inbox.md#a-shared-inbox) the moment it
 lands, as a `mechanism` note (the delegation mechanism speaking, not the
 person the agent works for) under the id `answer:<child>:<run>`.
 Delivery is then the inbox's: a tool result drains it (mid-turn rather
@@ -388,7 +388,7 @@ turn, `run_turn(None)`, which the runner opens with `turn.opening()`
 answers its sources hand over, rendered. Once nothing is pending, the
 last reply is the answer. `max_wakes` bounds the woken turns, a
 parent's note included (the loop runs the [wake
-policy](api.md#the-wake-policy) with no refill), and when they run out,
+policy](api/inbox.md#the-wake-policy) with no refill), and when they run out,
 or when nothing that could still come would wake it, it answers with
 what it has: `Settled.unread` names the
 delegates not yet heard from, and `Settled.text` says so in the answer.
@@ -457,7 +457,7 @@ it (`store.sessions()` lists it, `ws-git diff <branch>` reads it).
 
 `ledger=store.ledger(ws.session)` keeps the table in the store instead,
 beside its branches and outside every one, like a [shared
-inbox](api.md#a-shared-inbox):
+inbox](api/inbox.md#a-shared-inbox):
 
 ```python
 sessions = Sessions(ws, runner, ledger=store.ledger(ws.session))

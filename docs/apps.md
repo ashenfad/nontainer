@@ -1321,7 +1321,7 @@ they are two deployments of one app.
 ### `store.publish` makes the snapshot
 
 The snapshot a router serves is a **publication**: a named, versioned
-state produced by `store.publish(ws, name)` (see `docs/api.md`).
+state produced by `store.publish(ws, name)` (see `docs/api/store.md`).
 
 ```python
 pub = store.publish(ws, "scoreboard")      # -> v1, and current
@@ -1487,7 +1487,7 @@ app.mount("/apps", router)      # serves /apps/{token}/...
   traffic at your edge if worker memory matters), and what stays warm
   afterwards stays until you reap it: `ws.runtime.reap_idle(max_age)`
   on the workspace `resolve` caches, called from a timer, closes the
-  workers idle that long (see [`Runtime`](api.md#runtime-wsruntime)).
+  workers idle that long (see [`Runtime`](api/runtime.md#runtime-wsruntime)).
 
   **Prefer `preload_grants=True` with `warm_view_workers=0` where your
   grants allow it.** Preloading puts the granted stack in the forkserver

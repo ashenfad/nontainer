@@ -292,7 +292,7 @@ kernel defense-in-depth without a VM, use `LocalExecutor`, which is
 what you already have.
 
 The rungs, the constructors, what a VM refuses and what it quietly
-changes are in the [API reference](api.md#executors).
+changes are in the [API reference](api/runtime.md#executors).
 
 ## Hooking up an agent
 
@@ -322,7 +322,7 @@ turn:` and pass each result's text through `turn.deliver(output.text)`,
 which appends any notes waiting for the model; the loop keeps
 `images`, `written` and `is_error` itself. Ending the turn lands one
 commit stamped with how the run ended. See the
-[API reference](api.md#nontainerturns--the-turn-and-what-it-streams).
+[API reference](api/conversation.md#nontainerturns--the-turn-and-what-it-streams).
 
 Agents also get `file_write` / `file_edit` tools in every mode — the
 quoting-free path for multiline files and surgical exact-string edits

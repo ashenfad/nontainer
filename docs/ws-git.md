@@ -7,7 +7,7 @@ agent types it in the shell next to `cat` and `grep`.
 
 This page is the human-readable twin of `ws-git help`. The host's half
 of the same machinery is `ws.index` in the
-[API reference](api.md#versioning-gated-by-wscaps) — one implementation
+[API reference](api/versioning.md#versioning-gated-by-wscaps) — one implementation
 with two spellings, so the host and the agent see one index and one
 graph; sending work to another session is [sessions.md](sessions.md).
 Registration is the embedder's call:
