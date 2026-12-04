@@ -1,10 +1,11 @@
 # Browser roadmap
 
 > **Status, 2026-12-04: the prerequisite and the seams are shipped;
-> the browser-side pieces are not started; and since 0.17.0 the stack
-> no longer installs under Pyodide**, because kvgit 0.5 ships native
-> wheels only ([what is already true](#what-is-already-true) has the
-> detail). Two proposals and one
+> the browser-side pieces are not started. Since 0.17.0 the far end
+> (versioned state in the tab) has no kvgit to run on**, because kvgit
+> 0.5 ships native wheels only; the phases that keep the store on the
+> server do not need it ([what is already true](#what-is-already-true)
+> has the detail). Two proposals and one
 > prerequisite. A **published app served from the visitor's browser**,
 > with the server reduced to a host-object bridge; a **browser
 > executor** — a third rung beside `LocalExecutor` and `DudExecutor`,
@@ -109,7 +110,7 @@ The build order at the end is the plan; this is the ledger against it.
 | Phase 0: ranged `read` on the protocol, lazy binary `open`, both conformance kits, the drift test | **shipped** | termish 0.2.0, monkeyfs 0.2.2, sandtrap 0.4.0, nontainer 0.7.7 |
 | Static publications: no handler, no executor | **shipped**, not in the original plan | nontainer 0.7.7, `ws.runtime.executes` |
 | Phase 1 step 3: `AppDriver`, the Playwright driver, `ws-vitest` on it | **shipped** | nontainer 0.7.7, `docs/apps.md` "The driver seam" |
-| nontainer core under Pyodide | measured working in 2026-09; **not installable** since 0.17.0 | kvgit 0.5 is a native extension with no Pyodide build, and dropped its IndexedDB backend |
+| nontainer core under Pyodide | measured working in 2026-09, on kvgit 0.4; since 0.17.0 it **imports without kvgit** (a test guards it) but a dependency-resolving install fails | kvgit 0.5 is a native extension with no Pyodide build, and dropped its IndexedDB backend; a store in the tab needs a new answer |
 | Phase 1 steps 1 and 4: manifest and blob routes, `LazyFS`, the in-tab dispatcher, the hostcall endpoint, the tab driver | not started | one deliverable; the first Pyodide engineering |
 | Phase 1 step 2: the visitor host-object bridge | not started | earns its keep only with steps 1 and 4 |
 | Phase 2 or 2′: the executor as an offload, or the harness in the tab | proposal | gated on whether server-driven turns matter |
@@ -124,8 +125,9 @@ edge that a browser guest would have hit on its first day.
 Two of its pieces have not been spiked: the in-tab request interceptor
 and the hostcall endpoint. The recommendation is one bounded spike on
 those before the brief is written, the way the two spikes below
-de-risked Phase 0. The brief also has to say how the guest wheel
-installs now that nontainer's kvgit floor has no Pyodide build.
+de-risked Phase 0. The brief also has to load the guest's wheels from
+a fixed list rather than by resolving dependencies (as *Warmth* plans
+anyway), since nontainer's kvgit requirement has no Pyodide build.
 
 **Issues tracking the rest.** [#112](https://github.com/ashenfad/nontainer/issues/112)
 is the serving-substrate dispatcher behind `test_app`, the half of the
@@ -138,8 +140,8 @@ idle view-worker reaping, shipped in 0.7.11 as
 
 ## What is already true
 
-- **The stack ran under Pyodide, measured, and no longer installs
-  there.** In 2026-09, on kvgit 0.4, nontainer core and `dispatch.py`
+- **The stack ran under Pyodide, measured; since kvgit 0.5 the store
+  cannot follow it there.** In 2026-09, on kvgit 0.4, nontainer core and `dispatch.py`
   ran unmodified from the published wheels under Pyodide
   0.27.7 — a memory-backed workspace, `terminal`, `run_python` with
   `cache`, commit, fork, three-way merge, `ws-git`, `enable_apps`,
@@ -152,12 +154,17 @@ idle view-worker reaping, shipped in 0.7.11 as
   requires kvgit 0.5, whose Python package is a native extension over
   a Rust core with platform wheels only; kvgit lists a Pyodide build as
   out of scope ("Python in a browser reaches versioned state through
-  the TypeScript package") and removed its IndexedDB backend. So the
-  measurement above no longer reproduces, and anything that opens a
-  kvgit store in a tab needs either a Pyodide build of kvgit or a store
-  reached through kvgit's TypeScript package. `nontainer.apps.dispatch`
-  itself imports no kvgit, so the frozen guest over `LazyFS` is the
-  piece least touched. What kvgit 0.5 did add is the remote protocol's
+  the TypeScript package") and removed its IndexedDB backend. nontainer
+  imports kvgit only when a store is opened: `nontainer` and
+  `nontainer.apps.dispatch` both import with kvgit absent, and
+  `tests/test_guest_imports.py` keeps it so. What fails is an install
+  that resolves dependencies, since kvgit is a requirement with no
+  wheel for the browser; a guest loaded from a fixed list of wheel
+  URLs, without kvgit, has everything Phase 1's dispatcher and Phase 2's
+  offloaded executor use, with the store left on the server. What has
+  no answer yet is a store *in* the tab (the far end): that needs a
+  Pyodide build of kvgit's core or a store reached through kvgit's
+  TypeScript package. What kvgit 0.5 did add is the remote protocol's
   decisions: sync (the wire walk and replay, each pull's and push's
   plan) runs in its core, with Python's primitives internal
   (`kvgit._sync`) and TypeScript's `PackRemote` over GitHub.
@@ -806,8 +813,8 @@ Two ran before Phase 0 and settled it; one is proposed before the
 browser-served tier is committed to; two remain for Phase 2.
 
 **Done.** nontainer core and `dispatch.py` ran unmodified under Pyodide
-on kvgit 0.4 (the measurements, and why they no longer reproduce, are
-under *What is already true*). And ranged reads
+on kvgit 0.4 (the measurements, and what kvgit 0.5 changes about them,
+are under *What is already true*). And ranged reads
 reach pyarrow through pandas without any handler change: 2 of 20
 columns of a 53 MB parquet read 8% of the file in three reads, the same
 with `pre_buffer` on or off and the same through plain
