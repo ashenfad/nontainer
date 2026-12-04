@@ -35,6 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - **`ws-pytest` runs the methods of a `class Test*`**, which it skipped without a word: each on a fresh instance with `setup_method` / `teardown_method`, named `file::TestX::test_y`, and a class it cannot build (an `__init__`, a base defined elsewhere, a `unittest.TestCase`, `setup_class`) is reported as an error.
 - **`ws-pytest` runs a test file's `setup_module` / `teardown_module` and `setup_function` / `teardown_function`**, which it ignored: once around the file and around each top-level test, as pytest does, and a `setup_module(module)`, which has no module to receive here, is reported as an error for the file.
+- **Requires kvgit 0.5.2**, whose `Disk.close()` waits for calls in progress on other threads: closing a disk store under a thread still reading it could crash the interpreter.
 - **A second `Sessions.close()` waits for the close in flight** (and so does `aclose()`): it returned at once, so a caller could close the store under a worker still landing an answer, which crashed the interpreter.
 - **Cancelling an async delegate run just as it began no longer wedges its job**: the cancel could free a run that had in fact started, which then took the next run's child handle and left that job running forever.
 
