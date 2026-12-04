@@ -142,6 +142,7 @@ def test_help_names_the_layout_rule_and_the_flags(ws):
     assert "one test function per behaviour" in r.stdout
     assert "dependencies\nas arguments" in r.stdout
     assert "class Test*" in r.stdout and "setup_method" in r.stdout
+    assert "setup_module()" in r.stdout and "setup_function" in r.stdout
 
 
 def test_help_states_what_a_test_gets_without_importing_it(ws):

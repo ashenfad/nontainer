@@ -107,9 +107,10 @@ class TestOutcome:
     sandbox's own frames dropped."""
     when: str = ""
     """``setup`` or ``teardown`` for an error raised around a test
-    rather than in it — a test class's ``setup_method`` or
-    ``teardown_method`` — and empty otherwise. A teardown error is an
-    outcome of its own, beside the test's, as in pytest."""
+    rather than in it — by ``setup_module``, ``setup_function`` or
+    ``setup_method``, or their teardowns — and empty otherwise. A
+    teardown error is an outcome of its own, beside the test's, as in
+    pytest."""
 
 
 @dataclass(frozen=True)
@@ -291,11 +292,12 @@ class _Test:
     line: int
     owner: str = ""
     setup: int = -1
-    """How ``setup_method`` is called: -1 the class has none, 0 with no
-    argument, 1 with the test method, as pytest decides by its
+    """How the test's setup hook is called — ``setup_method`` for a
+    method, ``setup_function`` for a function: -1 there is none, 0 with
+    no argument, 1 with the test, as pytest decides by its
     signature."""
     teardown: int = -1
-    """``teardown_method``, by the same rule."""
+    """``teardown_method`` or ``teardown_function``, by the same rule."""
 
 
 @dataclass(frozen=True)
@@ -531,8 +533,72 @@ def _class_tests(
         )
 
 
-def _enumerate(source: str) -> tuple[list[_Test], list[_Refusal]]:
-    """``(runnable, refused)`` from a test file's source.
+#: The hooks pytest calls around a test file and around each top-level
+#: test function.
+_MODULE_HOOKS = ("setup_module", "teardown_module")
+_FUNCTION_HOOKS = ("setup_function", "teardown_function")
+
+
+def _arity(item: Any) -> int:
+    """How pytest calls a hook function: 0 with no argument, 1 with the
+    module or test it wraps, which it passes whenever the signature
+    has a parameter for it."""
+    args = item.args
+    return 1 if [*args.posonlyargs, *args.args] or args.vararg else 0
+
+
+def _module_hooks(
+    tree: ast.Module,
+) -> tuple[dict[str, int], list[tuple[str, int, str]]]:
+    """``(hooks, refusals)`` for the file's own ``setup_module`` /
+    ``teardown_module`` / ``setup_function`` / ``teardown_function``:
+    each defined hook by its arity, and ``(name, line, why)`` for one
+    that cannot be called here.
+
+    A module hook that requires the module cannot have it: the tests
+    run as one program in the sandbox, which holds no module object to
+    pass. An ``async`` hook needs a plugin to await it, like an async
+    test.
+    """
+    hooks: dict[str, int] = {}
+    refusals: list[tuple[str, int, str]] = []
+    for node in tree.body:
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        if node.name not in (*_MODULE_HOOKS, *_FUNCTION_HOOKS):
+            continue
+        if isinstance(node, ast.AsyncFunctionDef):
+            refusals.append(
+                (
+                    node.name,
+                    node.lineno,
+                    f"async {node.name} needs a plugin to await it, and there "
+                    "are no plugins here — make it synchronous.",
+                )
+            )
+            continue
+        positional = [*node.args.posonlyargs, *node.args.args]
+        required = len(positional) - len(node.args.defaults)
+        if node.name in _MODULE_HOOKS and required > 0:
+            refusals.append(
+                (
+                    node.name,
+                    node.lineno,
+                    f"{node.name}({positional[0].arg}) cannot be passed the "
+                    "module here: the tests run as one program, with no module "
+                    f"object to hand it. Define {node.name}() with no "
+                    "parameters, and set what the tests share with `global`.",
+                )
+            )
+            continue
+        hooks[node.name] = 0 if node.name in _MODULE_HOOKS else _arity(node)
+    return hooks, refusals
+
+
+def _enumerate(
+    source: str,
+) -> tuple[list[_Test], list[_Refusal], tuple[str, ...]]:
+    """``(runnable, refused, module hooks)`` from a test file's source.
 
     Runnable is every top-level ``def test_*()`` taking no arguments,
     and every ``test_*`` method of a top-level ``class Test*``, as
@@ -545,10 +611,18 @@ def _enumerate(source: str) -> tuple[list[_Test], list[_Refusal]]:
     runs is worse than one that says why. A class whose name does not
     start with ``Test`` is a helper, as in pytest, unless it is a
     ``TestCase``, which pytest collects by its base.
+
+    The module hooks are the ``setup_module`` / ``teardown_module`` the
+    file defines, to run once around its tests. A hook that cannot be
+    called here refuses the whole file once: its tests are not run
+    without the setup they were written against.
     """
     tree = ast.parse(source)
     runnable: list[_Test] = []
     refused: list[_Refusal] = []
+    hooks, hook_refusals = _module_hooks(tree)
+    up = hooks.get("setup_function", -1)
+    down = hooks.get("teardown_function", -1)
     classes = {n.name: n for n in tree.body if isinstance(n, ast.ClassDef)}
     for node in tree.body:
         if isinstance(node, ast.ClassDef):
@@ -569,8 +643,17 @@ def _enumerate(source: str) -> tuple[list[_Test], list[_Refusal]]:
         if reason is not None:
             refused.append(_Refusal(node.name, node.lineno, reason, (node.name,)))
             continue
-        runnable.append(_Test(node.name, node.lineno))
-    return runnable, refused
+        runnable.append(_Test(node.name, node.lineno, setup=up, teardown=down))
+    if hook_refusals and (runnable or refused):
+        covers = tuple(
+            dict.fromkeys(
+                [t.name for t in runnable] + [c for r in refused for c in r.covers]
+            )
+        )
+        why = " ".join(why for _, _, why in hook_refusals)
+        name, line, _ = hook_refusals[0]
+        return [], [_Refusal(name, line, why, covers), *refused], ()
+    return runnable, refused, tuple(h for h in _MODULE_HOOKS if h in hooks)
 
 
 # --------------------------------------------------------------------
@@ -640,10 +723,14 @@ def _match_keyword(expr: str, name: str) -> bool:
 #: are the program's. Every name is ``nt__``-prefixed: a test's own
 #: names are the file's, and a collision would rebind the runner.
 #:
-#: A method runs as pytest runs one: a fresh instance per test, then
-#: ``setup_method``, the test, and ``teardown_method``. A setup that
-#: raises is an error and the test does not run; a teardown runs
-#: whenever setup finished, and one that raises is an error of its
+#: Tests run inside pytest's xunit hooks. ``setup_module`` runs once
+#: before the file's first test and ``teardown_module`` once after its
+#: last; one that raises makes every test an error at setup, the other
+#: an error at teardown of the last test that ran. A method runs on a
+#: fresh instance between ``setup_method`` and ``teardown_method``, a
+#: function between ``setup_function`` and ``teardown_function``. A
+#: setup that raises is an error and the test does not run; a teardown
+#: runs whenever setup finished, and one that raises is an error of its
 #: own beside the test's result.
 _EPILOGUE = """\
 import time as nt__time
@@ -654,30 +741,46 @@ except Exception:
     nt__where = nt__tb.format_exc()
 nt__results = []
 nt__budget = nt__maxfail
-for nt__name, nt__cls, nt__fn, nt__setup, nt__teardown in ({entries}):
-    nt__t0 = nt__time.perf_counter()
-    nt__err = None
-    nt__down = None
-    nt__when = "call"
+nt__entries = ({entries})
+nt__setup_module = {setup_module}
+nt__teardown_module = {teardown_module}
+nt__setup_function = {setup_function}
+nt__teardown_function = {teardown_function}
+nt__module = None
+if nt__entries and nt__setup_module is not None:
     try:
-        if nt__cls is not None:
-            nt__when = "setup"
-            nt__self = nt__cls()
-            nt__fn = getattr(nt__self, nt__fn)
-            if nt__setup > 0:
-                nt__self.setup_method(nt__fn)
-            elif nt__setup == 0:
-                nt__self.setup_method()
-            nt__when = "call"
-        nt__fn()
+        nt__setup_module()
     except Exception:
-        nt__err = nt__tb.format_exc()
-    if nt__cls is not None and nt__when == "call" and nt__teardown >= 0:
+        nt__module = nt__tb.format_exc()
+for nt__name, nt__cls, nt__fn, nt__setup, nt__teardown in nt__entries:
+    nt__t0 = nt__time.perf_counter()
+    nt__err = nt__module
+    nt__down = None
+    nt__when = "setup"
+    if nt__err is None:
+        try:
+            if nt__cls is not None:
+                nt__self = nt__cls()
+                nt__fn = getattr(nt__self, nt__fn)
+                nt__up = getattr(nt__self, "setup_method", None)
+                nt__off = getattr(nt__self, "teardown_method", None)
+            else:
+                nt__up = nt__setup_function
+                nt__off = nt__teardown_function
+            if nt__setup > 0:
+                nt__up(nt__fn)
+            elif nt__setup == 0:
+                nt__up()
+            nt__when = "call"
+            nt__fn()
+        except Exception:
+            nt__err = nt__tb.format_exc()
+    if nt__when == "call" and nt__teardown >= 0:
         try:
             if nt__teardown > 0:
-                nt__self.teardown_method(nt__fn)
+                nt__off(nt__fn)
             else:
-                nt__self.teardown_method()
+                nt__off()
         except Exception:
             nt__down = nt__tb.format_exc()
     nt__results.append(
@@ -693,6 +796,17 @@ for nt__name, nt__cls, nt__fn, nt__setup, nt__teardown in ({entries}):
         nt__budget -= 1
         if not nt__budget:
             break
+if nt__entries and nt__module is None and nt__teardown_module is not None:
+    try:
+        nt__teardown_module()
+    except Exception:
+        nt__results.append(
+            {{
+                "name": nt__results[-1]["name"],
+                "teardown": nt__tb.format_exc(),
+                "only": "teardown",
+            }}
+        )
 """
 
 #: The epilogue line whose reported number tells the runner how far the
@@ -720,7 +834,13 @@ class _Program:
     """Composed line of the epilogue's locator raise."""
 
 
-def _compose(ws: Any, rel: str, source: str, tests: list[_Test]) -> _Program:
+def _compose(
+    ws: Any,
+    rel: str,
+    source: str,
+    tests: list[_Test],
+    hooks: tuple[str, ...] = (),
+) -> _Program:
     """The program one test file runs as: the handlers it calls, the
     contract seeded into the handlers it imports, then the file itself,
     then the calls.
@@ -777,12 +897,22 @@ def _compose(ws: Any, rel: str, source: str, tests: list[_Test]) -> _Program:
         f'("{t.name}", {t.owner}, "{t.name.rsplit("::", 1)[-1]}", '
         f"{t.setup}, {t.teardown})"
         if t.owner
-        else f'("{t.name}", None, {t.name}, -1, -1)'
+        else f'("{t.name}", None, {t.name}, {t.setup}, {t.teardown})'
         for t in tests
     )
     if entries:
         entries += ","
-    epilogue = _EPILOGUE.format(entries=entries)
+    # A hook the file does not define is None, so the epilogue never
+    # names something the file never bound.
+    names = {
+        "setup_module": "setup_module" in hooks,
+        "teardown_module": "teardown_module" in hooks,
+        "setup_function": any(not t.owner and t.setup >= 0 for t in tests),
+        "teardown_function": any(not t.owner and t.teardown >= 0 for t in tests),
+    }
+    epilogue = _EPILOGUE.format(
+        entries=entries, **{k: k if v else "None" for k, v in names.items()}
+    )
     return _Program(
         source="".join(lines[:head]) + preamble + "".join(lines[head:]) + epilogue,
         regions=tuple(regions),
@@ -1094,7 +1224,7 @@ def run_options(ws: Any, options: Options, cwd: str | None = None) -> TestReport
     # an empty suite and a typo have to read differently.
     for rel, pinned in names_by_file.items():
         try:
-            runnable, refused = _enumerate("\n".join(sources.lines(rel)) + "\n")
+            runnable, refused, _ = _enumerate("\n".join(sources.lines(rel)) + "\n")
         except SyntaxError:
             continue  # the run reports it as the collection error it is
         known = {t.name for t in runnable} | {c for r in refused for c in r.covers}
@@ -1119,7 +1249,7 @@ def run_options(ws: Any, options: Options, cwd: str | None = None) -> TestReport
             break
         source = "\n".join(sources.lines(rel)) + "\n"
         try:
-            runnable, refused = _enumerate(source)
+            runnable, refused, hooks = _enumerate(source)
         except SyntaxError as e:
             where = f"{rel}:{e.lineno}" if e.lineno else rel
             message = f"{type(e).__name__}: {e.msg} ({where})"
@@ -1161,7 +1291,7 @@ def run_options(ws: Any, options: Options, cwd: str | None = None) -> TestReport
 
         budget = 0 if not options.maxfail else max(options.maxfail - failures, 1)
         try:
-            program = _compose(ws, rel, source, selected)
+            program = _compose(ws, rel, source, selected, hooks)
         except CallError as e:
             collection_errors.append(f"{rel}\n{e}")
             collected -= len(selected)
@@ -1213,7 +1343,11 @@ def run_options(ws: Any, options: Options, cwd: str | None = None) -> TestReport
             raw = record.get("traceback")
             down = record.get("teardown")
             duration = float(record.get("duration") or 0.0)
-            if raw is None:
+            if record.get("only") == "teardown":
+                # teardown_module's error, under the last test that ran,
+                # whose own result is already in: only the error is new.
+                pass
+            elif raw is None:
                 outcomes.append(
                     TestOutcome(
                         name=f"{rel}::{name}",
@@ -1573,6 +1707,13 @@ A class Test* runs as pytest runs it: a fresh instance per test, with
 setup_method before each and teardown_method after. A test class with
 an __init__, a base this file does not define, a unittest.TestCase
 base, or setup_class is reported as an error, not run.
+
+setup_module() and teardown_module() run once around a file's tests,
+setup_function and teardown_function around each top-level test
+function (passed the function if they take a parameter). There is no
+module object to pass, so a setup_module(module) is reported as an
+error and the file's tests do not run: take no parameter, and use
+`global` for what the tests share.
 
 In a test, beyond plain Python:
 

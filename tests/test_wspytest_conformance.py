@@ -308,3 +308,46 @@ def test_a_test_class_reads_the_same_on_both_rungs(script, request):
         assert "ERROR at teardown of TestLoad.test_teardown_raises" in text
         assert "cannot collect test class 'TestBuilt'" in text
         assert "app/api/_lib.py:2: in load" in text
+
+
+HOOKS = (
+    "LOG = []\n"
+    "\n"
+    "\n"
+    "def setup_module():\n"
+    "    LOG.append('module')\n"
+    "\n"
+    "\n"
+    "def teardown_module():\n"
+    "    raise RuntimeError('module teardown')\n"
+    "\n"
+    "\n"
+    "def setup_function(function):\n"
+    "    LOG.append(function.__name__)\n"
+    "\n"
+    "\n"
+    "def test_one():\n"
+    "    assert LOG == ['module', 'test_one']\n"
+    "\n"
+    "\n"
+    "def test_two():\n"
+    "    assert LOG == ['module'], 'setup_function ran first'\n"
+)
+
+
+def test_module_and_function_hooks_read_the_same_on_both_rungs(request):
+    name = re.sub(r"[^A-Za-z0-9_.-]", "-", request.node.name)
+    out = []
+    for rung in ("local", "dud"):
+        w = _ws(rung, name)
+        try:
+            w.files.fs.write("/workspace/tests/test_hooks.py", HOOKS.encode())
+            r = w.terminal("ws-pytest -v tests/test_hooks.py")
+            out.append((r.exit_code, _normalize(r.stdout + r.stderr)))
+        finally:
+            w.close()
+    assert out[0] == out[1]
+    text = out[0][1]
+    assert "tests/test_hooks.py::test_one PASSED" in text
+    assert "tests/test_hooks.py::test_two FAILED" in text
+    assert "ERROR at teardown of test_two" in text
