@@ -213,23 +213,31 @@ and the order of steps is what keeps this exact:
   and `carried` otherwise (including one recorded after that read),
   the carried notes are retired, and the carried asks start the next
   run together, numbered and framed as requests that arrived after its
-  last answer. That run's lease is taken in the change that lands.
+  last answer. That run's lease is taken in the change that lands, and
+  each carried ask records it (`Ask.run`) as the run that answers it.
+  Every note the run read is settled once it returns, so a delivery
+  lease never requeues one to whoever reads the child's inbox next.
 - *Run start.* A run retires every `ask:` note in the child's inbox
   meant for another run: one an asker left when it died between putting
   and recording, or one a run that has since died read.
-- *Cancel* leaves the run's sent asks `unanswered` and retires their
-  notes. *Orphan* marks them unanswered in the ledger first, then
-  retires the notes, so a run that only lost its lease cannot have one
-  requeued to it. Either way the unanswered asks are named in what the
-  parent reads: the orphan's answer, and the cancel action's result.
+- *Cancel* leaves the asks the run was to answer `unanswered`, those
+  sent to it and those carried into it, and retires their notes.
+  *Orphan* marks them unanswered in the ledger first, then retires the
+  notes, so a run that only lost its lease cannot have one requeued to
+  it. A carried run that cannot start leaves its asks unanswered too.
+  Either way the unanswered asks are named in what the parent reads:
+  the orphan's answer, the failed answer, and the cancel action's
+  result. So `carried` always means an answer covers the ask.
 
 A note that arrives after the delegate's last tool call spends one of
 its wakes (`until_settled` runs with no refill); with none left, the
 run ends with the note pending, and landing carries it. Options that
 shape a new run (`paths`, `inherit`, `fork_from`, `budget`, `runner`)
 are refused while a run is in flight, since there is none for them to
-shape. `wait=True` waits for the job to stop running, through the run
-a carried ask starts.
+shape. Each run a carried ask starts gets the budget its job was asked
+with, afresh: a job spends up to that budget once per run. `wait=True`
+waits for the job to stop running, through the run a carried ask
+starts.
 
 **A job goes on until its answer is heard.** A resume of a job whose
 answer has not been heard (not collected, its note not yet delivered)
@@ -244,8 +252,8 @@ ask reached a run, just missed one, or found it answered, so no resume
 may lose an answer it has not seen. A resume after the answer was heard
 starts a new job on the child, as before. Cancelling a job that carries
 unheard answers keeps them as the cancelled job's answer, followed by
-what was left unanswered: `result()`, `take()` and the inbox hand it
-over, and the cancel action returns it.
+what was left unanswered (`Job.answer_kept` says so): `result()`,
+`take()` and the inbox hand it over, and the cancel action returns it.
 
 `Job.asks` keeps the follow-ups in the order they were recorded, each
 with what became of it (`sent`, then `read`, `carried` or
@@ -444,8 +452,10 @@ Job(name, task, status, ref, started, finished, touched, changed, kept,
 # origin: (the fork point as spelled, its commit) — None when the
 #         child was forked from the asking session
 # task: the task the job started with; asks: every follow-up since,
-#         Ask(id, task, state, asked), state sent | read | carried |
-#         unanswered (see "Asking a delegate that is still working")
+#         Ask(id, task, state, asked, run), state sent | read | carried
+#         | unanswered (see "Asking a delegate that is still working")
+# answer_kept: a cancelled job kept an earlier answer the caller had
+#         not heard, collected as any answer is
 
 Answer(text, status, ref, branch, changed, artifacts, provenance, uncommitted)
 # status: nontainer.AnswerStatus — answered | declined | capped |

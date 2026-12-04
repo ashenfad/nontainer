@@ -195,6 +195,8 @@ def test_an_ask_that_misses_the_run_after_it_was_read_is_covered(
         monkeypatch.setattr(Inbox, "put", real)
         assert returned.status == "answered"
         assert str(sessions.result(job.name)) == "did the report; and also the date"
+        # recorded all the same: the delegate acted on it
+        assert asks(sessions.list()[0]) == [("also the date", "read")]
     assert runner.tasks == ["the report"]
 
 
@@ -299,10 +301,12 @@ def test_a_cancel_keeps_an_earlier_answer_the_parent_never_heard(parent, store):
         sessions.ask("and a title", resume=job.name)
 
         cancelled = sessions.cancel(job.name)
-        assert cancelled.status == "cancelled" and cancelled.ref is not None
+        assert cancelled.status == "cancelled" and cancelled.answer_kept
         kept = sessions.result(job.name)
         assert kept.text.startswith("did the report\n\n[then cancelled")
-        assert "1. and a title" in kept.text
+        # The run carrying "now the summary" was the one cancelled, so it
+        # is as unanswered as the ask sent to that run.
+        assert "1. now the summary\n2. and a title" in kept.text
         assert heard[-1] == kept.text
         assert "(earlier answer kept" in run_action(sessions, "list")
 
@@ -312,7 +316,7 @@ def test_a_cancel_keeps_an_earlier_answer_the_parent_never_heard(parent, store):
             time.sleep(0.01)
         assert not sessions._busy
         assert sessions.result(job.name).text == kept.text
-    assert [a.state for a in sessions.list()[0].asks] == ["carried", "unanswered"]
+    assert [a.state for a in sessions.list()[0].asks] == ["unanswered", "unanswered"]
 
 
 def test_the_cancel_action_hands_over_the_kept_answer_once(parent, store):
@@ -475,3 +479,213 @@ def test_an_ask_to_a_running_delegate_from_a_coroutine(parent, store):
 
     text = asyncio.run(main())
     assert text.startswith("did the report; and also the date")
+
+
+class AsyncRunner:
+    def __init__(self, inner):
+        self.inner = inner
+
+    async def run(self, session, task, *, budget=None):
+        import asyncio
+
+        return await asyncio.to_thread(self.inner.run, session, task, budget=budget)
+
+
+def _cancel_in_carry_window(monkeypatch):
+    """Cancel the job the moment the next run's child is opened: after
+    the change that carried the asks into it, before it is scheduled."""
+    real = Sessions._reopen
+    fired = []
+
+    def reopen(self, name):
+        if not fired and any(a.state == "carried" for a in self.list()[0].asks):
+            fired.append(self.cancel(name))
+        return real(self, name)
+
+    monkeypatch.setattr(Sessions, "_reopen", reopen)
+    return fired
+
+
+def _idle(sessions, timeout=10):
+    deadline = time.time() + timeout
+    while sessions._busy and time.time() < deadline:
+        time.sleep(0.01)
+    assert not sessions._busy, sessions._busy
+
+
+def test_a_cancel_between_carrying_and_starting_starts_nothing(
+    parent, store, monkeypatch
+):
+    runner = Runner(store)
+    runner.gate = threading.Event()
+    with Sessions(parent, runner) as sessions:
+        job = sessions.ask("the report")
+        runner.wait_started()
+        sessions.ask("also the date", resume=job.name)  # sent, never read
+        fired = _cancel_in_carry_window(monkeypatch)
+        runner.gate.set()
+        deadline = time.time() + 10
+        while not fired and time.time() < deadline:
+            time.sleep(0.01)
+        assert fired, "the cancel never fired"
+        _idle(sessions)
+        final = sessions.list()[0]
+        kept = sessions.result(job.name)
+    assert runner.tasks == ["the report"]
+    assert final.status == "cancelled" and final.answer_kept
+    # the run carrying it was cancelled, so nothing answered it
+    assert asks(final) == [("also the date", "unanswered")]
+    assert kept.text.startswith("did the report\n\n[then cancelled")
+    assert "1. also the date" in kept.text
+
+
+def test_an_async_cancel_between_carrying_and_starting_starts_nothing(
+    parent, store, monkeypatch
+):
+    import asyncio
+
+    inner = Runner(store)
+    inner.gate = threading.Event()
+
+    async def main():
+        sessions = Sessions(parent, AsyncRunner(inner))
+        try:
+            job = await sessions.aask("the report")
+            await asyncio.to_thread(inner.wait_started)
+            await sessions.aask("also the date", resume=job.name)
+            fired = _cancel_in_carry_window(monkeypatch)
+            inner.gate.set()
+            answer = await asyncio.wait_for(
+                asyncio.to_thread(sessions._wait_job, job.name), 10
+            )
+            await asyncio.to_thread(_idle, sessions)
+            return fired, answer, sessions.list()[0]
+        finally:
+            await sessions.aclose()
+
+    fired, answer, final = asyncio.run(main())
+    assert fired and final.status == "cancelled"
+    assert inner.tasks == ["the report"]
+    assert asks(final) == [("also the date", "unanswered")]
+    assert answer.text.startswith("did the report\n\n[then cancelled")
+
+
+def test_a_run_that_cannot_start_names_the_asks_it_leaves(parent, store, monkeypatch):
+    runner = Runner(store)
+    runner.gate = threading.Event()
+    with Sessions(parent, runner) as sessions:
+        job = sessions.ask("the report")
+        runner.wait_started()
+        sessions.ask("also the date", resume=job.name)
+
+        def refuse(self, name):
+            raise RuntimeError("no room")
+
+        monkeypatch.setattr(Sessions, "_reopen", refuse)
+        runner.gate.set()
+        done = landed(sessions, job.name)
+        _idle(sessions)
+        answer = sessions.result(job.name)
+    assert done.status == "failed"
+    assert asks(done) == [("also the date", "unanswered")]
+    assert "could not be started" in answer.text and "no room" in answer.text
+    assert "left unanswered" in answer.text and "1. also the date" in answer.text
+    assert answer.text.startswith("did the report" + FOLD)
+
+
+def test_a_run_that_cannot_start_or_record_still_frees_the_branch(
+    parent, store, monkeypatch
+):
+    """Recording that it could not start fails too (the ledger is down):
+    the branch is freed and the lease dropped all the same, so the job
+    lapses into an orphan rather than holding on forever."""
+    runner = Runner(store)
+    runner.gate = threading.Event()
+    with Sessions(parent, runner, ledger=store.ledger("analyst")) as sessions:
+        job = sessions.ask("the report")
+        runner.wait_started()
+        sessions.ask("also the date", resume=job.name)
+
+        def refuse(self, name):
+            raise RuntimeError("no room")
+
+        real_record = Sessions._record
+
+        def record(self, name, answer, token, *, carry=True):
+            if not carry:
+                raise RuntimeError("ledger down")
+            return real_record(self, name, answer, token, carry=carry)
+
+        monkeypatch.setattr(Sessions, "_reopen", refuse)
+        monkeypatch.setattr(Sessions, "_record", record)
+        runner.gate.set()
+        deadline = time.time() + 10
+        while time.time() < deadline:
+            row = sessions.ledger.rows()[job.name]
+            if not sessions._busy and row.owner is None:
+                break
+            time.sleep(0.01)
+        assert not sessions._busy
+        assert sessions.ledger.rows()[job.name].owner is None
+
+
+def test_cancel_says_kept_for_a_kept_answer_without_a_ref(store, parent):
+    """An orphan's report names no commit; kept by a cancel, it is still
+    kept, and the cancel hands it over rather than calling it
+    discarded."""
+    name = "analyst.ghost"
+    parent.fork(name).close()
+    stale = Sessions(parent, Runner(store), ledger=store.ledger("analyst"))
+
+    def plant(rows, read):
+        rows[name] = JobRow(
+            Job(name=name, task="lost", started=time.time() - 1000),
+            "dead.1",
+            owner="dead",
+            beat=time.time() - 1000,
+        )
+        return None, {}, set()
+
+    stale.ledger.change(plant)
+    stale.close()
+    runner = Runner(store)
+    runner.gate = threading.Event()
+    helper = Sessions(parent, runner, ledger=store.ledger("analyst"))
+    try:
+        assert helper.list()[0].status == "orphaned"
+        helper.ask("carry on", resume="ghost")  # unheard: the job goes on
+        runner.wait_started()
+        said = run_action(helper, "cancel", name=name)
+        listed_before = run_action(helper, "list")
+        runner.gate.set()
+        _idle(helper)
+    finally:
+        helper.close()
+    assert "you had not read that yet" in said and "stopped without answering" in said
+    assert "will be discarded" not in said
+    assert "(earlier answer kept" in listed_before
+
+
+def test_landing_settles_the_notes_its_run_read(parent, store):
+    """A run that read a note and returned without settling it: landing
+    settles it, so a delivery lease never requeues it to whoever reads
+    the child's inbox next."""
+
+    class Unsettled(Runner):
+        def run(self, session, task, *, budget=None):
+            self.tasks.append(task)
+            self.started.release()
+            assert self.gate.wait(10)
+            notes = self.store.inbox(session).drain()  # read, never settled
+            return f"did {task}" + "".join(f"; and {n.text}" for n in notes)
+
+    runner = Unsettled(store)
+    runner.gate = threading.Event()
+    with Sessions(parent, runner) as sessions:
+        job = sessions.ask("the report")
+        runner.wait_started()
+        sessions.ask("also the date", resume=job.name)
+        runner.gate.set()
+        done = landed(sessions, job.name)
+    assert asks(done) == [("also the date", "read")]
+    assert set(states(store, job.name).values()) == {"settled"}

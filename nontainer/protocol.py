@@ -1396,8 +1396,8 @@ AnswerStatus = Literal["answered", "declined", "capped", "failed"]
 #: What became of a follow-up asked of a job (:class:`Ask`). ``sent``
 #: is waiting for the run it was sent to; ``read`` was delivered to that
 #: run, whose answer covers it; ``carried`` started the next run, whose
-#: answer covers it; ``unanswered`` was left so by a cancel or an
-#: orphaned run.
+#: answer covers it; ``unanswered`` was left so because the run that
+#: was to answer it was cancelled, orphaned or never started.
 AskState = Literal["sent", "read", "carried", "unanswered"]
 
 
@@ -1418,6 +1418,13 @@ class Ask:
 
     asked: float = 0.0
     """When it was asked, unix epoch seconds."""
+
+    run: str = ""
+    """The run that is to answer it: the one it was sent to, or, once
+    ``carried``, the run that carries it. A run that ends without
+    answering (cancelled, orphaned, never started) leaves the asks it
+    was to answer ``unanswered``, so ``carried`` always means the
+    job's answer covers it."""
 
 
 @dataclass(frozen=True)
@@ -1496,6 +1503,12 @@ class Job:
     delegate still working reaches it at its next tool result; one asked
     once it has answered, before that answer was heard, continues the
     job. Either way the answer the job ends with covers it."""
+
+    answer_kept: bool = False
+    """For a ``cancelled`` job: an earlier answer the caller had not
+    heard was kept rather than discarded, and is collected as any
+    answer is. ``False`` for a cancelled job whose answer was
+    discarded, and for every other status."""
 
 
 @dataclass(frozen=True)

@@ -46,7 +46,9 @@ until_settled(run_turn, sessions=None, inbox=None, *, prompt,
 await auntil_settled(...)                   # run_turn awaited
 Settled(reply, wakes=0, unread=(), notes=0) # .text names the unread delegates
 Job.asks -> tuple[Ask, ...]  # follow-ups after Job.task, in record order
-Ask(id, task, state="sent", asked=0.0)      # state: sent | read | carried | unanswered
+Ask(id, task, state="sent", asked=0.0, run="")  # state: sent | read | carried | unanswered;
+                                                # run: the run that answers it
+Job.answer_kept -> bool      # cancelled, and an unheard earlier answer was kept
 answer_notes(helper, inbox) -> list[Note]   # landed answers as delivered notes;
                                             # none for a helper with an inbox
 ```
