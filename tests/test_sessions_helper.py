@@ -2269,8 +2269,10 @@ def test_a_resume_between_landing_and_the_hook_does_not_silence_it(
     with Sessions(parent, Echo(), max_workers=2, on_answer=on_answer) as sessions:
         sessions.ask("first")
         assert two.wait(10)
-    # the first was not heard when the resume came, so the second carries it
-    assert heard == [
+    # The first was not heard when the resume came, so the second carries
+    # it. The hooks may fire in either order: the resumed run can land and
+    # announce before the first run's hook is called.
+    assert sorted(heard) == [
         "answering first",
         "answering first"
         + "\n\n[and then, asked again before that answer was read:]\n\nanswering again",
