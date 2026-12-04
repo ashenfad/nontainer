@@ -951,19 +951,27 @@ class Sessions:
             except Exception:  # noqa: BLE001 - the cancel wins
                 pass
 
-    def keep(self, name: str) -> Job:
-        """Promote job ``name`` out of the retention sweep; returns it.
+    def keep(self, name: str, *, kept: bool = True) -> Job:
+        """Promote job ``name`` out of the retention sweep, or with
+        ``kept=False`` put it back in; returns the job.
 
         :meth:`sweep` deletes the branch of a finished job that has
         gone unread for long enough; this is the flag that exempts one
-        from it, for good. A caller says so at the moment it decides —
-        while it is reading the answer — rather than whenever a sweep
-        happens to be scheduled, and the job is touched here too,
-        because asking to keep a delegate is dealing with it.
+        from it until it is taken back. A caller says so at the moment
+        it decides — while it is reading the answer — rather than
+        whenever a sweep happens to be scheduled, and the job is
+        touched here too, because deciding whether to keep a delegate
+        is dealing with it: taken back, its idle time counts from now.
 
-        Raises :class:`~nontainer.BranchExpired` for a job the sweep
-        has already taken: its branch is gone, and recording a flag
-        over nothing would read as a promise this cannot make.
+        Keeping raises :class:`~nontainer.BranchExpired` for a job the
+        sweep has already taken: its branch is gone, and recording a
+        flag over nothing would read as a promise this cannot make.
+        Taking the keep back from such a job changes nothing and
+        returns it.
+
+        The flag lasts as long as the ledger does, across restarts on a
+        shared one. To spare a job from one sweep for reasons of the
+        embedder's own, pass it to :meth:`sweep` as ``spare`` instead.
         """
         now = time.time()
 
@@ -973,19 +981,23 @@ class Sessions:
             if row is None:
                 raise SessionsError(self._unknown(key, rows))
             if row.job.status == "expired":
+                if not kept:
+                    return row.job, {}, set()
                 raise BranchExpired(
                     f"job {key!r} expired: its branch was already swept, so "
                     "there is nothing to keep. Ask again (sessions ask) and "
                     "keep the new job while its answer is fresh."
                 )
-            job = replace(row.job, kept=True, touched=now)
+            job = replace(row.job, kept=kept, touched=now)
             rows[key] = replace(row, job=job)
             return job, {}, set()
 
         with self._lock:
             return self._ledger.change(mark)
 
-    def sweep(self, idle: float, *, min_age: float = 3600) -> list[str]:
+    def sweep(
+        self, idle: float, *, min_age: float = 3600, spare: Iterable[str] = ()
+    ) -> list[str]:
         """Delete the branches of jobs idle for ``idle`` seconds;
         returns the names swept, sorted.
 
@@ -1016,6 +1028,13 @@ class Sessions:
         ``foo``, and a sweep that deleted by prefix would take it. A run
         in flight anywhere holds its child, cancelled or not.
 
+        ``spare`` names jobs this sweep leaves alone, spelled as any
+        verb takes a job's name; one no job has is ignored. It is for
+        an embedder that decides retention by rules of its own — a
+        delegate whose own delegates are still in use, say — where
+        :meth:`keep` would outlast the reason: the flag stays until it
+        is taken back, and a shared ledger keeps it across restarts.
+
         ``min_age`` is :meth:`Store.delete`'s grace period for the
         orphan commits a deleted branch leaves behind.
         """
@@ -1033,11 +1052,15 @@ class Sessions:
         # collected: its branch is what the turn may merge next.
         states = self._note_states() or {}
 
+        spared = [spare] if isinstance(spare, str) else list(spare)
+
         def mark(rows: dict[str, JobRow], read: ReadAnswers) -> Any:
+            left = {self._resolve(name, rows) for name in spared}
             names = sorted(
                 name
                 for name, row in rows.items()
-                if row.job.status not in ("running", "expired")
+                if name not in left
+                and row.job.status not in ("running", "expired")
                 and name not in self._busy
                 and not row.held(now, self._orphan_after)
                 and not row.job.kept

@@ -464,6 +464,26 @@ def test_a_restarted_helper_sweeps_what_the_ledger_records(helpers, store):
     assert second.ledger.answers([second.ledger.rows()[job.name].run]) == {}
 
 
+def test_a_keep_from_before_a_restart_can_be_taken_back(helpers, store):
+    """On a shared ledger a keep outlives the helper that asked for it,
+    so the helper after a restart is the one that takes it back, and
+    the job is the sweep's again."""
+    first = helpers()
+    job = first.ask("one")
+    landed(first, job.name)
+    first.keep(job.name)
+    first.close()
+
+    second = helpers()
+    age(second, job.name, 120)
+    assert second.sweep(idle=60, min_age=0) == []
+
+    assert second.keep(job.name, kept=False).kept is False
+    assert {j.name: j for j in helpers().list()}[job.name].kept is False
+    age(second, job.name, 120)
+    assert second.sweep(idle=60, min_age=0) == [job.name]
+
+
 def test_a_resume_overtaken_by_a_sweep_is_refused(helpers, store):
     """A resume checks the child, then installs its run, then opens the
     child. A sweep in another helper that expires and deletes the child

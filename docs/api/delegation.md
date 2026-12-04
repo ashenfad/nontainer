@@ -31,7 +31,8 @@ helper.wait(timeout=None) -> list[str]      # names with an answer waiting
 await helper.await_ready(timeout=None) -> list[str]
 async for name, answer in helper.answers(): ...   # each as it lands, until closed
 helper.cancel(name) -> Job   # answer discarded; an async run is stopped too
-helper.keep(name); helper.base(name); helper.sweep(idle, *, min_age=3600)
+helper.keep(name, *, kept=True); helper.base(name)   # kept=False takes a keep back
+helper.sweep(idle, *, min_age=3600, spare=())   # spare: names this sweep leaves alone
 helper.ledger -> LedgerStore # where its jobs are kept
 helper.inbox -> Inbox | None # where its answers are put as notes, if anywhere
 helper.closed -> bool        # close() has begun; waits on it end at once
