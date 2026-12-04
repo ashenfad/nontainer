@@ -38,7 +38,7 @@ sessions.cancel(name) -> Job        # the answer is discarded; an async run is s
 sessions.keep(name) -> Job           # out of the retention sweep, for good
 sessions.base(name) -> str | None    # the commit it was forked from
 sessions.sweep(idle, *, min_age=3600) -> list[str]   # the branches it took
-sessions.close()                     # joins the workers; the branches stay
+sessions.close()                     # joins the workers (a second close waits for the first); the branches stay
 sessions.closed -> bool              # close() has begun; a wait on it ends at once
 sessions.ledger -> LedgerStore       # where its jobs are kept (below)
 sessions.inbox -> Inbox | None       # where its answers land as notes (below)

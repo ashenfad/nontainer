@@ -64,8 +64,9 @@ import secrets
 import threading
 import time
 import weakref
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from functools import partial
 from typing import TYPE_CHECKING, Any, Literal
@@ -351,6 +352,13 @@ class Sessions:
         #: the lock, when :attr:`_settled` is notified.
         self._watchers: set[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = set()
         self._closed = False
+        #: Set once the close that set :attr:`_closed` has joined the
+        #: workers and released the child handles; a later close waits
+        #: for it.
+        self._close_done = threading.Event()
+        #: Marks a thread while it runs or lands a job of this helper: a
+        #: close joins it, so it must never wait on a close.
+        self._worker = threading.local()
         self._stop_beating = threading.Event()
         with _OPEN_LOCK:
             _OPEN.setdefault(workspace, []).append(weakref.ref(self))
@@ -1074,6 +1082,12 @@ class Sessions:
 
         The branches stay: a delegate's work is in the store, and
         closing the helper that asked for it must not throw it away.
+
+        Once it returns, no worker is running, so the store can be
+        closed. A close while another is in flight waits for that one
+        to finish, except on a worker of this helper or on the loop its
+        async runs use, where waiting would block what the first close
+        is joining.
         """
         if self._loop is not None and _running_loop() is self._loop:
             if self._pending_runs():
@@ -1081,34 +1095,74 @@ class Sessions:
                     "an async runner's runs are still in flight on this loop, "
                     "and closing joins them: await sessions.aclose() instead"
                 )
-        with self._lock:
-            if self._closed:
-                return
-            self._closed = True
-            self._notify_locked()
-        self._unlist()
-        concurrent.futures.wait(self._pending_runs())
-        self._pool.shutdown(wait=True)
-        self._stop_beating.set()
-        self._close_children()
+        if not self._begin_close():
+            if not self._joins_this_thread():
+                self._close_done.wait()
+            return
+        try:
+            concurrent.futures.wait(self._pending_runs())
+            self._pool.shutdown(wait=True)
+            self._stop_beating.set()
+            self._close_children()
+        finally:
+            self._close_done.set()
 
     async def aclose(self) -> None:
         """:meth:`close`, from a coroutine: it awaits the runs in flight
-        rather than blocking the loop they run on."""
+        rather than blocking the loop they run on. A close in flight
+        elsewhere is awaited the same way."""
+        if not self._begin_close():
+            if not self._joins_this_task():
+                await asyncio.to_thread(self._close_done.wait)
+            return
+        try:
+            for future in self._pending_runs():
+                try:
+                    await asyncio.wrap_future(future)
+                except BaseException:  # noqa: BLE001 - closing waits, it does not judge
+                    pass
+            await asyncio.to_thread(self._pool.shutdown, wait=True)
+            self._stop_beating.set()
+            self._close_children()
+        finally:
+            self._close_done.set()
+
+    def _begin_close(self) -> bool:
+        """Mark the helper closed, ending every wait; ``False`` if a
+        close already did."""
         with self._lock:
             if self._closed:
-                return
+                return False
             self._closed = True
             self._notify_locked()
         self._unlist()
-        for future in self._pending_runs():
-            try:
-                await asyncio.wrap_future(future)
-            except BaseException:  # noqa: BLE001 - closing waits, it does not judge
-                pass
-        await asyncio.to_thread(self._pool.shutdown, wait=True)
-        self._stop_beating.set()
-        self._close_children()
+        return True
+
+    @contextmanager
+    def _as_worker(self) -> Iterator[None]:
+        """Mark the calling thread as one a close joins, while a run or
+        a landing is on it."""
+        was = getattr(self._worker, "active", False)
+        self._worker.active = True
+        try:
+            yield
+        finally:
+            self._worker.active = was
+
+    def _joins_this_thread(self) -> bool:
+        """Whether a close in flight joins the calling thread: one of
+        this helper's workers, or the loop its async runs use."""
+        if getattr(self._worker, "active", False):
+            return True
+        return self._loop is not None and _running_loop() is self._loop
+
+    def _joins_this_task(self) -> bool:
+        """Whether a close in flight joins the calling coroutine: a
+        worker's, or one of this helper's async runs."""
+        if getattr(self._worker, "active", False):
+            return True
+        with self._lock:
+            return asyncio.current_task() in self._tasks.values()
 
     def _pending_runs(self) -> list[Future]:
         """An async runner's runs not yet done."""
@@ -1829,7 +1883,8 @@ class Sessions:
         extra = self._extra(runner, base)
         try:
             try:
-                out = runner.run(name, task, budget=budget, **extra)
+                with self._as_worker():
+                    out = runner.run(name, task, budget=budget, **extra)
                 answer = out if isinstance(out, Answer) else Answer(text=str(out))
             except BaseException as exc:  # noqa: BLE001 - the job must resolve
                 answer = Answer(text=_error_text(exc), status="failed")
@@ -1899,7 +1954,8 @@ class Sessions:
         """Land the run's answer and announce it. Never raises: a failure
         to land is the answer plus what went wrong."""
         try:
-            settled = self._land(name, task, answer, token)
+            with self._as_worker():
+                settled = self._land(name, task, answer, token)
         except BaseException as exc:  # noqa: BLE001 - the landing must resolve
             settled = replace(
                 answer,
