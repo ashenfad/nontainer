@@ -153,6 +153,69 @@ def test_keep_after_the_sweep_is_refused(parent, store):
         assert sessions.list()[0].kept is False
 
 
+def test_a_keep_taken_back_puts_the_job_back_in_the_sweep(parent, store):
+    """A keep lasts until it is taken back, and taking it back is
+    dealing with the delegate: its idle time counts from then."""
+    with Sessions(parent, Scripted(store)) as sessions:
+        name = sessions.ask("write notes", wait=True).branch
+        sessions.keep(name)
+        age(sessions, name, 120)
+        assert sessions.sweep(idle=60, min_age=0) == []
+
+        job = sessions.keep(name, kept=False)
+        assert job.kept is False
+        assert sessions.list()[0].kept is False
+        assert sessions.sweep(idle=60, min_age=0) == []  # touched just now
+
+        age(sessions, name, 120)
+        assert sessions.sweep(idle=60, min_age=0) == [name]
+
+
+def test_taking_back_the_keep_of_a_swept_job_changes_nothing(parent, store):
+    """The branch is already gone, so there is no keep to take back:
+    the job comes back as it is, still expired."""
+    with Sessions(parent, Scripted(store)) as sessions:
+        name = sessions.ask("write notes", wait=True).branch
+        age(sessions, name, 120)
+        sessions.sweep(idle=60, min_age=0)
+
+        job = sessions.keep(name, kept=False)
+        assert job.status == "expired"
+        assert job.kept is False
+
+
+def test_a_spared_job_waits_for_the_next_sweep(parent, store):
+    """``spare`` holds a job back from one sweep without flagging it:
+    the next sweep that does not spare it takes it."""
+    with Sessions(parent, Scripted(store)) as sessions:
+        first = sessions.ask("one", name="beta", wait=True).branch
+        second = sessions.ask("two", name="alpha", wait=True).branch
+        for name in (first, second):
+            age(sessions, name, 120)
+
+        assert sessions.sweep(idle=60, min_age=0, spare=[first]) == [second]
+        assert first in store.sessions()
+        jobs = {job.name: job for job in sessions.list()}
+        assert jobs[first].status != "expired"
+        assert jobs[first].kept is False
+
+        assert sessions.sweep(idle=60, min_age=0) == [first]
+
+
+def test_spare_takes_a_name_as_the_agent_gave_it(parent, store):
+    """A job is spared by any spelling a verb takes: the name the agent
+    asked with as well as the scoped one, one name as well as a list,
+    and a name no job has is ignored."""
+    with Sessions(parent, Scripted(store)) as sessions:
+        name = sessions.ask("write notes", name="backend", wait=True).branch
+        assert name == "analyst.backend"
+        age(sessions, name, 120)
+
+        assert sessions.sweep(idle=60, min_age=0, spare=["backend", "nobody"]) == []
+        assert sessions.sweep(idle=60, min_age=0, spare="backend") == []
+        assert sessions.sweep(idle=60, min_age=0) == [name]
+
+
 def test_resuming_an_expired_job_is_refused(parent, store):
     """A resume needs the branch, and the branch is what the sweep
     took."""

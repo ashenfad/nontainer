@@ -35,9 +35,9 @@ sessions.outstanding() -> list[str]  # running, or answered and not yet collecte
 sessions.wait(timeout=None) -> list[str]   # blocks until an answer is waiting or none runs
 sessions.on_answer = fn              # fn(name, answer), once per recorded answer
 sessions.cancel(name) -> Job        # the answer is discarded; an async run is stopped
-sessions.keep(name) -> Job           # out of the retention sweep, for good
+sessions.keep(name, *, kept=True) -> Job   # out of the retention sweep; kept=False puts it back
 sessions.base(name) -> str | None    # the commit it was forked from
-sessions.sweep(idle, *, min_age=3600) -> list[str]   # the branches it took
+sessions.sweep(idle, *, min_age=3600, spare=()) -> list[str]   # the branches it took
 sessions.close()                     # joins the workers (a second close waits for the first); the branches stay
 sessions.closed -> bool              # close() has begun; a wait on it ends at once
 sessions.ledger -> LedgerStore       # where its jobs are kept (below)
@@ -308,6 +308,12 @@ sessions.sweep(idle=24 * 3600)        # beside store.clean(), on a timer
 It returns the names it took, sorted; `min_age` is `store.delete`'s
 grace period for the orphan commits a deleted branch leaves behind.
 
+`spare` names jobs this sweep leaves alone, spelled as any verb takes a
+job's name. It is for retention rules of the embedder's own (a
+delegate whose own delegates are still in use, say), where a `keep`
+would outlast the reason: the flag stays until `keep(name, kept=False)`
+takes it back, and on a shared ledger it survives restarts.
+
 It is a verb the embedder **schedules** — the `reap_idle` pattern —
 and nothing calls it on the way past: an `ask` or a `list` that swept
 would make one delegate's retention depend on how often another is
@@ -316,7 +322,7 @@ asked for.
 `Job.touched` is what it measures: when the caller last dealt with the
 job, set when the task is given and moved forward by `result` and
 `take()` (**touch on read**), by its answer's inbox note settling, and
-by `keep`. A delegate whose answer is read every turn is
+by `keep` either way. A delegate whose answer is read every turn is
 in use, however long ago its run ended — which is what an age measured
 from `finished` would get wrong.
 
