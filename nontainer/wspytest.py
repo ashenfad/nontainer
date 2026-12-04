@@ -310,6 +310,9 @@ class _Refusal:
     line: int
     why: str
     covers: tuple[str, ...] = ()
+    whole: bool = False
+    """Stands for a whole class: a selector naming anything inside it
+    picks the refusal, as it would have picked one of its tests."""
 
 
 def _refuse_function(node: Any, bound: bool) -> str | None:
@@ -379,41 +382,76 @@ def _mro(
     node: ast.ClassDef, classes: dict[str, ast.ClassDef]
 ) -> tuple[list[ast.ClassDef], list[str]]:
     """``(classes, unknown bases)``: the class and the bases this file
-    defines at top level, nearest first, and the source of every base
-    it does not (``object`` is no base)."""
-    chain: list[ast.ClassDef] = []
+    defines at top level, in Python's method resolution order (C3), and
+    the source of every base it does not define (``object`` is no
+    base). A member is looked up along the classes in that order, as
+    ``getattr`` looks it up on an instance.
+
+    Bases the file does not define are left out of the order; a class
+    with one is refused, so the order is never used for it. Where C3
+    has no answer, Python refuses to create the class, so the file
+    fails at import and the order is never used either: the classes
+    are then listed depth-first, which is enough to report from.
+    """
     unknown: list[str] = []
 
-    def visit(cls: ast.ClassDef) -> None:
-        if any(c is cls for c in chain):
-            return
-        chain.append(cls)
+    def linearize(cls: ast.ClassDef, path: tuple[str, ...]) -> list[ast.ClassDef]:
+        bases: list[ast.ClassDef] = []
         for base in cls.bases:
             if isinstance(base, ast.Name) and base.id == "object":
                 continue
-            if isinstance(base, ast.Name) and base.id in classes:
-                visit(classes[base.id])
+            if (
+                isinstance(base, ast.Name)
+                and base.id in classes
+                and base.id not in path
+            ):
+                bases.append(classes[base.id])
             else:
                 unknown.append(ast.unparse(base))
+        seqs = [linearize(b, (*path, b.name)) for b in bases] + [bases]
+        order = [cls]
+        while True:
+            seqs = [seq for seq in seqs if seq]
+            if not seqs:
+                return order
+            head = next(
+                (
+                    seq[0]
+                    for seq in seqs
+                    if not any(seq[0] in rest[1:] for rest in seqs)
+                ),
+                None,
+            )
+            if head is None:  # inconsistent: Python raises TypeError
+                for seq in seqs:
+                    order.extend(c for c in seq if c not in order)
+                return order
+            order.append(head)
+            seqs = [seq[1:] if seq[0] is head else seq for seq in seqs]
 
-    visit(node)
-    return chain, unknown
+    chain = linearize(node, (node.name,))
+    return chain, list(dict.fromkeys(unknown))
 
 
-def _hook_arity(chain: list[ast.ClassDef], hook: str) -> int:
-    """How pytest would call ``hook`` on an instance: -1 not defined, 0
-    with no argument, 1 with the test method."""
+def _hook(chain: list[ast.ClassDef], hook: str) -> Any:
+    """What ``hook`` resolves to on an instance: the first binding of
+    it along the MRO, or None."""
     for cls in chain:
         item = _body_names(cls).get(hook)
-        if item is None:
-            continue
-        if not isinstance(item, ast.FunctionDef):
-            return -1
-        args = item.args
-        bound = "staticmethod" not in _decorator_names(item)
-        params = [*args.posonlyargs, *args.args][1 if bound else 0 :]
-        return 1 if params or args.vararg else 0
-    return -1
+        if item is not None:
+            return item
+    return None
+
+
+def _hook_arity(item: Any) -> int:
+    """How pytest would call a method hook: -1 there is none, 0 with no
+    argument, 1 with the test method."""
+    if item is None:
+        return -1
+    args = item.args
+    bound = "staticmethod" not in _decorator_names(item)
+    params = [*args.posonlyargs, *args.args][1 if bound else 0 :]
+    return 1 if params or args.vararg else 0
 
 
 def _class_tests(
@@ -499,18 +537,40 @@ def _class_tests(
             for h in ("setup_class", "teardown_class")
             if any(h in _body_names(cls) for cls in chain)
         ]
+        method_hooks = {h: _hook(chain, h) for h in ("setup_method", "teardown_method")}
         if hooks:
             verb = "are" if len(hooks) > 1 else "is"
             why = (
                 f"{' and '.join(hooks)} {verb} not run here — build what the "
                 "tests share in setup_method, which runs before each test."
             )
+        elif bad := [
+            h
+            for h, item in method_hooks.items()
+            if item is not None and not isinstance(item, ast.FunctionDef)
+        ]:
+            # An async hook would return a coroutine nobody awaits, and a
+            # hook bound any other way has no signature to read: either
+            # way the tests would run without it.
+            hook = bad[0]
+            if isinstance(method_hooks[hook], ast.AsyncFunctionDef):
+                why = (
+                    f"async {hook} needs a plugin to await it, and there are "
+                    "no plugins here — make it synchronous."
+                )
+            else:
+                why = (
+                    f"{hook} is not a def in this file, so how to call it "
+                    f"cannot be read — define {hook} with def."
+                )
     if why is not None:
-        refused.append(_Refusal(prefix, node.lineno, why, tuple(covers) or (prefix,)))
+        refused.append(
+            _Refusal(prefix, node.lineno, why, tuple(covers) or (prefix,), whole=True)
+        )
         return
 
-    setup = _hook_arity(chain, "setup_method")
-    teardown = _hook_arity(chain, "teardown_method")
+    setup = _hook_arity(_hook(chain, "setup_method"))
+    teardown = _hook_arity(_hook(chain, "teardown_method"))
     for name, item in methods:
         decorators = _decorator_names(item)
         reason = _refuse_function(item, bound="staticmethod" not in decorators)
@@ -792,9 +852,9 @@ for nt__name, nt__cls, nt__fn, nt__setup, nt__teardown in nt__entries:
             "teardown": nt__down,
         }}
     )
-    if (nt__err is not None or nt__down is not None) and nt__budget:
-        nt__budget -= 1
-        if not nt__budget:
+    if nt__budget:
+        nt__budget -= (nt__err is not None) + (nt__down is not None)
+        if nt__budget <= 0:
             break
 if nt__entries and nt__module is None and nt__teardown_module is not None:
     try:
@@ -1228,7 +1288,13 @@ def run_options(ws: Any, options: Options, cwd: str | None = None) -> TestReport
         except SyntaxError:
             continue  # the run reports it as the collection error it is
         known = {t.name for t in runnable} | {c for r in refused for c in r.covers}
-        missing = sorted(p for p in pinned if not any(_pins(p, k) for k in known))
+        wholes = [r.name for r in refused if r.whole]
+        missing = sorted(
+            p
+            for p in pinned
+            if not any(_pins(p, k) for k in known)
+            and not any(_pins(p, w, whole=True) for w in wholes)
+        )
         if missing:
             defines = ", ".join(sorted(known)) or "no tests"
             return _usage_report(
@@ -1268,9 +1334,10 @@ def run_options(ws: Any, options: Options, cwd: str | None = None) -> TestReport
 
         selected = [t for t in runnable if _wanted(t.name, rel, names_by_file, options)]
         for refusal in refused:
-            if not any(
-                _wanted(name, rel, names_by_file, options)
-                for name in (refusal.name, *refusal.covers)
+            if not _wanted(
+                refusal.name, rel, names_by_file, options, whole=refusal.whole
+            ) and not any(
+                _wanted(name, rel, names_by_file, options) for name in refusal.covers
             ):
                 continue
             collected += 1
@@ -1387,8 +1454,11 @@ def run_options(ws: Any, options: Options, cwd: str | None = None) -> TestReport
                         when="teardown",
                     )
                 )
+            # Each phase that failed counts, as pytest counts each failed
+            # report: a test that fails and whose teardown also raises is
+            # two.
+            failures += (raw is not None) + (down is not None)
             if raw is not None or down is not None:
-                failures += 1
                 if options.maxfail and failures >= options.maxfail:
                     stopped = True
 
@@ -1426,26 +1496,30 @@ def _wanted(
     rel: str,
     names_by_file: dict[str, set[str]],
     options: Options,
+    *,
+    whole: bool = False,
 ) -> bool:
     """Whether one test survives the selectors: a ``path::name``
-    positional pins the name, and ``-k`` filters what is left."""
+    positional pins the name, and ``-k`` filters what is left.
+    ``whole`` is for a refusal standing for a whole class."""
     pinned = names_by_file.get(rel)
-    if pinned and not any(_pins(p, name) for p in pinned):
+    if pinned and not any(_pins(p, name, whole=whole) for p in pinned):
         return False
     if options.keyword and not _match_keyword(options.keyword, name):
         return False
     return True
 
 
-def _pins(selector: str, name: str) -> bool:
-    """Whether a ``path::`` selector picks the test id ``name``: the id
-    itself, a class that holds it (``TestScores`` picks
-    ``TestScores::test_limit``), or, for a refusal standing for a whole
-    class, a test inside that class."""
+def _pins(selector: str, name: str, *, whole: bool = False) -> bool:
+    """Whether a ``path::`` selector picks the id ``name``: the id
+    itself, or a class that holds it (``TestScores`` picks
+    ``TestScores::test_limit``). Only a class has anything below it, so
+    a selector below an id picks it only when ``whole`` says the id
+    stands for a whole class; below a test, it names nothing."""
     return (
         selector == name
         or name.startswith(selector + "::")
-        or selector.startswith(name + "::")
+        or (whole and selector.startswith(name + "::"))
     )
 
 
@@ -1706,7 +1780,8 @@ markers here: setup is the test's own code, written in the test.
 A class Test* runs as pytest runs it: a fresh instance per test, with
 setup_method before each and teardown_method after. A test class with
 an __init__, a base this file does not define, a unittest.TestCase
-base, or setup_class is reported as an error, not run.
+base, setup_class, or an async setup_method / teardown_method is
+reported as an error, not run.
 
 setup_module() and teardown_module() run once around a file's tests,
 setup_function and teardown_function around each top-level test

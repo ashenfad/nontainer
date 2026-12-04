@@ -92,9 +92,10 @@ runs it: a fresh instance per test, `setup_method` before it and
 asks for one. A method is named as pytest names it,
 `tests/test_scores.py::TestScores::test_limit`, and
 `tests/test_scores.py::TestScores` selects the whole class; `-k`
-matches the class name too. Tests a class inherits from a base in the
-same file run, inherited ones first, and a nested `class Test*` is a
-class of its own. A setup that raises is an error and the test does not
+matches the class name too. Tests and hooks a class inherits from a
+base in the same file resolve in Python's method resolution order, the
+inherited tests run first, and a nested `class Test*` is a class of its
+own. A setup that raises is an error and the test does not
 run; a teardown that raises is an error beside the test's own result. A
 class whose name does not start with `Test` is a helper, and its
 methods are not collected.
@@ -103,8 +104,9 @@ What pytest would run and this cannot is reported, once for the class,
 as an error naming why: a test class with an `__init__` (pytest cannot
 build it either, and warns), one deriving from a base the file does not
 define, since its tests and setup are out of sight, a
-`unittest.TestCase` under any name, and `setup_class` /
-`teardown_class`. A test class with no tests in it hides nothing and
+`unittest.TestCase` under any name, `setup_class` /
+`teardown_class`, and an `async` `setup_method` or `teardown_method`,
+which nothing here would await. A test class with no tests in it hides nothing and
 goes unremarked; `__test__ = False` in a class opts it out, as it does
 in pytest.
 
