@@ -213,6 +213,9 @@ decision = wake.next(inbox, *, answers_waiting=False)
 # Woken(notes)                answers or events alone: a woken turn, one of the
 #                             budget's (notes empty for answers_waiting alone)
 # Spent(notes, say)           budget gone; say is true once per refill
+text, notes = wake.take(inbox, decision)  # what is waiting, taken and settled
+                              # as the turn's own message; ("", []) for
+                              # Idle, Spent, or nothing left
 ```
 
 The rules: a message from the
@@ -225,13 +228,16 @@ whatever is pending, so the embedder calls `heard()` when the principal
 speaks after a stop. Deciding delivers nothing; the turn that follows
 does, opening with `turn.opening()`, which settles the notes with the
 turn. An embedder that sends the principal's words as the turn's own
-message instead takes everything pending first and sends all of it:
-`drain()`, then the answers and events among the notes rendered
-(`inbox.render(...)`) ahead of `Message.text`'s words, then `settle()`
-once the message is sent. `Message.text` alone carries only the
-principal's notes, and a delegate's answer drained beside them and not
-sent would be settled unread; notes left pending would be delivered
-again by the turn's first tool result. `refill=False` is for a principal that is not a person: every
+message instead calls `wake.take(inbox, decision)`: it drains what is
+pending and settles it at once, since the notes are the run's message
+and a retry keeps them, so neither the first tool result nor
+`begin_turn` brings them back. The text is the answers and events
+rendered as the inbox renders them, then the principal's words; a
+woken turn's is the rendered notes alone. It is built from what the
+drain got, which may not be the decision's notes when another process
+delivered some in between, and taking a principal note refills the
+budget as `heard()` does. `on_delivered` is not told: the embedder
+records the message it sends. `refill=False` is for a principal that is not a person: every
 turn counts, a principal's included, so nothing that keeps leaving
 notes keeps the loop going. `answers_waiting` counts answers outside
 the inbox, from a helper built without one.

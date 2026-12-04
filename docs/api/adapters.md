@@ -174,10 +174,12 @@ workspace set `Agent(retries=0)` and put the retries on the model
 retries one model call and keeps the turn's tool results.
 `tk.begin_turn` (a pre hook, once per attempt) re-queues notes
 delivered on a dropped attempt and warns once when agno restarts a
-run. So a woken turn that opens with `turn.opening()` settles those
-notes (`tk.inbox.settle()`) before the run starts: they are the run's
-own message, which a retry keeps, and `begin_turn` would otherwise put
-them back in the queue. `tk.end_turn` settles the notes — whether or not a `session_db`
+run. So notes sent as the run's own message are settled before it
+starts: a woken turn that opens with `turn.opening()` settles them
+(`tk.inbox.settle()`), and one that sends the principal's words takes
+them with `wake.take(inbox, decision)`
+([the wake policy](inbox.md#the-wake-policy)); otherwise `begin_turn`
+would put them back in the queue. `tk.end_turn` settles the notes — whether or not a `session_db`
 owns the commit. agno stops a cancelled run between steps and never
 interrupts a tool, so `test_app` asks for itself: it stops when the
 run that made the call is cancelled (`Agent.cancel_run`) or the
