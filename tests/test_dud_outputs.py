@@ -13,11 +13,12 @@ down too.
 from __future__ import annotations
 
 import json
+import os
 
 import pytest
 
 from nontainer.artifacts import renderer_failed_note
-from nontainer.dud_outputs import _CLAIM, _PROBLEMS, flatten
+from nontainer.dud_outputs import _CLAIM, _CWD, _PROBLEMS, flatten
 
 
 class _FakeFigure:
@@ -38,7 +39,17 @@ def test_a_non_dict_ui_is_left_alone(tmp_path):
     to a string has not asked for anything."""
     harvest = {"ui": "not a dict", "x": 1}
     assert flatten(harvest, str(tmp_path)) == set()
+    harvest.pop(_CWD)
     assert harvest == {"ui": "not a dict", "x": 1}
+
+
+def test_the_hook_reports_the_cwd_the_exec_ended_in(tmp_path, monkeypatch):
+    """It rides beside the bindings, under a name of the hook's own, and
+    it is never a name the hook says it consumed."""
+    monkeypatch.chdir(tmp_path)
+    harvest = {"x": 1, _CWD: "/forged"}
+    assert _CWD not in flatten(harvest, str(tmp_path))
+    assert harvest[_CWD] == os.getcwd()
 
 
 def test_only_ui_is_touched(tmp_path):

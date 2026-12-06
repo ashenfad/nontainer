@@ -92,7 +92,11 @@ class PythonResult:
     have returned. Always False for a call without a deadline."""
 
     cwd: str | None = None
-    """The directory the call ended in — see ``TerminalResult.cwd``."""
+    """The directory the call ended in — see ``TerminalResult.cwd``. On
+    dud the guest says where an ``os.chdir`` took it through its outputs
+    hook, which runs for an exec that succeeded and bound a name, and on
+    a VM rung only where the image carries nontainer. Any other call
+    reports the directory it started in."""
 
     def __bool__(self) -> bool:
         return self.error is None
