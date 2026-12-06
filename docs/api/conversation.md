@@ -212,12 +212,14 @@ with ws.turn(run_id, inbox=inbox, harness="mine") as turn:   # or async with
     turn.complete(body=run, record=...)  # or leave the block normally
 turn.bind(run_id)                        # once, for a loop that mints the id
 turn.run_id, turn.open                   # the run it names; whether it is still open
-turn.deliver(result) -> (text, notes)    # a tool result with its queued notes
+turn.deliver(result, *, vision=True) -> (text, notes)   # a tool result with its
+                                         # queued notes
 await turn.adeliver(result)              # the same, awaiting on_delivered
 turn.collect() -> list[Note]             # the notes alone, for a non-text result
-turn.opening() -> str | None             # a WOKEN turn's first message: what is
-                                         # waiting, rendered; None when nothing is
-await turn.aopening()                    # the same, awaiting on_delivered
+turn.opening(*, vision=True) -> str | None   # a WOKEN turn's first message: what
+                                         # is waiting, rendered; None when nothing is
+await turn.aopening(*, vision=True)      # the same, awaiting on_delivered
+turn.opened -> list[Note]                # the notes the opening delivered
 turn.interrupt(message, *, body=None, record=...)   # an error to resume from
 turn.end(status, *, body=None, record=..., message=None) -> str | None
 turn.status, turn.commit                 # how it ended; the commit it landed
@@ -251,7 +253,12 @@ next result, and a tool that raised delivers nothing. The inbox's
 `on_delivered` hears of each delivery. For a result that is not text
 (one carrying images), `turn.collect()` hands over the notes to attach
 yourself (`inbox.render(notes)`, and `inbox.restore(notes)` if they
-can't be).
+can't be). A note can carry images of its own (`note.images`, a
+detached `test_app` run's captures): the text names them, and the
+harness hands the model the images beside the result, or, for a woken
+turn, with the opening message, whose notes stay on `turn.opened`.
+`vision=False` is for a model that takes none: the text then says they
+were left out.
 
 A turn started for its delegates' answers or a queued note, rather than
 by a prompt, opens with `turn.opening()`: the notes are delivered from

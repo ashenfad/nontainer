@@ -54,7 +54,7 @@ from __future__ import annotations
 import logging
 import math
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import replace
 from typing import Any, Literal, NoReturn
 
@@ -108,8 +108,10 @@ def _hide_fc_schema_log() -> None:
 _hide_fc_schema_log()
 
 
-def _media_note(count: int) -> str:
-    """Provenance line for tool results that carry images.
+def _media_note(count: int, noted: int = 0) -> str:
+    """Provenance line for tool results that carry images: ``count`` of
+    the tool call's own, then ``noted`` that come with the notes
+    delivered on the result.
 
     agno can't put image blocks on a tool-role message (many chat APIs
     reject them), so it re-delivers tool media as a synthetic USER
@@ -117,7 +119,26 @@ def _media_note(count: int) -> str:
     that as the human sharing an image — mint-satyr thought "the user
     is showing me the report I generated". The tool result text lands
     immediately above that injected message, so it pre-claims
-    provenance."""
+    provenance. A note's images are claimed for the notes, whose frames
+    say who sent them."""
+    if noted and not count:
+        what = "the image" if noted == 1 else f"the {noted} images"
+        verb = "comes" if noted == 1 else "come"
+        return (
+            f"\n[{what} in the next message {verb} with the notes below, "
+            "not from this tool call]"
+        )
+    if noted:
+        own = (
+            "the first is this tool call's result"
+            if count == 1
+            else f"the first {count} are this tool call's results"
+        )
+        rest = "the last comes" if noted == 1 else f"the last {noted} come"
+        return (
+            f"\n[of the {count + noted} images in the next message, {own}, "
+            f"which the human did not send, and {rest} with the notes below]"
+        )
     if count == 1:
         return (
             "\n[the image in the next message is this tool call's "
@@ -141,6 +162,15 @@ def _tool_result(out: ToolOutput) -> ToolResult:
             for image in out.images
         ],
     )
+
+
+def agno_images(notes: Iterable[Note]) -> list[Image]:
+    """The images the notes carry, as agno media, in the order their
+    rendered text names them: for a woken turn's opening message
+    (``agent.run(turn.opening(), images=agno_images(turn.opened))``)."""
+    from ..inbox import note_images
+
+    return [Image(content=image.png, format="png") for image in note_images(notes)]
 
 
 def cut_off(note: str) -> str:
@@ -710,7 +740,7 @@ class WorkspaceTools(Toolkit):
 
     def _with_notes(self, result: Any, notes: "list[Note]") -> Any:
         """The tool's result with the rendered notes appended, keeping
-        whatever shape it had.
+        whatever shape it had, and the images the notes carry added.
 
         A ``ToolResult`` is copied with its text replaced rather than
         mutated, and everything else on it comes across untouched:
@@ -719,16 +749,35 @@ class WorkspaceTools(Toolkit):
         for. The copy carries fields by name rather than being rebuilt
         from a fixed list, so a field one agno version has and another
         does not is neither dropped nor demanded.
+
+        The notes' images go after the result's own, and the line that
+        claims the result's images (:func:`_media_note`) is rewritten to
+        count both; a plain-text result becomes a ``ToolResult`` to carry
+        them. For a model without vision they stay off, and the notes'
+        text says they were left out.
         """
-        rendered = self.inbox.render(notes)
+        rendered = self.inbox.render(notes, vision=self._vision)
+        noted = agno_images(notes) if self._vision else []
         if isinstance(result, ToolResult):
             content = result.content
             if not isinstance(content, str):
                 content = "" if content is None else str(content)
-            return result.model_copy(update={"content": content + rendered})
-        if isinstance(result, str):
-            return result + rendered
-        return str(result) + rendered
+            update: dict[str, Any] = {}
+            if noted:
+                own = list(result.images or [])
+                claim = _media_note(len(own)) if own else ""
+                if claim and content.endswith(claim):
+                    content = content[: -len(claim)]
+                content += _media_note(len(own), len(noted))
+                update["images"] = own + noted
+            update["content"] = content + rendered
+            return result.model_copy(update=update)
+        text = result if isinstance(result, str) else str(result)
+        if noted:
+            return ToolResult(
+                content=text + _media_note(0, len(noted)) + rendered, images=noted
+            )
+        return text + rendered
 
     def _attach(self, result: Any, notes: "list[Note]", function_name: str) -> Any:
         """:meth:`_with_notes`, or ``None`` when the notes could not be
@@ -861,27 +910,30 @@ class WorkspaceTools(Toolkit):
         Turn mode defers commits to the hook, so a crash mid-turn can
         lose that turn's staged work (kvgit staging is in-memory).
 
-        ``calls="fork"`` runs each ``terminal`` and ``run_python`` call
-        on a fork of the workspace, landed when the call ends, so the
+        ``calls="fork"`` runs each ``terminal``, ``run_python`` and
+        ``test_app`` call on a fork of the workspace, landed when the
+        call ends, so the
         workspace's lock is not held while it runs (see
         :class:`~nontainer.adapters.tools.Toolset`). Turn mode's calls
         don't commit, so they run in place either way.
 
-        ``call_table``: where the toolkit records its ``terminal`` and
-        ``run_python`` calls, for ``ws-ps`` and a host's stop button
+        ``call_table``: where the toolkit records its ``terminal``,
+        ``run_python`` and ``test_app`` calls, for ``ws-ps`` and a host's
+        stop button
         (:mod:`nontainer.calltable`): in memory unless given,
         ``store.calls(session)`` for one every process sees. The
         toolkit's :attr:`call_table`.
 
-        ``detach``: with ``calls="fork"``, a ``terminal`` or
-        ``run_python`` call comes back before it ends when a note from
+        ``detach``: with ``calls="fork"``, a ``terminal``,
+        ``run_python`` or ``test_app`` call comes back before it ends when a note from
         the person the agent works for has waited in ``tk.inbox`` for a
         grace window (``True``: ``DETACH_GRACE`` seconds; a number: that
         many): its result is a stand-in saying the call still runs, and
         :meth:`deliver` puts the note with it, so the agent answers at
         once. The call runs on and lands when it ends, and its end
-        arrives as a note in ``tk.inbox``, delivered with a later tool
-        result or waking the agent (:mod:`nontainer.wake`). See
+        arrives as a note in ``tk.inbox`` (a ``test_app`` run's with its
+        captures), delivered with a later tool result or waking the
+        agent (:mod:`nontainer.wake`). See
         :class:`~nontainer.adapters.tools.Toolset`.
 
         ``session_db``: a ``nontainer.adapters.agno_db.KvgitSessionDb``
@@ -912,6 +964,7 @@ class WorkspaceTools(Toolkit):
         embedder reads it between turns."""
         self._ws = workspace
         self.inbox = inbox if inbox is not None else Inbox()
+        self._vision = vision
         self._run_seen: str | None = None
         self._run_warned: str | None = None
         if session_db is not None:

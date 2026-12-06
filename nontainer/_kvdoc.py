@@ -15,6 +15,10 @@ every backend kvgit has (SQLite, PostgreSQL, memory).
 :class:`MemoryDocument` is the same contract in this process, under an
 ordinary lock.
 
+A body may carry blobs (:class:`Blobs`): raw bytes too large even for
+the body's JSON (a note's images), each under a key of its own, written
+with the body and removed with it.
+
 ``decide(state, read)`` gets a copy of the state to edit in place and
 ``read(ids)``, which reads bodies from inside the change; it returns
 ``(result, bodies added by id, ids removed)``. It may run more than
@@ -28,7 +32,8 @@ import json
 import random
 import threading
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass
 from typing import Any, Generic, TypeVar
 
 from .errors import WorkspaceError
@@ -42,6 +47,23 @@ CHANGE_ATTEMPTS = 50
 
 Read = Callable[[Iterable[str]], "dict[str, Any]"]
 Decide = Callable[[Any, Read], "tuple[Any, dict[str, Any], set[str]]"]
+
+
+@dataclass(frozen=True)
+class Blobs(Generic[B]):
+    """How a :class:`KvDocument` keeps the raw bytes a body carries
+    beside it: blob ``n`` of body ``id`` under ``prefix + dir + id + "/"
+    + n``. A directory of their own, not one under the body's key, since
+    an id may hold a ``/`` and another body's key would then be a blob's.
+    """
+
+    dir: str
+    of: Callable[[B], Sequence[bytes]]
+    """The blobs a body carries, in order."""
+    count: Callable[[bytes], int]
+    """How many blobs a stored body (its dumped bytes) carries."""
+    attach: Callable[[B, list[bytes]], B]
+    """A loaded body with its blobs put back, in order."""
 
 
 class MemoryDocument(Generic[S, B]):
@@ -85,8 +107,9 @@ class KvDocument(Generic[S, B]):
 
     ``encode``/``decode`` turn the state into bytes and back, and must
     be deterministic: a change that leaves the encoding as it was
-    writes nothing. ``dump``/``load`` do the same for a body. ``what``
-    names the document in an error.
+    writes nothing. ``dump``/``load`` do the same for a body. ``blobs``
+    keeps raw bytes a body carries under keys of their own, out of the
+    body's JSON. ``what`` names the document in an error.
     """
 
     def __init__(
@@ -101,6 +124,7 @@ class KvDocument(Generic[S, B]):
         dump: Callable[[B], bytes],
         load: Callable[[bytes], B],
         what: str,
+        blobs: "Blobs[B] | None" = None,
     ) -> None:
         self._kv = kv
         self._state_key = prefix + "state"
@@ -111,9 +135,14 @@ class KvDocument(Generic[S, B]):
         self._dump = dump
         self._load = load
         self._what = what
+        self._blobs = blobs
+        self._blob_prefix = prefix + blobs.dir if blobs is not None else ""
 
     def _body_key(self, body_id: str) -> str:
         return self._body_prefix + body_id
+
+    def _blob_keys(self, body_id: str, count: int) -> list[str]:
+        return [f"{self._blob_prefix}{body_id}/{n}" for n in range(count)]
 
     def _read(self) -> tuple[bytes | None, S]:
         raw = self._kv.get(self._state_key)
@@ -131,7 +160,23 @@ class KvDocument(Generic[S, B]):
         if not keys:
             return {}
         found = self._kv.get_many(list(keys))
-        return {keys[k]: self._load(raw) for k, raw in found.items() if raw is not None}
+        raws = {keys[k]: raw for k, raw in found.items() if raw is not None}
+        if self._blobs is None:
+            return {i: self._load(raw) for i, raw in raws.items()}
+        wanted = {
+            i: self._blob_keys(i, self._blobs.count(raw)) for i, raw in raws.items()
+        }
+        blob_keys = [k for ks in wanted.values() for k in ks]
+        blobs = self._kv.get_many(blob_keys) if blob_keys else {}
+        out: dict[str, B] = {}
+        for body_id, raw in raws.items():
+            held = [blobs.get(k) for k in wanted[body_id]]
+            # Blobs are written and removed with their body, so one
+            # missing means the body went between the two reads.
+            if any(blob is None for blob in held):
+                continue
+            out[body_id] = self._blobs.attach(self._load(raw), held)  # type: ignore[arg-type]
+        return out
 
     def change(self, decide: Decide) -> Any:
         for attempt in range(CHANGE_ATTEMPTS):
@@ -149,11 +194,25 @@ class KvDocument(Generic[S, B]):
             existing = (
                 self._kv.get_many([self._body_key(i) for i in added]) if added else {}
             )
+            removes = [self._body_key(i) for i in removed if i not in added]
             for body_id, body in added.items():
                 key = self._body_key(body_id)
                 expected[key] = existing.get(key)
                 writes[key] = self._dump(body)
-            removes = [self._body_key(i) for i in removed if i not in added]
+                if self._blobs is not None:
+                    held = list(self._blobs.of(body))
+                    keys = self._blob_keys(body_id, len(held))
+                    writes.update(zip(keys, held))
+                    old = existing.get(key)
+                    if old is not None:
+                        # The body this one replaces may have carried more.
+                        removes.extend(
+                            self._blob_keys(body_id, self._blobs.count(old))[
+                                len(held) :
+                            ]
+                        )
+            if self._blobs is not None:
+                removes.extend(self._removed_blobs(removed - added.keys()))
             if self._kv.cas_many(expected, writes, removes):
                 return result
             # Another writer landed between the read and the write. Back
@@ -165,6 +224,22 @@ class KvDocument(Generic[S, B]):
             f"call: {CHANGE_ATTEMPTS} attempts, each overtaken by another "
             "writer. Nothing was written."
         )
+
+    def _removed_blobs(self, removed: Iterable[str]) -> list[str]:
+        """The blob keys of bodies being removed, read off the bodies:
+        under the state's compare-and-swap, so a body read here is the
+        one the change removes."""
+        assert self._blobs is not None
+        keys = {self._body_key(i): i for i in removed}
+        if not keys:
+            return []
+        found = self._kv.get_many(list(keys))
+        return [
+            blob
+            for key, raw in found.items()
+            if raw is not None
+            for blob in self._blob_keys(keys[key], self._blobs.count(raw))
+        ]
 
 
 def compact_json(data: Any) -> bytes:

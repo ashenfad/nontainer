@@ -20,10 +20,12 @@ Toolset(
     inbox: Inbox | None = None,         # where a helper built from a runner
                                         # puts its answers, and what a
                                         # detachable call listens to
-    calls: "in_place" | "fork" = "in_place",  # fork: terminal and run_python
-                                        # run on a fork, landed when they end
-    call_table: CallTable | None = None,  # where terminal and run_python calls
-                                        # are recorded (in memory unless given)
+    calls: "in_place" | "fork" = "in_place",  # fork: terminal, run_python and
+                                        # test_app run on a fork, landed when
+                                        # they end
+    call_table: CallTable | None = None,  # where terminal, run_python and
+                                        # test_app calls are recorded (in
+                                        # memory unless given)
     detach: bool | float = False,       # True: a forked call comes back as a
                                         # stand-in once a principal note has
                                         # waited DETACH_GRACE (1.5) seconds
@@ -88,7 +90,8 @@ appends `PYTHON_UI_NOTE`; a host that renders artifacts should too. The
 result reports the artifacts a call saved either way.
 
 **Forked calls** (`calls="fork"`, `nontainer.calls`). Each `terminal`
-and `run_python` call runs in a scratch session at the workspace's head
+and `run_python` call, and each `test_app` run (below), runs in a
+scratch session at the workspace's head
 (`Store.scratch`: files, cache, the agent's ws-git state and a
 narrowed view as the commit holds them), and its change lands on the
 workspace as one commit under the call's own tool (`ws.land`). The log,
@@ -107,7 +110,8 @@ call's path; the next forked call and `ws.close()` wait for it.
   are committed first, under `{"tool": "fork", "call": tool}` at the
   start and `{"tool": "land", "call": tool}` at the land. The call sees
   them, and they keep its change off only by touching the same file or
-  cache key.
+  cache key. Writes the call leaves uncommitted on its fork (an app
+  request served there commits nothing itself) are part of its change.
 - `ws.runtime.interrupt()` reaches the forked call, and `ws.drain()`
   drains its runtime with the workspace's, as it does a finished call's
   whose processes were still ending (a supervised tree's grace) when it
@@ -142,16 +146,16 @@ Landing(commit, kept, reason, conflicts, killed)
 ```
 
 **The call table and `ws-ps`** (`nontainer.calltable`). Every
-`terminal` and `run_python` call the toolset runs is a row in its
-`call_table`: `t1`, `t2` and on, the tool, the first line of the
-command, when it started and ended, what became of it, and the result
+`terminal`, `run_python` and `test_app` call the toolset runs is a row
+in its `call_table`: `t1`, `t2` and on, the tool, the first line of the
+command (a `test_app` run's is a line naming its actions, `click #add,
+screenshot`), when it started and ended, what became of it, and the result
 the agent read. The workspace's `ws-ps` verb reads it, and a host's stop
 button calls it:
 
 ```
 ws-ps [-a | -n N]            the last 20 calls, the last N, or all kept
 ws-ps kill ID...             stop running calls
-ws-ps wait ID [--timeout S]  wait for a call to end (default 60 s)
 ws-ps out ID                 the result read for a call
 ```
 
@@ -162,8 +166,8 @@ ws-ps out ID                 the result read for a call
   stopped. A kill is too late once a forked call's change has begun to
   land.
 - `ws-ps` needs no workspace lock, and a forked call's `ws-ps` reads the
-  table of the workspace it runs for. It won't wait for or kill the call
-  running it. The toolset's fence runs an agent's calls one at a time,
+  table of the workspace it runs for. It won't kill the call running
+  it. The toolset's fence runs an agent's calls one at a time,
   so from the agent's own terminal `ws-ps` lists and reads back, and
   stopping is for the host or another process, except for a call that
   was detached (below), which runs beside the agent's later calls.
@@ -187,17 +191,28 @@ ws-ps out ID                 the result read for a call
   work is on a scratch session (`kept`, `lost`) until `sweep` deletes
   that session.
 
+**`test_app` as a call.** With `calls="fork"` and `apps` an
+`AppRuntime` over the workspace, a `test_app` run takes a fork as the
+other calls do, and an app runtime over the fork serves it: it tests the
+app as it stood when the run started, and the writes its requests make
+land when it ends. A kill (`ws-ps kill`, `table.kill`) stops the browser
+run and drops those writes; what a handler did to a host object (a
+`bind` test store) happened at once and stays. An interrupt of the
+workspace's runtime stops it as before. An embedder's own `apps` (one
+that forwards runs to a worker) can't be pointed at a fork, so its runs
+go in place, still rows in the table.
+
 **Detaching a call** (`detach=`). With `detach` set (it needs
-`calls="fork"` and an `inbox`), a `terminal` or `run_python` call that
-runs on a fork runs on a thread of its own while the toolset listens to
-the inbox. Once a `principal` note (the person the agent works for) has
+`calls="fork"` and an `inbox`), a `terminal`, `run_python` or
+`test_app` call that runs on a fork runs on a thread of its own while
+the toolset listens to the inbox. Once a `principal` note (the person the agent works for) has
 waited the grace window, the call comes back as a stand-in:
 
 ```
 [call t3 (run_python: import pandas …) is still running after 41 s. It goes
 on in the background, and its result arrives as a note when it ends: don't
-assume how it turns out. `ws-ps wait t3` waits for it; `ws-ps kill t3` stops
-it, and then nothing it changed is applied.]
+assume how it turns out. `ws-ps kill t3` stops it, and then nothing it
+changed is applied.]
 ```
 
 The adapter delivers the note with that result as it delivers any note,
@@ -213,17 +228,21 @@ so the agent answers the person at once instead of after the call.
   applies. Then it puts a `mechanism` note in the inbox, labelled
   `ws-ps` (`inbox.CALLS_LABEL`), saying how the call ended, with its
   result up to `END_INLINE` (2000) characters; `ws-ps out` prints the
-  rest. The note rides out with a later tool result, or wakes the agent
-  once its turn is over (`nontainer.wake`, within the wake budget).
+  rest. A detached `test_app` run's captures come with the note
+  (`Note.images`, labelled `capture 1` and on). The note rides out with
+  a later tool result, or wakes the agent once its turn is over
+  (`nontainer.wake`, within the wake budget).
 - The toolset's fence is let go when the stand-in returns, so the calls
   that follow run beside the detached one, each on its own fork. The
-  agent's own `ws-ps` can then wait for, read and stop it.
-- A call that runs in place never detaches: one naming `ws-git`, and
-  every call on a workspace that can't fork. `test_app`, `file_write`
-  and the rest run to their end as before.
-- The terminal and python descriptions say from the first request that
-  a call can come back still running, and how `ws-ps` waits for, reads
-  and stops one, so the tool list and descriptions don't change when a
+  agent's own `ws-ps` can then read and stop it.
+- A call that runs in place never detaches: one naming `ws-git`, a
+  `test_app` run through an embedder's own `apps`, and every call on a
+  workspace that can't fork. `file_write`, `file_edit`, `view_image` and
+  `sessions` run to their end as before.
+- The terminal, python and test_app descriptions say from the first
+  request that
+  a call can come back still running, and how `ws-ps` reads and stops
+  one, so the tool list and descriptions don't change when a
   call first detaches (which would break the prompt cache).
 - Calls of one round that run one after another each listen on their
   own: a call that starts after an earlier one's result has carried the
@@ -248,7 +267,7 @@ table.start(tool, command, *, fork=None) -> LiveCall   # record a call your own
 @dataclass(frozen=True)
 class Call:
     id: str                             # t1, t2 and on
-    tool: str                           # terminal, run_python
+    tool: str                           # terminal, run_python, test_app
     summary: str                        # the command's first line, cut short
     state: "running" | "done" | "kept" | "killed" | "failed" | "lost"
     started: float
@@ -363,6 +382,14 @@ tool result the delivery hook takes its landed answers
 `result` action reads an answer on demand, and no answer is handed over
 twice.
 
+**Notes with images** (a detached `test_app` run's captures) ride out
+with the tool result that delivers them: the images go after the
+result's own, a plain-text result becomes a `ToolResult` to carry them,
+and the line that claims a result's images for the tool call counts
+both. With `vision=False` they stay off, and the note's text says they
+were left out. A woken turn opens with them:
+`agent.run(turn.opening(), images=agno_images(turn.opened) or None)`.
+
 **Retry and cancel.** A failed or stopped run is an interrupt, not a
 rollback: the workspace keeps what it wrote. agno's run-level retry
 (`Agent(retries=N)`) rebuilds the run from the user message and forgets
@@ -380,8 +407,9 @@ them with `wake.take(inbox, decision)`
 would put them back in the queue. `tk.end_turn` settles the notes — whether or not a `session_db`
 owns the commit. agno stops a cancelled run between steps and never
 interrupts a tool, so `test_app` asks for itself: it stops when the
-run that made the call is cancelled (`Agent.cancel_run`) or the
-workspace's runtime is interrupted. `run_cancelled(fc)` returns that
+run that made the call is cancelled (`Agent.cancel_run`), the
+workspace's runtime is interrupted or the call is killed.
+`run_cancelled(fc)` returns that
 check (or `None` when there is no telling), for an embedder's own long
 tool that takes agno's `FunctionCall`.
 

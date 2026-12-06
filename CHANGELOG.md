@@ -8,17 +8,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## Unreleased
 
 ### Added
-- **`Toolset(calls="fork")` runs `terminal` and `run_python` on a fork and lands each call when it ends**, so the workspace's lock isn't held while a call runs; also on `WorkspaceTools` and `build_server`, with `nontainer.calls.run_forked` beneath.
-- **Every `terminal` and `run_python` call the toolset runs is recorded in a call table** (`nontainer.calltable`, `Toolset(call_table=)`): in memory by default, or `store.calls(session)` for one every process sees, which marks a call lost when its process dies and tells the agent.
-- **`ws-ps` lists, waits for, reads back and stops a session's calls**, and `CallTable.kill` is the host's stop button; a killed call on a fork lands nothing.
+- **`Toolset(calls="fork")` runs `terminal`, `run_python` and `test_app` on a fork and lands each call when it ends**, so the workspace's lock isn't held while a call runs; also on `WorkspaceTools` and `build_server`, with `nontainer.calls.run_forked` beneath.
+- **Every `terminal`, `run_python` and `test_app` call the toolset runs is recorded in a call table** (`nontainer.calltable`, `Toolset(call_table=)`): in memory by default, or `store.calls(session)` for one every process sees, which marks a call lost when its process dies and tells the agent.
+- **`ws-ps` lists, reads back and stops a session's calls**, and `CallTable.kill` is the host's stop button; a killed call on a fork lands nothing.
 - **`ws.runtime.interrupt()` and `drain()` reach a call running on a fork for the workspace**, and `drain()` a finished one whose processes are still ending; `ws.close()` waits for a running one to land.
-- **`Toolset(detach=True)` answers a person who speaks while a call runs**: once their note has waited a grace window, a forked `terminal` or `run_python` call comes back as a "still running" stand-in, runs on beside the calls that follow, and its end arrives as a `ws-ps` note; also on `WorkspaceTools`.
+- **`Toolset(detach=True)` answers a person who speaks while a call runs**: once their note has waited a grace window, a forked `terminal`, `run_python` or `test_app` call comes back as a "still running" stand-in, runs on beside the calls that follow, and its end arrives as a `ws-ps` note, a run's captures with it; also on `WorkspaceTools`.
+- **Notes can carry images** (`Note.images`, `inbox.put(images=[NoteImage(png, label)])`): the rendered text names them, the agno toolkit hands them to the model with the tool result that delivers them or a woken turn's opening (`agno_images(turn.opened)`), and a model without vision is told they were left out.
 - **`ws.terminal(cwd=)` and `ws.run_python(cwd=)` start a call in a directory**, and `result.cwd` says where it ended; the agent's `terminal` and `run_python` tools take the same `cwd` argument.
 
 ### Changed
 - **Breaking: nothing keeps a cwd between calls**: every `terminal` and `run_python` call, the agent's or an embedder's, starts at the workspace root or in its `cwd`, and a `cd` lasts for that call, so calls running side by side never race over one.
 - **Breaking: a reopen, a fork, a frozen read and `ws.land` start at the workspace root**: `land` moves files and cache only, and `provider.land(cwd=)`, `StateChanges.cwd`, `store.changes(root=)` and `LayoutMigration.cwd` are gone.
 - **Requires `monkeyfs>=0.3.0` and `sandtrap>=0.5.7`.** A `VirtualFS` keeps its cwd in memory, so a `chdir` writes nothing to the store.
+- **Storage: a shared inbox keeps a note's images under keys of their own** (`image/<id>/<n>`); 0.19.x reads such a note without them and leaves the keys behind when it forgets it.
 - **Storage: commits no longer hold a cwd**: the `__vfs_cwd__` key an older commit holds is ignored, and `migrate_layout` deletes `__cwd__` rather than moving it.
 - **Breaking: `test_app` returns its captures and writes nothing to the workspace**: `TestAppResult.captures` holds the PNGs (base64 in `to_dict()`), each failed request carries its handler's log, and `log=True` adds the run's whole log; `screenshot_sink`, `save_screenshots` and the `app/screenshots/` directory are gone.
 - **Breaking: the app runtime no longer writes `app/logs/api.log`**: `ws-curl` prints a request's handler log on stderr, any other dispatch sends it to `log_sink` or the `nontainer.apps` logger, and `dispatch(log=)` takes one request's log for the caller; `flush_log` is gone.

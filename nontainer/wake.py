@@ -155,7 +155,9 @@ class Wake:
         say, self._said = not self._said, True
         return Spent(waiting, say=say)
 
-    def take(self, inbox: Inbox | None, decision: Decision) -> tuple[str, list[Note]]:
+    def take(
+        self, inbox: Inbox | None, decision: Decision, *, vision: bool = True
+    ) -> tuple[str, list[Note]]:
         """Take what is waiting for a turn that sends it as its own
         message; returns the message's text and the notes taken.
 
@@ -180,6 +182,11 @@ class Wake:
         for answers outside the inbox (``answers_waiting``) takes nothing
         here either. Notes that cannot be rendered (a frame that raises)
         go back to the front of the queue and the error goes on.
+
+        The text names the images the notes carry, which the embedder
+        sends with the message (``note.images``); ``vision=False`` is for
+        a model that takes none, and the text then says they were left
+        out.
         """
         if inbox is None or not isinstance(decision, (Message, Woken)):
             return "", []
@@ -189,13 +196,18 @@ class Wake:
         others = [n for n in notes if n.kind != "principal"]
         principal = [n for n in notes if n.kind == "principal"]
         try:
-            rendered = inbox.render(others)
+            rendered = inbox.render(others, vision=vision)
         except BaseException:
             inbox.requeue(attempt=attempt)
             raise
         inbox.settle(attempt=attempt)
         if principal and self.refill:
             self.heard()
-        words = "\n\n".join(n.text for n in principal)
+        from .inbox import images_line
+
+        words = "\n\n".join(
+            "\n".join(part for part in (n.text, images_line(n, vision=vision)) if part)
+            for n in principal
+        )
         text = "\n\n".join(part for part in (rendered, words) if part)
         return text, others + principal

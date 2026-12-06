@@ -507,6 +507,99 @@ def test_delivery_keeps_a_tool_results_images():
     ws.close()
 
 
+_PNG = bytes.fromhex(
+    "89504e470d0a1a0a0000000d494844520000000100000001080200000090"
+    "7753de0000000c49444154089963f8cfc000000301010018dd8db0000000"
+    "0049454e44ae426082"
+)
+
+
+def test_a_notes_images_ride_out_on_a_text_result():
+    """A detached test_app run's captures come with the note telling of
+    its end; a plain-text result becomes a ToolResult to carry them, and
+    the text claims them for the notes, not the tool call."""
+    from agno.tools.function import ToolResult
+
+    from nontainer.inbox import NoteImage, split
+
+    ws = make_ws()
+    tk = WorkspaceTools(ws)
+    tk.inbox.put(
+        "Call t3 finished.",
+        kind="mechanism",
+        label="ws-ps",
+        images=[NoteImage(_PNG, "capture 1")],
+    )
+    out = call_through_agno(
+        tk.functions["terminal"].entrypoint, {"command": "echo hi"}, tk.deliver
+    )
+    result = out.result
+    assert isinstance(result, ToolResult)
+    assert [i.content for i in result.images] == [_PNG]
+    bare, notes = split(result.content)
+    assert bare.startswith("hi")
+    assert "[the image in the next message comes with the notes below" in bare
+    assert "[1 image (capture 1) comes with this note]" in notes
+    ws.close()
+
+
+def test_a_notes_images_follow_the_results_own():
+    from agno.tools.function import ToolResult
+
+    from nontainer.inbox import NoteImage, split
+
+    ws = make_ws()
+    ws.files.fs.write("/plot.png", _PNG)
+    tk = WorkspaceTools(ws)
+    tk.inbox.put("look", images=[NoteImage(_PNG + b"!", "sketch")])
+    out = call_through_agno(
+        tk.functions["view_image"].entrypoint, {"path": "/plot.png"}, tk.deliver
+    )
+    result = out.result
+    assert isinstance(result, ToolResult)
+    assert [i.content for i in result.images] == [_PNG, _PNG + b"!"]
+    bare, _ = split(result.content)
+    # One claim, counting both: the tool's own line is rewritten.
+    assert "this tool call's result" in bare and bare.count("next message") == 1
+    assert "of the 2 images in the next message, the first is" in bare
+    ws.close()
+
+
+def test_a_model_without_vision_is_told_a_notes_images_were_left_out():
+    from nontainer.inbox import NoteImage, split
+
+    ws = make_ws()
+    tk = WorkspaceTools(ws, vision=False)
+    tk.inbox.put("shot", images=[NoteImage(_PNG, "capture 1")])
+    out = call_through_agno(
+        tk.functions["terminal"].entrypoint, {"command": "echo hi"}, tk.deliver
+    )
+    assert isinstance(out.result, str)
+    _, notes = split(out.result)
+    assert "came with this note, left out because this model takes no images" in notes
+    ws.close()
+
+
+def test_a_woken_turn_opens_with_the_notes_images():
+    from nontainer.adapters.agno import agno_images
+    from nontainer.inbox import Inbox, NoteImage
+
+    ws = make_ws()
+    inbox = Inbox()
+    try:
+        inbox.put("ended", kind="mechanism", images=[NoteImage(_PNG, "capture 1")])
+        turn = ws.turn("run-1", inbox=inbox)
+        opening = turn.opening()
+        assert opening is not None and "[1 image (capture 1) comes" in opening
+        assert [i.content for i in agno_images(turn.opened)] == [_PNG]
+        turn.end("completed")
+        quiet = ws.turn("run-2", inbox=inbox)
+        assert quiet.opening() is None and quiet.opened == []
+        quiet.end("completed")
+    finally:
+        ws.close()
+
+
 def test_a_tool_result_whose_content_is_not_text_still_takes_the_notes():
     """``ToolResult.content`` is typed as text, but a result built
     past validation can carry ``None``; the note must ride out on it

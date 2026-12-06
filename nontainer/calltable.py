@@ -109,7 +109,8 @@ class Call:
     """``t1``, ``t2`` and on, unique within the session."""
 
     tool: str
-    """The tool that ran it: ``terminal`` or ``run_python``."""
+    """The tool that ran it: ``terminal``, ``run_python`` or
+    ``test_app``."""
 
     summary: str
     """The start of the command or code: its first line, cut short."""

@@ -157,12 +157,13 @@ def build_server(
     ``terminal_primer``/``python_primer`` append host guidance to the
     respective tool descriptions.
 
-    ``calls="fork"`` runs each ``terminal`` and ``run_python`` call on a
-    fork of the workspace, landed when the call ends (see
+    ``calls="fork"`` runs each ``terminal``, ``run_python`` and
+    ``test_app`` call on a fork of the workspace, landed when the call
+    ends (see
     :class:`~nontainer.adapters.tools.Toolset`).
 
-    ``call_table`` is where the server records its ``terminal`` and
-    ``run_python`` calls, for ``ws-ps`` (:mod:`nontainer.calltable`): in
+    ``call_table`` is where the server records its ``terminal``,
+    ``run_python`` and ``test_app`` calls, for ``ws-ps`` (:mod:`nontainer.calltable`): in
     memory unless given, ``store.calls(session)`` for one every process
     sees."""
     server = FastMCP(name)

@@ -267,16 +267,16 @@ speaks while it runs, it goes on in the background so you can answer
 them, and its result arrives later as a note. Don't assume how it turned
 out until then."""
 
-_WSPS_NOTE = """ In the terminal, `ws-ps` lists the calls, `ws-ps wait
-ID` waits for one, `ws-ps out ID` prints its result, and `ws-ps kill ID`
-stops it (nothing a stopped call changed is applied)."""
+_WSPS_NOTE = """ In the terminal, `ws-ps` lists the calls, `ws-ps out ID`
+prints one's result, and `ws-ps kill ID` stops it (nothing a stopped
+call changed is applied)."""
 
 
 def detach_note(*, wsps: bool) -> str:
     """What the terminal and python descriptions add when a call can be
     detached (``Toolset(detach=)``): that a call can come back still
-    running, and, where ``ws-ps`` is registered, how to wait for, read
-    and stop one. Said from the first request, so the descriptions don't
+    running, and, where ``ws-ps`` is registered, how to read and stop
+    one. Said from the first request, so the descriptions don't
     change when a call first detaches."""
     return _DETACH_NOTE + (_WSPS_NOTE if wsps else "")
 

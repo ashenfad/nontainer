@@ -25,15 +25,17 @@ calls take no fence: the helper serializes its own job table, and a
 the delegate runs.
 
 **Detaching.** With ``Toolset(detach=True)`` (which needs
-``calls="fork"`` and an inbox), a ``terminal`` or ``run_python`` call
-that runs on a fork listens to the inbox while it runs. Once a note from
+``calls="fork"`` and an inbox), a ``terminal``, ``run_python`` or
+``test_app`` call that runs on a fork listens to the inbox while it
+runs. Once a note from
 the person the agent works for (a ``principal`` note) has waited a
 grace window (:data:`DETACH_GRACE`), the call returns a stand-in that
 says it still runs, the adapter delivers the note with it, and the agent
 can answer at once. The call goes on in the background, lands its change
 when it ends as any forked call does (or keeps it on its scratch session
 when it no longer applies), and puts a ``mechanism`` note in the inbox
-saying how it ended, with its result. The fence is let go when the
+saying how it ended, with its result and the images it returned. The
+fence is let go when the
 stand-in returns, so the calls that follow run beside it. With nobody
 speaking, nothing changes: every call returns its own result.
 """
@@ -66,6 +68,7 @@ from .render import (
 if TYPE_CHECKING:
     from ..calls import Landing
     from ..calltable import CallState, CallTable, LiveCall
+    from ..inbox import NoteImage
 
 __all__ = ["DETACH_GRACE", "Tool", "ToolImage", "ToolOutput", "Toolset"]
 
@@ -101,6 +104,9 @@ class ToolImage:
     """``png``, ``jpeg``, ``gif`` or ``webp``."""
     source: str | None = None
     """The workspace path the image was read from, when it was."""
+    label: str | None = None
+    """What the call's text calls the image (``capture 2``), when it
+    names it."""
 
 
 @dataclass(frozen=True)
@@ -141,16 +147,22 @@ class Tool:
 
 
 def _stopped_by_interrupt(
-    workspace: Workspace, cancelled: Callable[[], bool] | None
+    workspace: Workspace,
+    cancelled: Callable[[], bool] | None,
+    *,
+    since: int | None = None,
 ) -> Callable[[], bool] | None:
     """``cancelled``, also answering true once the workspace's runtime
-    has been interrupted since now. Counted from here, before the call
-    waits for the toolset's lock, so a stop that comes while the call
-    waits behind another still stops it."""
+    has been interrupted since now, or since its ``since``th interrupt.
+    Counted from here, before the call waits for the toolset's lock, so
+    a stop that comes while the call waits behind another still stops
+    it."""
     runtime = workspace.runtime
     start = getattr(runtime, "interrupts", None)
     if start is None:
         return cancelled
+    if since is not None:
+        start = since
 
     def stopped() -> bool:
         if runtime.interrupts != start:
@@ -158,6 +170,46 @@ def _stopped_by_interrupt(
         return cancelled is not None and bool(cancelled())
 
     return stopped
+
+
+#: The words of a test_app action, in the order the summary of an action
+#: holding more than one names them.
+_ACTION_VERBS = (
+    "goto",
+    "click",
+    "type",
+    "select",
+    "press",
+    "read",
+    "eval",
+    "assert",
+    "screenshot",
+    "wait",
+)
+
+#: The most of an action's argument the summary of a test_app run shows.
+_ACTION_ARG = 24
+
+
+def _actions_summary(actions: list[dict[str, Any]]) -> str:
+    """A test_app run as one line for its call-table row: each action's
+    verb and the start of its argument (``click #add, screenshot``)."""
+    parts = []
+    for action in actions:
+        verb = next((v for v in _ACTION_VERBS if v in action), None)
+        if verb is None:
+            verb = next(iter(action), "?")
+        arg = action.get(verb)
+        if isinstance(arg, list) and arg:
+            arg = arg[0]
+        if arg is True or arg is None or isinstance(arg, (dict, list)):
+            parts.append(str(verb))
+            continue
+        text = " ".join(str(arg).split())
+        if len(text) > _ACTION_ARG:
+            text = text[: _ACTION_ARG - 1].rstrip() + "…"
+        parts.append(f"{verb} {text}")
+    return ", ".join(parts) or "(no actions)"
 
 
 def _takes(apps: Any, name: str) -> bool:
@@ -261,10 +313,23 @@ def _stand_in(call_id: str, tool: str, command: str, elapsed: float, wsps: bool)
     )
     if wsps:
         text += (
-            f" `ws-ps wait {call_id}` waits for it; `ws-ps kill {call_id}` stops "
-            "it, and then nothing it changed is applied."
+            f" `ws-ps kill {call_id}` stops it, and then nothing it changed is applied."
         )
     return text + "]"
+
+
+def _note_images(out: ToolOutput | None) -> "tuple[NoteImage, ...]":
+    """The images a detached call returned, for the note telling of its
+    end, labelled as its text names them."""
+    from ..inbox import NoteImage
+
+    if out is None:
+        return ()
+    return tuple(
+        NoteImage(image.data, image.label or image.source or "")
+        for image in out.images
+        if image.format == "png"
+    )
 
 
 def _end_text(
@@ -445,8 +510,10 @@ class Toolset:
     ``inbox`` is the one a helper built from a runner puts its answers
     into as they land (``Sessions(inbox=)``).
 
-    ``calls="fork"`` runs each ``terminal`` and ``run_python`` call on a
-    fork of the workspace and lands its change when the call ends (see
+    ``calls="fork"`` runs each ``terminal`` and ``run_python`` call,
+    and each ``test_app`` run where ``apps`` is an ``AppRuntime`` over
+    this workspace, on a fork of the workspace and lands its change when
+    the call ends (see
     :mod:`nontainer.calls`), so the workspace's lock is held only to
     start and to land a call, not for as long as it runs. A call whose
     change no longer applies when it ends is not applied; its result
@@ -454,23 +521,23 @@ class Toolset:
     workspace that can't fork its calls, and a terminal command that
     names ``ws-git``, run in place as with the default ``"in_place"``.
 
-    Every ``terminal`` and ``run_python`` call is recorded in
-    ``call_table`` (:mod:`nontainer.calltable`; in memory unless given,
-    ``store.calls(session)`` for one every process sees), as the
+    Every ``terminal``, ``run_python`` and ``test_app`` call is recorded
+    in ``call_table`` (:mod:`nontainer.calltable`; in memory unless
+    given, ``store.calls(session)`` for one every process sees), as the
     :attr:`call_table` the workspace's ``ws-ps`` verb reads and a host's
     stop button calls. A killed call's result says it was stopped; one
     that ran on a fork lands nothing.
 
-    ``detach`` lets a ``terminal`` or ``run_python`` call that runs on a
-    fork come back before it ends, when a ``principal`` note waits in
-    ``inbox``: ``True`` once the note has waited :data:`DETACH_GRACE`
-    seconds, a number for another grace window. The call returns a
-    stand-in, runs on, and puts a note in ``inbox`` saying how it ended
-    (see the module's docstring). It needs ``calls="fork"``, since a
-    call in place holds the workspace until it ends, and an ``inbox``.
-    The terminal and python descriptions then tell the agent that a call
-    can come back still running, and how ``ws-ps`` waits for, reads and
-    stops one.
+    ``detach`` lets a ``terminal``, ``run_python`` or ``test_app`` call
+    that runs on a fork come back before it ends, when a ``principal``
+    note waits in ``inbox``: ``True`` once the note has waited
+    :data:`DETACH_GRACE` seconds, a number for another grace window. The
+    call returns a stand-in, runs on, and puts a note in ``inbox`` saying
+    how it ended (see the module's docstring). It needs
+    ``calls="fork"``, since a call in place holds the workspace until it
+    ends, and an ``inbox``. The terminal, python and test_app
+    descriptions then tell the agent that a call can come back still
+    running, and how ``ws-ps`` reads and stops one.
     """
 
     def __init__(
@@ -555,9 +622,11 @@ class Toolset:
             if self.split:
                 descriptions["run_python"] += note
         if apps is not None:
-            from .render import test_app_description
+            from .render import detach_note, test_app_description
 
             descriptions["test_app"] = test_app_description(workspace)
+            if grace is not None and self._apps_fork():
+                descriptions["test_app"] += detach_note(wsps=self._wsps)
         if self.sessions is not None:
             from .render import SESSIONS_DESCRIPTION
 
@@ -732,6 +801,7 @@ class Toolset:
                 id=f"call-{live.id}-end.{self.call_table.owner}",
                 kind="mechanism",
                 label=CALLS_LABEL,
+                images=_note_images(out),
             )
         except Exception:  # noqa: BLE001 - the call's end is in the call table
             _logger.warning(
@@ -880,17 +950,29 @@ class Toolset:
 
         ``actions``, ``viewport`` and ``bind`` may each arrive as JSON
         strings, and ``log`` as ``"true"``; they are coerced before
-        anything runs. ``log`` adds the run's whole log to the text. ``cancelled`` is
-        the harness's, never the model's: asked while the run goes, a
-        true answer stops it, and the call returns once the run's page
-        is closed and its requests are answered. It must answer promptly
-        (see ``DriveSpec.cancelled``).
+        anything runs. ``log`` adds the run's whole log to the text.
+        ``cancelled`` is the harness's, never the model's: asked while
+        the run goes, a true answer stops it, and the call returns once
+        the run's page is closed and its requests are answered. It must
+        answer promptly (see ``DriveSpec.cancelled``).
+
+        A run is a call in the call table, as ``terminal`` and
+        ``run_python`` are: ``ws-ps`` lists it, prints its result and
+        stops it. With ``calls="fork"`` and ``apps`` an ``AppRuntime``
+        over this workspace, it runs on a fork, against an app runtime
+        over the fork: it tests the app as it was when the run started,
+        the writes its requests make land when it ends, and with
+        ``detach`` it can come back still running, its captures arriving
+        with the note telling of its end. What a handler does to a host
+        object (a ``bind`` test store) happens at once, and a kill does
+        not take it back. An embedder's own ``apps`` runs in place.
 
         The run also stops when the workspace's runtime is interrupted
         after the call began (``ws.runtime.interrupt()``), which is how a
-        host stops the turn a tool call is running in. An interrupt stops
-        sandboxed code, and a browser run is none, so the run watches
-        ``Runtime.interrupts`` for it."""
+        host stops the turn a tool call is running in, and when the call
+        is killed. An interrupt stops sandboxed code, and a browser run
+        is none, so the run watches ``Runtime.interrupts`` for it: the
+        workspace's, and on a fork the fork's, which a kill interrupts."""
         from ..apps import render_test_app
         from ..apps.testapp import (
             coerce_actions,
@@ -911,20 +993,63 @@ class Toolset:
             log = coerce_log(log)
         except ValueError as e:
             return ToolOutput(f"test_app failed: {e}", is_error=True)
-        extra: dict[str, Any] = {}
-        if stopped is not None and _takes(self.apps, "cancelled"):
-            extra["cancelled"] = stopped
-        if log and _takes(self.apps, "log"):
-            extra["log"] = True
-        with self.lock:
+
+        def work(ws: Workspace) -> Any:
+            apps, stop = self.apps, stopped
+            if ws is not self.workspace:
+                from ..apps import AppRuntime
+
+                apps = AppRuntime(ws, self.apps.config)
+                # The fork's runtime is this call's alone, so every
+                # interrupt it has had is one for this call: a kill's.
+                stop = _stopped_by_interrupt(ws, stopped, since=0)
+            extra: dict[str, Any] = {}
+            if stop is not None and _takes(apps, "cancelled"):
+                extra["cancelled"] = stop
+            if log and _takes(apps, "log"):
+                extra["log"] = True
             try:
-                result = self.apps.test_app(
-                    actions, viewport=viewport, bind=binding, **extra
-                )
+                return apps.test_app(actions, viewport=viewport, bind=binding, **extra)
             except ValueError as e:
-                return ToolOutput(f"test_app failed: {e}", is_error=True)
-        shots = tuple(ToolImage(c.png, "png") for c in result.captures)
-        return ToolOutput(render_test_app(result), images=shots, is_error=not result.ok)
+                return f"test_app failed: {e}"
+
+        def render(
+            result: Any, landing: "Landing | None", live: "LiveCall"
+        ) -> ToolOutput:
+            note = _landing_note(landing, live)
+            if isinstance(result, str):
+                return ToolOutput(result + note, is_error=True)
+            shots = tuple(
+                ToolImage(c.png, "png", label=f"capture {n}")
+                for n, c in enumerate(result.captures, 1)
+            )
+            return ToolOutput(
+                render_test_app(result) + note,
+                images=shots,
+                is_error=not result.ok or bool(note),
+            )
+
+        return self._call(
+            "test_app",
+            _actions_summary(actions),
+            work,
+            render,
+            in_place=not self._apps_fork(),
+        )
+
+    def _apps_fork(self) -> bool:
+        """Whether ``test_app`` can run on a fork: ``apps`` is an
+        ``AppRuntime`` serving this workspace, so one over the fork
+        serves the same app. An embedder's own ``apps`` (one that
+        forwards runs to a worker) can't be pointed at a fork."""
+        from ..apps import AppRuntime
+
+        apps = self.apps
+        return (
+            isinstance(apps, AppRuntime)
+            and apps.workspace is self.workspace
+            and not apps.frozen
+        )
 
     def sessions_action(
         self,

@@ -24,10 +24,12 @@ from kvgit.kv.memory import Memory
 
 from nontainer.errors import NotSupportedError
 from nontainer.inbox import (
+    KEY_PREFIX,
     Inbox,
     InboxStore,
     KvInboxStore,
     MemoryInboxStore,
+    NoteImage,
 )
 from nontainer.protocol import Answer
 from nontainer.store import Store
@@ -359,6 +361,75 @@ def test_a_note_keeps_its_fields_and_answer(open_inbox):
     assert got == put
     assert got.answer == answer
     assert got.created == put.created
+
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"pixels" * 16
+
+
+def test_a_note_keeps_its_images(open_inbox):
+    a, b = open_inbox(), open_inbox()
+    images = (NoteImage(PNG, "capture 1"), NoteImage(PNG + b"2", "capture 2"))
+    put = a.put("it ended", kind="mechanism", label="ws-ps", images=images)
+    got = b.pending()[0]
+    assert got.images == images
+    assert got == put
+
+
+def test_a_retried_put_must_carry_the_same_images(open_inbox):
+    inbox = open_inbox()
+    inbox.put("shot", id="m-1", images=[NoteImage(PNG, "capture 1")])
+    again = inbox.put("shot", id="m-1", images=[NoteImage(PNG, "capture 1")])
+    assert again.images == (NoteImage(PNG, "capture 1"),)
+    with pytest.raises(ValueError, match="images"):
+        inbox.put("shot", id="m-1", images=[NoteImage(PNG + b"!", "capture 1")])
+
+
+def test_a_note_image_is_png_bytes(open_inbox):
+    with pytest.raises(ValueError, match="NoteImage"):
+        open_inbox().put("shot", images=["capture-1.png"])
+
+
+def test_notes_whose_ids_nest_keep_their_own_images(open_inbox):
+    """Image keys sit in a directory of their own, so an id holding a
+    ``/`` never lands on another note's image."""
+    inbox = open_inbox()
+    inbox.put("outer", id="x", images=[NoteImage(PNG, "outer")])
+    inbox.put("inner", id="x/0", images=[NoteImage(PNG + b"i", "inner")])
+    got = {n.id: n.images for n in inbox.pending()}
+    assert got == {
+        "x": (NoteImage(PNG, "outer"),),
+        "x/0": (NoteImage(PNG + b"i", "inner"),),
+    }
+
+
+def test_a_shared_inbox_keeps_images_out_of_its_state_and_bodies():
+    kv = Memory()
+    inbox = Inbox(store=KvInboxStore(kv, "s"))
+    inbox.put("shot", images=[NoteImage(PNG, "capture 1"), NoteImage(PNG, "capture 2")])
+    prefix = f"{KEY_PREFIX}s/"
+    images = sorted(kv.keys(prefix + "image/"))
+    assert len(images) == 2 and all(kv.get(k) == PNG for k in images)
+    assert PNG not in kv.get(prefix + "state")
+    (body,) = kv.keys(prefix + "note/")
+    assert PNG not in kv.get(body)
+    # A minted note is forgotten as it settles, its images with it.
+    inbox.drain()
+    inbox.settle()
+    assert list(kv.keys(prefix + "image/")) == []
+    assert list(kv.keys(prefix + "note/")) == []
+
+
+def test_a_note_put_again_under_a_forgotten_id_drops_the_old_images():
+    kv = Memory()
+    inbox = Inbox(store=KvInboxStore(kv, "s"), settled_ttl=60)
+    two = [NoteImage(PNG, "capture 1"), NoteImage(PNG, "capture 2")]
+    inbox.put("first run", id="run", images=two)
+    inbox.drain()
+    inbox.settle()
+    inbox.settled_ttl = 0  # the settled row is forgotten by the next put
+    inbox.put("second run", id="run", images=[NoteImage(PNG + b"2", "capture 1")])
+    assert len(list(kv.keys(f"{KEY_PREFIX}s/image/"))) == 1
+    assert inbox.pending()[0].images == (NoteImage(PNG + b"2", "capture 1"),)
 
 
 class _GapStore(MemoryInboxStore):

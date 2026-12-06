@@ -220,8 +220,7 @@ def test_ws_ps_limits_its_listing(ws):
         ("ws-ps bogus", "unknown subcommand"),
         ("ws-ps -n", "-n needs a number"),
         ("ws-ps kill", "kill needs a call id"),
-        ("ws-ps wait t1 t2", "wait takes one call id"),
-        ("ws-ps wait t1 --timeout soon", "--timeout needs seconds"),
+        ("ws-ps wait t1", "unknown subcommand"),
         ("ws-ps out", "out takes one call id"),
     ],
 )
@@ -235,11 +234,9 @@ def test_ws_ps_names_a_call_it_does_not_keep(ws):
     assert out.is_error and "no call 't99'" in out.text
 
 
-def test_ws_ps_will_not_wait_for_or_kill_itself(ws):
+def test_ws_ps_will_not_kill_itself(ws):
     toolset = Toolset(ws, calls="fork")
-    out = toolset.terminal("ws-ps wait t1")
-    assert out.is_error and "that is this call" in out.text
-    out = toolset.terminal("ws-ps kill t2")
+    out = toolset.terminal("ws-ps kill t1")
     assert out.is_error and "that is this call" in out.text
 
 
@@ -252,7 +249,6 @@ def test_ws_ps_says_when_a_call_has_ended(ws):
     toolset = Toolset(ws)
     toolset.terminal("true")
     assert "already ended (done)" in toolset.terminal("ws-ps kill t1").text
-    assert "t1: done after" in toolset.terminal("ws-ps wait t1").text
 
 
 def test_ws_ps_without_a_table_says_so(store):
