@@ -210,8 +210,10 @@ lock, so a host that interrupts only while the lock is taken should
 interrupt once whenever it stops a turn with a call in flight.
 
 A call the toolset runs on a fork for this workspace
-(`Toolset(calls="fork")`) is interrupted too, in the fork's runtime.
-That call doesn't hold this workspace's lock either.
+(`Toolset(calls="fork")`) is interrupted too, in the fork's runtime,
+and `rt.drain()` drains that runtime as well, answering the less
+certain of the two results. That call doesn't hold this workspace's
+lock either.
 
 **`rt.drain(timeout=10.0)`** closes the runtime, then waits for
 confirmation that every process its execution started is gone, for a

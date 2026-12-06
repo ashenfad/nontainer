@@ -423,6 +423,10 @@ class Workspace:
         # (nontainer.calls).
         self._state_alias: tuple[str, str] | None = None
         self._settling: list[threading.Thread] = []
+        # Forked calls running for this workspace, which land on it when
+        # they end: close() waits until there are none.
+        self._calls_running = 0
+        self._calls_idle = threading.Condition()
         # Where the cwd lives. Where the filesystem owns the cwd key
         # (kvgit's VirtualFS) it is that key, and a mount or attachment
         # composition keeps its cwd under the same key through
@@ -2959,9 +2963,15 @@ class Workspace:
     # ------------------------------------------------------------------
 
     def close(self) -> None:
-        # Forked calls' scratch sessions still closing and being deleted
-        # go first: they go through this workspace's store, which may be
-        # closed below.
+        # A forked call still running lands on this workspace when it
+        # ends, as a call running in place commits before close() gets
+        # the lock, so it is waited out the same way (drain() ends it
+        # first). Then its scratch session, closing and being deleted
+        # through this workspace's store, which may be closed below.
+        idle = getattr(self, "_calls_idle", None)
+        if idle is not None:
+            with idle:
+                idle.wait_for(lambda: self._calls_running == 0)
         for settling in list(getattr(self, "_settling", ())):
             settling.join(timeout=60)
         with self._lock:  # don't close the provider mid-call
@@ -2995,8 +3005,10 @@ class Workspace:
         holds the lock :meth:`close` takes, so closing first would wait
         that call out, however long it is stuck. Draining first ends it
         with its worker, and the close then finds the lock free once the
-        call has returned its error. Safe to call again, and after
-        :meth:`close`.
+        call has returned its error. A call running on a fork for this
+        workspace (``Toolset(calls="fork")``) is drained the same way,
+        and the close waits for it to land. Safe to call again, and
+        after :meth:`close`.
         """
         try:
             return self._runtime.drain(timeout)
