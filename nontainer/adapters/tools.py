@@ -403,7 +403,12 @@ class Toolset:
                 return value, landing, live
             return run_in_place(ws, work, live=live), None, live
         except BaseException as e:
-            live.finish("failed", output=f"{type(e).__name__}: {e}", error=True)
+            try:
+                live.finish("failed", output=f"{type(e).__name__}: {e}", error=True)
+            except Exception:  # noqa: BLE001 - the call's own error is the one to raise
+                _logger.warning(
+                    "tools: recording call %s's failure failed", live.id, exc_info=True
+                )
             raise
 
     def terminal(self, command: str) -> ToolOutput:
