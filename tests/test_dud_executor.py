@@ -1885,8 +1885,10 @@ def test_a_namespace_grant_installs_only_its_owning_distribution(monkeypatch, tm
     import types
     from importlib import metadata
 
+    from nontainer import executor_dud
     from nontainer.executor_dud import _packages_from_grants
 
+    monkeypatch.setattr(executor_dud, "_dists_by_module_cache", None)
     owned = tmp_path / "ns" / "storage" / "__init__.py"
     owned.parent.mkdir(parents=True)
     owned.write_text("")
@@ -1915,6 +1917,60 @@ def test_a_namespace_grant_installs_only_its_owning_distribution(monkeypatch, tm
     monkeypatch.setattr(metadata, "version", lambda name: "9.9")
 
     assert _packages_from_grants([module]) == ["ns-storage==9.9"]
+
+
+def _count_distribution_scans(monkeypatch, result=None):
+    """Patch the distribution scan to count its calls; return the count."""
+    from importlib import metadata
+
+    from nontainer import executor_dud
+
+    monkeypatch.setattr(executor_dud, "_dists_by_module_cache", None)
+    real = metadata.packages_distributions
+    calls = []
+
+    def scan():
+        calls.append(1)
+        return real() if result is None else result
+
+    monkeypatch.setattr(metadata, "packages_distributions", scan)
+    return calls
+
+
+def test_an_open_without_package_grants_reads_no_distributions(monkeypatch):
+    """Only a grant outside the standard library needs the distribution
+    map, so an executor open with none skips the scan."""
+    calls = _count_distribution_scans(monkeypatch)
+    assert DudExecutor(backend="vfkit")._prepare_config(_cfg(modules=[json])) == []
+    assert DudExecutor(backend="vfkit")._prepare_config(_cfg()) == []
+    assert calls == []
+
+
+def test_the_distribution_map_is_read_once_per_process(monkeypatch):
+    calls = _count_distribution_scans(monkeypatch)
+    for _ in range(3):
+        packages = DudExecutor(backend="vfkit")._prepare_config(_cfg(modules=[pytest]))
+        assert packages and packages[0].startswith("pytest==")
+    assert calls == [1]
+
+
+def test_a_module_missing_from_the_map_rebuilds_it_once(monkeypatch):
+    """A module installed after the map was built is found on a rebuild;
+    one with no distribution at all is still refused."""
+    import types
+
+    from nontainer import executor_dud
+    from nontainer.errors import NotSupportedError
+
+    calls = _count_distribution_scans(monkeypatch)
+    monkeypatch.setattr(executor_dud, "_dists_by_module_cache", {})
+    packages = executor_dud._packages_from_grants([pytest])
+    assert packages and packages[0].startswith("pytest==")
+    assert calls == [1]
+
+    with pytest.raises(NotSupportedError, match="local_helper"):
+        executor_dud._packages_from_grants([types.ModuleType("local_helper")])
+    assert calls == [1, 1]
 
 
 def test_reap_idle_is_zero_and_harmless(ws):

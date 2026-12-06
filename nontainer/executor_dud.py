@@ -700,12 +700,34 @@ def _owning_distributions(module: Any, candidates: list[str]) -> list[str]:
     return owners or list(candidates)
 
 
+# Top-level module name -> the installed distributions that provide it,
+# built on first need and kept for the process (see _dists_by_module).
+_dists_by_module_cache: Mapping[str, list[str]] | None = None
+
+
+def _dists_by_module(refresh: bool = False) -> Mapping[str, list[str]]:
+    """Which installed distributions provide each top-level module.
+
+    Kept for the process: ``packages_distributions()`` reads every
+    installed distribution's file list, which takes hundreds of
+    milliseconds in a large environment, and every executor open with a
+    package grant would pay it again. ``refresh`` rebuilds the map, for
+    a module installed after it was built."""
+    global _dists_by_module_cache
+    if refresh or _dists_by_module_cache is None:
+        from importlib import metadata
+
+        _dists_by_module_cache = metadata.packages_distributions()
+    return _dists_by_module_cache
+
+
 def _packages_from_grants(grants: Any) -> list[str]:
     """The distributions the granted modules come from, pinned to the
-    host's installed versions, in grant order without repeats."""
+    host's installed versions, in grant order without repeats. The
+    distribution map is read only when a grant names a module outside
+    the standard library."""
     from importlib import metadata
 
-    dists_by_module = metadata.packages_distributions()
     stdlib = getattr(sys, "stdlib_module_names", frozenset())
     packages: list[str] = []
     seen: set[str] = set()
@@ -714,7 +736,11 @@ def _packages_from_grants(grants: Any) -> list[str]:
         top = getattr(module, "__name__", "").partition(".")[0]
         if not top or top in stdlib or top in sys.builtin_module_names:
             continue
-        candidates = list(dists_by_module.get(top) or [])
+        candidates = list(_dists_by_module().get(top) or [])
+        if not candidates:
+            # The map may predate the install: rebuild it once before
+            # refusing the grant.
+            candidates = list(_dists_by_module(refresh=True).get(top) or [])
         if not candidates:
             raise NotSupportedError(
                 f"Granted module {top!r} has no installed distribution to layer "
