@@ -82,6 +82,20 @@ def test_a_call_that_changes_nothing_lands_nothing(ws):
     assert ws.head == before
 
 
+def test_writes_a_call_leaves_uncommitted_on_its_fork_land_with_it(ws):
+    """An app request served on the fork writes and commits nothing
+    itself; its writes are still the call's change."""
+
+    def work(scratch):
+        with scratch.lock:
+            scratch.cache["notes"] = ["hi"]
+        assert scratch.uncommitted
+
+    _, landing = run_forked(ws, "test_app", work)
+    assert landing.commit is not None
+    assert ws.cache["notes"] == ["hi"]
+
+
 def test_uncommitted_writes_are_committed_first_and_seen_by_the_call(ws):
     ws.files.fs.write("/workspace/raw.txt", b"raw\n")
     assert ws.uncommitted

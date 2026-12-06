@@ -313,6 +313,9 @@ class Turn:
         """How the turn ended; ``None`` while it is open."""
         self.commit: str | None = None
         """The commit the end landed, if it landed one."""
+        self.opened: list[Note] = []
+        """The notes :meth:`opening` delivered, for a harness that sends
+        the images they carry (``note.images``) with the opening."""
         self._ending = False
 
     def __repr__(self) -> str:
@@ -377,7 +380,7 @@ class Turn:
             inbox.restore(stray)
         return notes
 
-    def opening(self) -> str | None:
+    def opening(self, *, vision: bool = True) -> str | None:
         """The message a WOKEN turn opens with: what is waiting to be
         delivered now (:meth:`collect`), rendered by the inbox; ``None``
         when nothing is. A turn started for its delegates' answers or a
@@ -387,17 +390,21 @@ class Turn:
         The notes are delivered from here, as :meth:`deliver` delivers
         them: ``on_delivered`` is told, and they settle with the turn.
         Notes that cannot be rendered (a frame that raises) go back to
-        the queue for the next turn, and this returns ``None``."""
-        text, notes = self._open()
+        the queue for the next turn, and this returns ``None``.
+
+        The notes are kept as :attr:`opened`: a harness sends the images
+        they carry with the message. ``vision=False`` is for a model that
+        takes none, and the text then says they were left out."""
+        text, notes = self._open(vision)
         if notes and self.inbox is not None:
             self.inbox.announce(notes, allow_async=False)
         return text
 
-    async def aopening(self) -> str | None:
+    async def aopening(self, *, vision: bool = True) -> str | None:
         """:meth:`opening`, awaiting what ``on_delivered`` returns. A
         cancel that lands while it waits puts the notes back, as
         :meth:`adeliver` does."""
-        text, notes = self._open()
+        text, notes = self._open(vision)
         if notes and self.inbox is not None:
             outcome = self.inbox.announce(notes, allow_async=True)
             if outcome is not None:
@@ -407,15 +414,19 @@ class Turn:
                     _logger.warning("inbox on_delivered raised", exc_info=True)
                 except BaseException:
                     self.inbox.restore(notes)
+                    self.opened = []
                     raise
         return text
 
-    def _open(self) -> tuple[str | None, list[Note]]:
+    def _open(self, vision: bool) -> tuple[str | None, list[Note]]:
+        self.opened = []
         notes = self.collect()
         if not notes or self.inbox is None:
             return None, []
         try:
-            return self.inbox.render(notes), notes
+            text = self.inbox.render(notes, vision=vision)
+            self.opened = notes
+            return text, notes
         except Exception:  # noqa: BLE001 - the notes wait for the next turn
             _logger.warning(
                 "%d note(s) could not be rendered for a woken turn; they stay "
@@ -426,7 +437,7 @@ class Turn:
             self.inbox.restore(notes)
             return None, []
 
-    def deliver(self, result: str) -> tuple[str, list[Note]]:
+    def deliver(self, result: str, *, vision: bool = True) -> tuple[str, list[Note]]:
         """``result`` with the notes queued for it appended, and those
         notes; ``(result, [])`` when there are none.
 
@@ -441,13 +452,20 @@ class Turn:
 
         The inbox's ``on_delivered`` hears of the notes; an awaitable it
         returns is discarded here, so use :meth:`adeliver` from a loop.
+
+        The text names the images the notes carry; the harness hands
+        the model the images themselves (``note.images``) beside the
+        result. ``vision=False`` is for a model that takes none, and the
+        text then says they were left out.
         """
-        text, notes = self._attach(result)
+        text, notes = self._attach(result, vision)
         if notes and self.inbox is not None:
             self.inbox.announce(notes, allow_async=False)
         return text, notes
 
-    async def adeliver(self, result: str) -> tuple[str, list[Note]]:
+    async def adeliver(
+        self, result: str, *, vision: bool = True
+    ) -> tuple[str, list[Note]]:
         """:meth:`deliver`, awaiting what ``on_delivered`` returns.
 
         A cancel that lands while it waits on the callback puts the notes
@@ -455,7 +473,7 @@ class Turn:
         never handed back, so the model has not read them, and the turn's
         end must not settle them.
         """
-        text, notes = self._attach(result)
+        text, notes = self._attach(result, vision)
         if notes and self.inbox is not None:
             outcome = self.inbox.announce(notes, allow_async=True)
             if outcome is not None:
@@ -468,12 +486,12 @@ class Turn:
                     raise
         return text, notes
 
-    def _attach(self, result: str) -> tuple[str, list[Note]]:
+    def _attach(self, result: str, vision: bool) -> tuple[str, list[Note]]:
         notes = self.collect()
         if not notes or self.inbox is None:
             return result, []
         try:
-            return result + self.inbox.render(notes), notes
+            return result + self.inbox.render(notes, vision=vision), notes
         except Exception:  # noqa: BLE001 - the tool result wins
             _logger.warning(
                 "%d note(s) could not be appended to a tool result; they stay "

@@ -229,15 +229,21 @@ class AgnoSession:
             from ..sessions import answer_notes
 
             sources.append(lambda inbox: answer_notes(self.sessions, inbox))
+        from .agno import agno_images
+
         turn = self.ws.turn(inbox=self.inbox, sources=sources)
         opening = turn.opening() or ""
+        images = agno_images(turn.opened) or None
         # The opening is the run's own user message, which an agno retry
         # keeps, so its notes are settled now: left delivered, the
         # toolkit's begin_turn would take them for an abandoned
         # attempt's and queue them again.
         self.inbox.settle()
         return self._drive(
-            turn, lambda: self.agent.arun(opening, stream=True, stream_events=True)
+            turn,
+            lambda: self.agent.arun(
+                opening, images=images, stream=True, stream_events=True
+            ),
         )
 
     def resume(self) -> list[TurnEvent]:

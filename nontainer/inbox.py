@@ -50,7 +50,7 @@ from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal, Protocol, runtime_checkable
 
-from ._kvdoc import KvDocument, MemoryDocument, compact_json, drop_prefixes
+from ._kvdoc import Blobs, KvDocument, MemoryDocument, compact_json, drop_prefixes
 from .errors import WorkspaceError
 from .ledger import BEAT_EVERY, ORPHAN_AFTER
 from .protocol import Answer
@@ -85,6 +85,15 @@ MARK = "\n\n---- inbox ----\n"
 #: reader can find where the block began without searching for MARK.
 _TRAILER = "\n---- /inbox:{length} ----"
 _TRAILER_RE = re.compile(r"\n---- /inbox:(\d+) ----\Z")
+
+
+@dataclass(frozen=True)
+class NoteImage:
+    """An image a note carries: PNG bytes, and a label that names it
+    (``capture-1.png``)."""
+
+    png: bytes
+    label: str = ""
 
 
 @dataclass(frozen=True)
@@ -123,6 +132,11 @@ class Note:
     """The :class:`~nontainer.Answer` behind a delegate's note, for an
     embedder that records what was delivered and wants the structured
     form rather than the prose."""
+
+    images: tuple[NoteImage, ...] = ()
+    """Images that come with the note (a detached ``test_app`` run's
+    captures). The rendered text names them; a harness hands the model
+    the images themselves beside it, where the model takes images."""
 
 
 def default_frame(note: Note) -> str:
@@ -165,9 +179,39 @@ def default_frame(note: Note) -> str:
     )
 
 
-def render(notes: "list[Note]", *, frame: "Callable[[Note], str] | None" = None) -> str:
+def images_line(note: Note, *, vision: bool = True) -> str:
+    """The line under a note's text naming the images it carries, or
+    ``""`` for a note with none. With ``vision`` off they are said to be
+    left out, so a model that takes no images still knows they exist."""
+    count = len(note.images)
+    if not count:
+        return ""
+    what = "1 image" if count == 1 else f"{count} images"
+    labels = [image.label for image in note.images if image.label]
+    named = f" ({', '.join(labels)})" if labels else ""
+    if vision:
+        return f"[{what}{named} come{'s' if count == 1 else ''} with this note]"
+    return (
+        f"[{what}{named} came with this note, left out because this model "
+        "takes no images]"
+    )
+
+
+def note_images(notes: "Iterable[Note]") -> "list[NoteImage]":
+    """Every image the notes carry, in note order: the order their
+    :func:`images_line` lines name them in."""
+    return [image for note in notes for image in note.images]
+
+
+def render(
+    notes: "list[Note]",
+    *,
+    frame: "Callable[[Note], str] | None" = None,
+    vision: bool = True,
+) -> str:
     """The notes as the model reads them: :data:`MARK`, then each
-    framed note in arrival order.
+    framed note in arrival order, a note carrying images followed by its
+    :func:`images_line` (``vision`` says whether the model gets them).
 
     The leading ``MARK`` is part of the return value, so appending
     this to a tool result and then :func:`split`-ing the whole thing
@@ -181,8 +225,14 @@ def render(notes: "list[Note]", *, frame: "Callable[[Note], str] | None" = None)
     if not notes:
         return ""
     framer = frame or default_frame
-    block = MARK + "\n\n".join(f"{framer(note)}\n{note.text}" for note in notes)
+    block = MARK + "\n\n".join(_framed(note, framer, vision) for note in notes)
     return block + _TRAILER.format(length=len(block))
+
+
+def _framed(note: Note, framer: "Callable[[Note], str]", vision: bool) -> str:
+    text = f"{framer(note)}\n{note.text}"
+    line = images_line(note, vision=vision)
+    return f"{text}\n{line}" if line else text
 
 
 def split(text: str) -> "tuple[str, str]":
@@ -368,13 +418,15 @@ class KvInboxStore:
     """An :class:`InboxStore` in a kvgit key-value store, which every
     process opening the same store and name shares.
 
-    Two kinds of key under ``KEY_PREFIX + name + "/"``: ``state``, one
+    Three kinds of key under ``KEY_PREFIX + name + "/"``: ``state``, one
     small JSON value holding every note's id, state and attempt in
-    queue order, and ``note/<id>``, each note's body, written once and
-    never changed. Every change reads ``state``, decides, and writes it
-    back with a compare-and-swap expecting the bytes it read, adding
-    and removing bodies in the same batch, so it is atomic across
-    threads, processes and hosts on every backend kvgit has.
+    queue order; ``note/<id>``, each note's body, written once and never
+    changed; and ``image/<id>/<n>``, the raw PNG bytes of each image a
+    note carries, written and removed with its body. Every change reads
+    ``state``, decides, and writes it back with a compare-and-swap
+    expecting the bytes it read, adding and removing bodies in the same
+    batch, so it is atomic across threads, processes and hosts on every
+    backend kvgit has.
     """
 
     shared = True
@@ -393,6 +445,7 @@ class KvInboxStore:
             dump=_note_to_json,
             load=_note_from_json,
             what="inbox",
+            blobs=_IMAGES,
         )
 
     def rows(self) -> list[InboxRow]:
@@ -430,6 +483,9 @@ def _note_to_json(note: Note) -> bytes:
     }
     if note.answer is not None:
         data["answer"] = dump(note.answer)
+    if note.images:
+        # The bytes are blobs of their own (``image/<id>/<n>``).
+        data["images"] = [{"label": image.label} for image in note.images]
     return json.dumps(data, separators=(",", ":")).encode()
 
 
@@ -446,7 +502,28 @@ def _note_from_json(raw: bytes) -> Note:
         created=float(data["created"]),
         job=data["job"],
         answer=load(Answer, answer) if answer is not None else None,
+        images=tuple(
+            NoteImage(b"", image["label"]) for image in data.get("images", ())
+        ),
     )
+
+
+def _with_images(note: Note, pngs: list[bytes]) -> Note:
+    return replace(
+        note,
+        images=tuple(
+            NoteImage(png, image.label) for image, png in zip(note.images, pngs)
+        ),
+    )
+
+
+#: A shared inbox's images, as blobs beside each note's body.
+_IMAGES: Blobs[Note] = Blobs(
+    dir="image/",
+    of=lambda note: [image.png for image in note.images],
+    count=lambda raw: len(json.loads(raw).get("images", ())),
+    attach=_with_images,
+)
 
 
 def drop_shared(kv: Any, names: "Iterable[str]") -> None:
@@ -664,6 +741,7 @@ class Inbox:
         label: str = "",
         job: "str | None" = None,
         answer: "Answer | None" = None,
+        images: "Iterable[NoteImage]" = (),
     ) -> Note:
         """Queue a note for the next tool result; returns it.
 
@@ -675,8 +753,11 @@ class Inbox:
         is already here returns that note, in whatever state it is in.
         A settled or withdrawn note's id is remembered for
         ``settled_ttl``, so a retry does not bring it back. The same
-        id with different text, kind, label or job is a different note,
-        and is refused with ``ValueError``.
+        id with different text, kind, label, job or images is a
+        different note, and is refused with ``ValueError``.
+
+        ``images`` come with the note (:class:`NoteImage`): its rendered
+        text names them, and a harness shows them to the model beside it.
         """
         supplied = id is not None
         note_id = _check_id(id) if supplied else _mint("n")
@@ -688,6 +769,7 @@ class Inbox:
             created=time.time(),
             job=job,
             answer=answer,
+            images=_check_images(images),
         )
 
         def decide(
@@ -1097,9 +1179,9 @@ class Inbox:
 
         self._change(decide)
 
-    def render(self, notes: "list[Note]") -> str:
+    def render(self, notes: "list[Note]", *, vision: bool = True) -> str:
         """:func:`render`, with this inbox's framing applied."""
-        return render(notes, frame=self.frame)
+        return render(notes, frame=self.frame, vision=vision)
 
     def announce(
         self, notes: "list[Note]", *, allow_async: bool
@@ -1174,9 +1256,19 @@ def _to_front(rows: list[InboxRow], ids: "list[str]") -> None:
 
 def _check_same(existing: Note, note: Note) -> None:
     """Refuse a ``put`` that reuses an id for a different note."""
-    for field_name in ("text", "kind", "label", "job"):
+    for field_name in ("text", "kind", "label", "job", "images"):
         if getattr(existing, field_name) != getattr(note, field_name):
             raise ValueError(
                 f"inbox note {note.id!r} is already here with a different "
                 f"{field_name}; a retried put must send the same note"
             )
+
+
+def _check_images(images: "Iterable[NoteImage]") -> "tuple[NoteImage, ...]":
+    """A note's images as a tuple, or ``ValueError`` for one that is not
+    a :class:`NoteImage` of bytes."""
+    out = tuple(images)
+    for image in out:
+        if not isinstance(image, NoteImage) or not isinstance(image.png, bytes):
+            raise ValueError(f"a note's images are NoteImage(png=bytes): {image!r}")
+    return out

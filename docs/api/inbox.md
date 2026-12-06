@@ -43,8 +43,8 @@ inbox = Inbox(*, frame=None, on_delivered=None, settled_ttl=SETTLED_TTL, store=N
               beat_every=30, orphan_after=300,   # leases on deliveries (below)
               max_hold=MAX_HOLD)         # longest a delivery goes without progress
 inbox = Inbox.shared(kv, name, *, frame=None, ...)  # Inbox(store=KvInboxStore(kv, name))
-note = inbox.put(text, *, id=None, kind="principal", label="", job=None, answer=None)
-                                           # id=: a retry returns the note already there
+note = inbox.put(text, *, id=None, kind="principal", label="", job=None, answer=None,
+                 images=())                # id=: a retry returns the note already there
 inbox.deliver_now(text, *, kind=..., label=..., job=None, answer=None,
                   attempt=None) -> Note    # minted delivered: what a turn source adds
 inbox.pending() -> list[Note]              # queued, in arrival order
@@ -61,15 +61,19 @@ inbox.claim() -> (attempt, notes)          # pending notes into a fresh attempt
 inbox.recover() -> int                     # abandoned deliveries back to the front
 inbox.wait(timeout=None, *, poll=0.5) -> list[Note]   # until something is pending
 await inbox.await_pending(timeout=None, *, poll=0.5) -> list[Note]
-inbox.render(notes) -> str                 # with this inbox's frame
+inbox.render(notes, *, vision=True) -> str # with this inbox's frame
 inbox.announce(notes, *, allow_async)      # tells on_delivered
 inbox.on_delivered = lambda notes: ...     # awaited by adeliver / aopening if awaitable
                                            # (a sync hook discards an awaitable)
 inbox.name -> str | None                   # a shared store's name for it
 inbox.store -> InboxStore
 
-Note(id, text, kind="principal", label="", created=0.0, job=None, answer=None)
-render(notes, *, frame=None) -> str        # MARK, each framed note, a trailer; "" for none
+Note(id, text, kind="principal", label="", created=0.0, job=None, answer=None,
+     images=())                            # images: NoteImage(png, label="") each
+render(notes, *, frame=None, vision=True) -> str   # MARK, each framed note, a trailer;
+                                           # "" for none
+images_line(note, *, vision=True) -> str   # the line naming a note's images; "" for none
+note_images(notes) -> list[NoteImage]      # every image the notes carry, in order
 default_frame(note) -> str                 # the one line before each note's text
 split(text) -> (bare result, rendered notes)
 ```
@@ -111,6 +115,21 @@ from its source (`label`) and no one's instruction. Text inside a tool
 result reads as the tool's output unless something says otherwise, and
 the three carry different authority. `frame=` replaces
 `default_frame` for a deployment that names its principal differently.
+
+**Images.** A note can carry images (`put(images=[NoteImage(png,
+label)])`): a detached `test_app` run's captures come with the note
+telling of its end. The rendered text names them under the note's own
+text (`[2 images (capture 1, capture 2) come with this note]`), and the
+harness hands the model the images themselves beside it, in the order
+`note_images(notes)` gives. `render(notes, vision=False)` is for a model
+that takes no images: the line then says they were left out, so the
+model still knows they exist. `turn.deliver`, `turn.opening` and
+`wake.take` take the same `vision`, and a turn keeps the notes its
+opening delivered as `turn.opened`, for a harness that sends their
+images with the opening message. The agno toolkit does both: a tool
+result carrying notes with images carries the images too (a plain-text
+result becomes a `ToolResult`), and `agno_images(turn.opened)` turns a
+woken turn's into agno media.
 
 **Attempts.** A delivery belongs to an attempt: one try at a turn.
 Each `Inbox` object has a current one (`inbox.attempt`), which
@@ -173,7 +192,9 @@ does not bring it back.
 keeps the session's in the store's kvgit backend, beside its branches
 and outside all of them: every process and host on the store sees the
 same notes, every change is a compare-and-swap, and the notes outlive
-the processes. Restoring the session to an earlier commit unsends
+the processes. A note's images are raw bytes under keys of their own
+(`image/<id>/<n>`), written and removed with the note, so the state
+every change rewrites stays small. Restoring the session to an earlier commit unsends
 nothing, a fork starts with an empty inbox, and `store.delete` deletes
 it. Each process brings its own `frame` and `on_delivered` and has its
 own attempts, so one process's `requeue` never takes back another's
@@ -227,7 +248,8 @@ decision = wake.next(inbox, *, answers_waiting=False)
 # Woken(notes)                answers or events alone: a woken turn, one of the
 #                             budget's (notes empty for answers_waiting alone)
 # Spent(notes, say)           budget gone; say is true once per refill
-text, notes = wake.take(inbox, decision)  # what is waiting, taken and settled
+text, notes = wake.take(inbox, decision, *, vision=True)   # what is waiting,
+                              # taken and settled
                               # as the turn's own message; ("", []) for
                               # Idle, Spent, or nothing left
 ```

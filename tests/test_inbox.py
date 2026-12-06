@@ -229,3 +229,27 @@ def test_put_from_other_threads_while_draining():
 
     assert len(drained) == 200
     assert len(set(drained)) == 200
+
+
+def test_a_note_with_images_names_them_under_its_text():
+    from nontainer.inbox import NoteImage
+
+    png = b"\x89PNG\r\n\x1a\n"
+    note = Note(
+        id="n1",
+        text="Call t3 finished.",
+        kind="mechanism",
+        label="ws-ps",
+        images=(NoteImage(png, "capture 1"), NoteImage(png, "capture 2")),
+    )
+    seen = render([note])
+    assert (
+        "Call t3 finished.\n[2 images (capture 1, capture 2) come with this note]"
+        in seen
+    )
+    assert split("result" + seen) == ("result", seen)
+    blind = render([note], vision=False)
+    assert "[2 images (capture 1, capture 2) came with this note, left out" in blind
+    one = Note(id="n2", text="shot", images=(NoteImage(png),))
+    assert "shot\n[1 image comes with this note]" in render([one])
+    assert "image" not in render([Note(id="n3", text="plain")])

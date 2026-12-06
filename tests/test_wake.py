@@ -325,3 +325,17 @@ def test_await_pending_hears_a_put_from_another_thread():
 
     notes, took = asyncio.run(main())
     assert [n.text for n in notes] == ["from a thread"] and took < 1
+
+
+def test_take_names_the_images_a_principal_note_carries():
+    from nontainer.inbox import NoteImage
+
+    inbox = Inbox()
+    inbox.put("does this look right?", images=[NoteImage(b"\x89PNG", "sketch")])
+    wake = Wake()
+    text, notes = wake.take(inbox, wake.next(inbox))
+    assert text == "does this look right?\n[1 image (sketch) comes with this note]"
+    assert notes[0].images[0].label == "sketch"
+    inbox.put("and this?", images=[NoteImage(b"\x89PNG", "sketch 2")])
+    text, _ = wake.take(inbox, wake.next(inbox), vision=False)
+    assert "left out because this model takes no images" in text

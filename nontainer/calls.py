@@ -261,10 +261,15 @@ def _conclude(
 ) -> Landing:
     """Decide what becomes of a finished call's change, and land it on
     ``ws`` when it is to land."""
-    head = scratch.head
     verdict = live.decide() if live is not None else "land"
     if verdict == "drop":
         return Landing(killed=True)
+    if scratch.uncommitted:
+        # Writes the call left uncommitted (an app request's, which
+        # commits nothing itself) are part of its change.
+        with scratch.lock:
+            scratch.commit({"tool": tool})
+    head = scratch.head
     if head == base:
         return Landing()
     if verdict == "keep":
