@@ -17,11 +17,15 @@ Toolset(
     python_primer: str | None = None,
     vision: bool = True,                # False: no view_image, test_app screenshots as paths
     inbox: Inbox | None = None,         # where a helper built from a runner
-                                        # puts its answers
+                                        # puts its answers, and what a
+                                        # detachable call listens to
     calls: "in_place" | "fork" = "in_place",  # fork: terminal and run_python
                                         # run on a fork, landed when they end
     call_table: CallTable | None = None,  # where terminal and run_python calls
                                         # are recorded (in memory unless given)
+    detach: bool | float = False,       # True: a forked call comes back as a
+                                        # stand-in once a principal note has
+                                        # waited DETACH_GRACE (1.5) seconds
 )
 toolset.tools() -> list[Tool]           # the set, in a stable order
 toolset.description(name) -> str
@@ -35,6 +39,7 @@ toolset.test_app(actions, viewport="desktop", bind=None, *, cancelled=None)
 toolset.lock                            # the fence every call takes (not sessions)
 toolset.split, toolset.sessions         # run_python on its own? the delegation helper
 toolset.call_table                      # the calls it ran (ws-ps reads it)
+toolset.detach, toolset.inbox           # the grace window (None: never), the inbox
 
 @dataclass(frozen=True)
 class Tool:
@@ -149,9 +154,10 @@ ws-ps out ID                 the result read for a call
   land.
 - `ws-ps` needs no workspace lock, and a forked call's `ws-ps` reads the
   table of the workspace it runs for. It won't wait for or kill the call
-  running it. The toolset's fence still runs an agent's calls one at a
-  time, so from the agent's own terminal `ws-ps` lists and reads back;
-  stopping is for the host, or another process.
+  running it. The toolset's fence runs an agent's calls one at a time,
+  so from the agent's own terminal `ws-ps` lists and reads back, and
+  stopping is for the host or another process, except for a call that
+  was detached (below), which runs beside the agent's later calls.
 - In memory by default, the table lasts as long as the toolset.
   `store.calls(session)` builds one on the store's shared state that
   every process opening the session sees and that outlives them:
@@ -171,6 +177,48 @@ ws-ps out ID                 the result read for a call
 - The newest `keep` (100) finished calls are kept, and every call whose
   work is on a scratch session (`kept`, `lost`) until `sweep` deletes
   that session.
+
+**Detaching a call** (`detach=`). With `detach` set (it needs
+`calls="fork"` and an `inbox`), a `terminal` or `run_python` call that
+runs on a fork runs on a thread of its own while the toolset listens to
+the inbox. Once a `principal` note (the person the agent works for) has
+waited the grace window, the call comes back as a stand-in:
+
+```
+[call t3 (run_python: import pandas …) is still running after 41 s. It goes
+on in the background, and its result arrives as a note when it ends: don't
+assume how it turns out. `ws-ps wait t3` waits for it; `ws-ps kill t3` stops
+it, and then nothing it changed is applied.]
+```
+
+The adapter delivers the note with that result as it delivers any note,
+so the agent answers the person at once instead of after the call.
+
+- With nobody speaking nothing changes: every call returns its own
+  result. A note that arrives during a call shorter than the grace
+  window waits for that call's result, rather than costing the agent a
+  round for the call's end later. Only `principal` notes detach a call;
+  delegate answers and events wait for the result as before.
+- The detached call goes on, and lands its change when it ends as any
+  forked call does, or keeps it on its scratch session when it no longer
+  applies. Then it puts a `mechanism` note in the inbox, labelled
+  `ws-ps` (`inbox.CALLS_LABEL`), saying how the call ended, with its
+  result up to `END_INLINE` (2000) characters; `ws-ps out` prints the
+  rest. The note rides out with a later tool result, or wakes the agent
+  once its turn is over (`nontainer.wake`, within the wake budget).
+- The toolset's fence is let go when the stand-in returns, so the calls
+  that follow run beside the detached one, each on its own fork. The
+  agent's own `ws-ps` can then wait for, read and stop it.
+- A call that runs in place never detaches: one naming `ws-git`, and
+  every call on a workspace that can't fork. `test_app`, `file_write`
+  and the rest run to their end as before.
+- The terminal and python descriptions say from the first request that
+  a call can come back still running, and how `ws-ps` waits for, reads
+  and stops one, so the tool list and descriptions don't change when a
+  call first detaches (which would break the prompt cache).
+- Calls of one round that run one after another each listen on their
+  own: a call that starts after an earlier one's result has carried the
+  note away runs to its end.
 
 ```python
 from nontainer.calltable import CallTable, Call
@@ -226,6 +274,9 @@ WorkspaceTools(
     vision: bool = True,                # False: no view_image; test_app
                                         # screenshots come back as paths
     calls: "in_place" | "fork" = "in_place",  # see the toolset's forked calls
+    call_table: CallTable | None = None,
+    detach: bool | float = False,       # see the toolset's detaching calls;
+                                        # listens to tk.inbox
     **toolkit_kwargs,
 )
 # commit="turn": one commit per agent turn (the agex model) — wire

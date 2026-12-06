@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Every `terminal` and `run_python` call the toolset runs is recorded in a call table** (`nontainer.calltable`, `Toolset(call_table=)`): in memory by default, or `store.calls(session)` for one every process sees, which marks a call lost when its process dies and tells the agent.
 - **`ws-ps` lists, waits for, reads back and stops a session's calls**, and `CallTable.kill` is the host's stop button; a killed call on a fork lands nothing.
 - **`ws.runtime.interrupt()` and `drain()` reach a call running on a fork for the workspace**, and `drain()` a finished one whose processes are still ending; `ws.close()` waits for a running one to land.
+- **`Toolset(detach=True)` answers a person who speaks while a call runs**: once their note has waited a grace window, a forked `terminal` or `run_python` call comes back as a "still running" stand-in, runs on beside the calls that follow, and its end arrives as a `ws-ps` note; also on `WorkspaceTools`.
 - **`ws.terminal(cwd=)` and `ws.run_python(cwd=)` start a call in a directory**, and `result.cwd` says where it ended; the agent's `terminal` and `run_python` tools take the same `cwd` argument.
 
 ### Changed

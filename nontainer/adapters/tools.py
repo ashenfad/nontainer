@@ -23,6 +23,19 @@ around a call (a screenshot read back after ``test_app``). ``sessions``
 calls take no fence: the helper serializes its own job table, and a
 ``wait=true`` ask would otherwise stall every other tool for as long as
 the delegate runs.
+
+**Detaching.** With ``Toolset(detach=True)`` (which needs
+``calls="fork"`` and an inbox), a ``terminal`` or ``run_python`` call
+that runs on a fork listens to the inbox while it runs. Once a note from
+the person the agent works for (a ``principal`` note) has waited a
+grace window (:data:`DETACH_GRACE`), the call returns a stand-in that
+says it still runs, the adapter delivers the note with it, and the agent
+can answer at once. The call goes on in the background, lands its change
+when it ends as any forked call does (or keeps it on its scratch session
+when it no longer applies), and puts a ``mechanism`` note in the inbox
+saying how it ended, with its result. The fence is let go when the
+stand-in returns, so the calls that follow run beside it. With nobody
+speaking, nothing changes: every call returns its own result.
 """
 
 from __future__ import annotations
@@ -32,6 +45,7 @@ import inspect
 import logging
 import posixpath
 import threading
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, TypeVar
@@ -53,13 +67,29 @@ if TYPE_CHECKING:
     from ..calls import Landing
     from ..calltable import CallState, CallTable, LiveCall
 
-__all__ = ["Tool", "ToolImage", "ToolOutput", "Toolset"]
+__all__ = ["DETACH_GRACE", "Tool", "ToolImage", "ToolOutput", "Toolset"]
 
 _logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
 
 Calls = Literal["in_place", "fork"]
+
+#: How long, in seconds, a note from the person the agent works for
+#: waits while a call runs before the call is detached, with
+#: ``Toolset(detach=True)``. Long enough that a note arriving during a
+#: quick call waits for its result instead of costing the agent a round
+#: for the call's end later.
+DETACH_GRACE = 1.5
+
+#: The most of a detached call's result the note telling of its end
+#: carries, in characters; ``ws-ps out`` prints all of it.
+END_INLINE = 2000
+
+#: How often, in seconds, a detachable call looks for a note from the
+#: person the agent works for while it runs. On a shared inbox each look
+#: is one read of the inbox's state.
+_LISTEN_EVERY = 0.1
 
 
 @dataclass(frozen=True)
@@ -192,6 +222,149 @@ def _finish(live: "LiveCall", landing: "Landing | None", out: ToolOutput) -> Too
     return out
 
 
+def _fail(live: "LiveCall", error: BaseException) -> None:
+    """Record in the call table that a call raised instead of returning."""
+    try:
+        live.finish("failed", output=f"{type(error).__name__}: {error}", error=True)
+    except Exception:  # noqa: BLE001 - the call's own error is the one to raise
+        _logger.warning(
+            "tools: recording call %s's failure failed", live.id, exc_info=True
+        )
+
+
+def _grace(detach: Any) -> float | None:
+    """``Toolset(detach=)`` as the grace window in seconds, or ``None``
+    for calls that never detach."""
+    if detach is None or detach is False:
+        return None
+    if detach is True:
+        return DETACH_GRACE
+    if isinstance(detach, (int, float)) and detach >= 0:
+        return float(detach)
+    raise ValueError(f"detach must be a bool or a number of seconds >= 0: {detach!r}")
+
+
+def _principal_waiting(inbox: Any) -> bool:
+    """Whether a note from the person the agent works for is pending."""
+    return any(note.kind == "principal" for note in inbox.pending())
+
+
+def _seconds(elapsed: float) -> str:
+    return f"{elapsed:.1f} s" if elapsed < 10 else f"{elapsed:.0f} s"
+
+
+def _stand_in(call_id: str, tool: str, command: str, elapsed: float, wsps: bool) -> str:
+    """What the agent reads for a call that was detached."""
+    from ..calltable import summarize
+
+    text = (
+        f"[call {call_id} ({tool}: {summarize(command)}) is still running after "
+        f"{_seconds(elapsed)}. It goes on in the background, and its result "
+        "arrives as a note when it ends: don't assume how it turns out."
+    )
+    if wsps:
+        text += (
+            f" `ws-ps wait {call_id}` waits for it; `ws-ps kill {call_id}` stops "
+            "it, and then nothing it changed is applied."
+        )
+    return text + "]"
+
+
+def _end_text(
+    live: "LiveCall",
+    tool: str,
+    command: str,
+    elapsed: float,
+    out: ToolOutput | None,
+    error: BaseException | None,
+    wsps: bool,
+) -> str:
+    """The note telling the agent how a detached call ended."""
+    from ..calltable import summarize
+
+    what = f"Call {live.id} ({tool}: {summarize(command)})"
+    took = _seconds(elapsed)
+    if out is None:
+        return (
+            f"{what} failed after {took} and returned no result: "
+            f"{type(error).__name__}: {error}"
+        )
+    if live.killed:
+        head = f"{what} was stopped after {took}."
+    elif out.is_error:
+        head = f"{what} ended with an error after {took}."
+    else:
+        head = f"{what} finished after {took}."
+    body = out.text
+    if len(body) > END_INLINE:
+        rest = (
+            f"`ws-ps out {live.id}` prints all of it"
+            if wsps
+            else f"cut at {END_INLINE} characters"
+        )
+        body = body[:END_INLINE] + f"\n… [{rest}]"
+    return f"{head} Its result:\n{body}"
+
+
+class _Race:
+    """A detachable call, between the thread running it and the tool call
+    waiting for it. Either the result goes back to the tool call, or the
+    tool call returned a stand-in first and the thread running the call
+    tells the inbox how it ended; never both, never neither."""
+
+    def __init__(self) -> None:
+        self.started = time.monotonic()
+        self.out: ToolOutput | None = None
+        self.error: BaseException | None = None
+        self._lock = threading.Lock()
+        self._ended = threading.Event()
+        self._detached = False
+        self._warned = False
+
+    def end(self, out: ToolOutput | None, error: BaseException | None) -> bool:
+        """The call ended with ``out``, or raised ``error``; whether it was
+        detached, which leaves telling of its end to the caller."""
+        with self._lock:
+            self.out, self.error = out, error
+            self._ended.set()
+            return self._detached
+
+    def listen(self, inbox: Any, grace: float) -> bool:
+        """Wait for the call to end, or for a note from the person the
+        agent works for to have waited ``grace`` seconds; whether the
+        call was detached."""
+        heard: float | None = None
+        nap = 0.0
+        while not self._ended.wait(nap):
+            now = time.monotonic()
+            if heard is None and self._heard(inbox):
+                heard = now
+            if heard is not None and now - heard >= grace:
+                with self._lock:
+                    if self._ended.is_set():
+                        return False
+                    self._detached = True
+                    return True
+            nap = (
+                _LISTEN_EVERY
+                if heard is None
+                else min(_LISTEN_EVERY, heard + grace - now)
+            )
+        return False
+
+    def _heard(self, inbox: Any) -> bool:
+        try:
+            return _principal_waiting(inbox)
+        except Exception:  # noqa: BLE001 - an inbox that can't be read detaches nothing
+            if not self._warned:
+                self._warned = True
+                _logger.warning(
+                    "tools: reading the inbox failed; the call runs to its end",
+                    exc_info=True,
+                )
+            return False
+
+
 def _cwd_note(ended: str | None, cwd: str | None, root: str) -> str:
     """A line for a call that ended in another directory than it
     started in: the next call won't start there."""
@@ -287,6 +460,17 @@ class Toolset:
     :attr:`call_table` the workspace's ``ws-ps`` verb reads and a host's
     stop button calls. A killed call's result says it was stopped; one
     that ran on a fork lands nothing.
+
+    ``detach`` lets a ``terminal`` or ``run_python`` call that runs on a
+    fork come back before it ends, when a ``principal`` note waits in
+    ``inbox``: ``True`` once the note has waited :data:`DETACH_GRACE`
+    seconds, a number for another grace window. The call returns a
+    stand-in, runs on, and puts a note in ``inbox`` saying how it ended
+    (see the module's docstring). It needs ``calls="fork"``, since a
+    call in place holds the workspace until it ends, and an ``inbox``.
+    The terminal and python descriptions then tell the agent that a call
+    can come back still running, and how ``ws-ps`` waits for, reads and
+    stops one.
     """
 
     def __init__(
@@ -302,13 +486,29 @@ class Toolset:
         inbox: Any = None,
         calls: Calls = "in_place",
         call_table: "CallTable | None" = None,
+        detach: bool | float = False,
     ) -> None:
         from ..calltable import CallTable
 
         if calls not in ("in_place", "fork"):
             raise ValueError(f"calls must be 'in_place' or 'fork': {calls!r}")
+        grace = _grace(detach)
+        if grace is not None and calls != "fork":
+            raise ValueError(
+                "detach needs calls='fork': a call in place holds the "
+                "workspace until it ends, so the calls after it would wait anyway"
+            )
+        if grace is not None and inbox is None:
+            raise ValueError(
+                "detach needs an inbox: a call detaches when a note from the "
+                "person the agent works for waits there"
+            )
         self.workspace = workspace
         self.calls = calls
+        self.detach = grace
+        """Seconds a ``principal`` note waits before a running call is
+        detached, or ``None`` when calls never detach."""
+        self.inbox = inbox
         self.call_table: CallTable = (
             call_table if call_table is not None else CallTable(store=workspace.store)
         )
@@ -345,6 +545,15 @@ class Toolset:
             descriptions["run_python"] = python_description(
                 workspace, apps=apps_config, primer=python_primer
             )
+        # ws-ps exists where the call table registered it (attach above).
+        self._wsps = "ws-ps" in workspace.runtime.commands
+        if grace is not None:
+            from .render import detach_note
+
+            note = detach_note(wsps=self._wsps)
+            descriptions["terminal"] += note
+            if self.split:
+                descriptions["run_python"] += note
         if apps is not None:
             from .render import test_app_description
 
@@ -387,41 +596,119 @@ class Toolset:
     # the calls
     # ------------------------------------------------------------------
 
-    def _on(
-        self,
-        tool: str,
-        command: str,
-        work: Callable[[Workspace], T],
-        *,
-        in_place: bool = False,
-    ) -> "tuple[T, Landing | None, LiveCall]":
-        """``work`` against the workspace; with ``calls="fork"``, against
-        a fork of it whose change lands when the work ends, unless the
-        workspace can't fork or ``in_place`` says this call can't. The
-        call is recorded in the call table as ``tool`` running
-        ``command``; the caller finishes the row it returns
-        (:func:`_finish`). A call that raises is finished here, as
-        failed."""
-        from ..calls import run_forked, run_in_place, scratch_name, unforkable
+    def _start(
+        self, tool: str, command: str, *, in_place: bool
+    ) -> "tuple[LiveCall, bool]":
+        """Record a call of ``tool`` running ``command`` in the call table;
+        its row, and whether it runs on a fork: with ``calls="fork"``,
+        unless the workspace can't fork or ``in_place`` says this call
+        can't."""
+        from ..calls import scratch_name, unforkable
 
         ws = self.workspace
         fork = self.calls == "fork" and not in_place and unforkable(ws) is None
         live = self.call_table.start(
             tool, command, fork=scratch_name(ws) if fork else None
         )
+        return live, fork
+
+    def _run(
+        self, live: "LiveCall", fork: bool, tool: str, work: Callable[[Workspace], T]
+    ) -> "tuple[T, Landing | None]":
+        """``work`` against the workspace, or against a fork of it whose
+        change lands when the work ends. A call that raises is finished
+        in the call table here, as failed."""
+        from ..calls import run_forked, run_in_place
+
+        ws = self.workspace
         try:
             if fork:
-                value, landing = run_forked(ws, tool, work, live=live)
-                return value, landing, live
-            return run_in_place(ws, work, live=live), None, live
+                return run_forked(ws, tool, work, live=live)
+            return run_in_place(ws, work, live=live), None
         except BaseException as e:
-            try:
-                live.finish("failed", output=f"{type(e).__name__}: {e}", error=True)
-            except Exception:  # noqa: BLE001 - the call's own error is the one to raise
-                _logger.warning(
-                    "tools: recording call %s's failure failed", live.id, exc_info=True
-                )
+            _fail(live, e)
             raise
+
+    def _call(
+        self,
+        tool: str,
+        command: str,
+        work: Callable[[Workspace], T],
+        render: "Callable[[T, Landing | None, LiveCall], ToolOutput]",
+        *,
+        in_place: bool = False,
+    ) -> ToolOutput:
+        """Run ``work`` as a call of ``tool`` running ``command``, recorded
+        in the call table, and return what ``render`` makes of it.
+
+        With ``detach`` set, a call that runs on a fork runs on a thread
+        of its own while this listens to the inbox, and comes back as a
+        stand-in once a ``principal`` note has waited the grace window;
+        the thread then puts a note in the inbox when the call ends. The
+        fence is let go either way when this returns."""
+        with self.lock:
+            live, fork = self._start(tool, command, in_place=in_place)
+            if fork and self.detach is not None:
+                race = _Race()
+                threading.Thread(
+                    target=self._run_detachable,
+                    args=(race, live, tool, command, work, render),
+                    name=f"nontainer call {live.id}",
+                    daemon=True,
+                ).start()
+                detached = race.listen(self.inbox, self.detach)
+            else:
+                value, landing = self._run(live, fork, tool, work)
+                race = None
+        if race is None:
+            return _finish(live, landing, render(value, landing, live))
+        if detached:
+            elapsed = time.monotonic() - race.started
+            return ToolOutput(_stand_in(live.id, tool, command, elapsed, self._wsps))
+        if race.error is not None:
+            raise race.error
+        assert race.out is not None
+        return race.out
+
+    def _run_detachable(
+        self,
+        race: _Race,
+        live: "LiveCall",
+        tool: str,
+        command: str,
+        work: Callable[[Workspace], T],
+        render: "Callable[[T, Landing | None, LiveCall], ToolOutput]",
+    ) -> None:
+        """A detachable call's thread: run it on a fork, record its end,
+        and hand the result back, or, when the call was detached, put a
+        note saying how it ended in the inbox."""
+        out: ToolOutput | None = None
+        error: BaseException | None = None
+        try:
+            value, landing = self._run(live, True, tool, work)
+            out = _finish(live, landing, render(value, landing, live))
+        except BaseException as e:  # noqa: BLE001 - handed on, raised or told
+            error = e
+            if not live.done:
+                _fail(live, e)
+        if not race.end(out, error):
+            return
+        from ..inbox import CALLS_LABEL
+
+        text = _end_text(
+            live, tool, command, time.monotonic() - race.started, out, error, self._wsps
+        )
+        try:
+            self.inbox.put(
+                text,
+                id=f"call-{live.id}-end.{self.call_table.owner}",
+                kind="mechanism",
+                label=CALLS_LABEL,
+            )
+        except Exception:  # noqa: BLE001 - the call's end is in the call table
+            _logger.warning(
+                "tools: noting detached call %s's end failed", live.id, exc_info=True
+            )
 
     def terminal(self, command: str, cwd: str | None = None) -> ToolOutput:
         """Run a shell script in the persistent workspace, starting at
@@ -430,21 +717,22 @@ class Toolset:
         from ..calls import names_ws_git
 
         root = self.workspace.root
-        with self.lock:
-            result, landing, live = self._on(
-                "terminal",
-                command,
-                lambda ws: ws.terminal(command, cwd=cwd or root),
-                in_place=names_ws_git(command),
-            )
-        note = _landing_note(landing, live)
-        return _finish(
-            live,
-            landing,
-            ToolOutput(
+
+        def render(
+            result: Any, landing: "Landing | None", live: "LiveCall"
+        ) -> ToolOutput:
+            note = _landing_note(landing, live)
+            return ToolOutput(
                 render_terminal(result) + _cwd_note(result.cwd, cwd, root) + note,
                 is_error=result.exit_code != 0 or bool(note),
-            ),
+            )
+
+        return self._call(
+            "terminal",
+            command,
+            lambda ws: ws.terminal(command, cwd=cwd or root),
+            render,
+            in_place=names_ws_git(command),
         )
 
     def file_write(self, path: str, content: str) -> ToolOutput:
@@ -527,28 +815,28 @@ class Toolset:
                     artifacts.append((fname, path))
             return result, artifacts, problems
 
+        def render(
+            ran: tuple[Any, list[Any], list[str]],
+            landing: "Landing | None",
+            live: "LiveCall",
+        ) -> ToolOutput:
+            result, artifacts, problems = ran
+            text = render_python(result)
+            text += artifacts_note(artifacts)
+            text += _cwd_note(result.cwd, cwd, root)
+            # Problems from both passes, each once: run_python's own (the
+            # 8MB cap and its remediation) would otherwise vanish from the
+            # result the agent reads.
+            seen = set()
+            for problem in (*result.ui_problems, *problems):
+                if problem not in seen:
+                    seen.add(problem)
+                    text += f"\n[ui note: {problem}]"
+            note = _landing_note(landing, live)
+            return ToolOutput(text + note, is_error=bool(result.error) or bool(note))
+
         root = self.workspace.root
-        with self.lock:
-            (result, artifacts, problems), landing, live = self._on(
-                "run_python", code, work
-            )
-        text = render_python(result)
-        text += artifacts_note(artifacts)
-        text += _cwd_note(result.cwd, cwd, root)
-        # Problems from both passes, each once: run_python's own (the
-        # 8MB cap and its remediation) would otherwise vanish from the
-        # result the agent reads.
-        seen = set()
-        for problem in (*result.ui_problems, *problems):
-            if problem not in seen:
-                seen.add(problem)
-                text += f"\n[ui note: {problem}]"
-        note = _landing_note(landing, live)
-        return _finish(
-            live,
-            landing,
-            ToolOutput(text + note, is_error=bool(result.error) or bool(note)),
-        )
+        return self._call("run_python", code, work, render)
 
     def test_app(
         self,
