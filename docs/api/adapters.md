@@ -84,9 +84,11 @@ call's path; the next forked call and `ws.close()` wait for it.
   changed the same file or cache key meanwhile) is not applied: the
   result says so and names the scratch session that keeps it, and is
   marked `is_error`. A change to other paths lands onto the moved head.
-- `ws.runtime.interrupt()` reaches the forked call. The workspace's lock
-  is not held while it runs, so a host must not take a free lock to mean
-  no call is in flight.
+- `ws.runtime.interrupt()` reaches the forked call, and `ws.drain()`
+  drains its runtime with the workspace's. `ws.close()` waits for it to
+  land, as it waits out a call running in place. The workspace's lock is
+  not held while it runs, so a host must not take a free lock to mean no
+  call is in flight.
 - On `DudExecutor` each scratch session takes a VM from dud's pool. When
   the call lands onto a workspace still where the call started, the
   machine parks under the landed commit, so the next call resumes it
@@ -94,7 +96,9 @@ call's path; the next forked call and `ws.close()` wait for it.
 - Runs in place instead: a workspace that can't land a fork's change
   (unversioned, no `caps.land`, not opened through a `Store`, frozen),
   one whose calls don't commit (`autocommit` off, agno's
-  `commit="turn"`), and a terminal command that names `ws-git`, whose
+  `commit="turn"`), one with trees attached (`ws.files.attach`, `ws-git
+  worktree add`), which belong to the open workspace and not to its
+  commit, and a terminal command that names `ws-git`, whose
   index and graph live in the workspace's own bookkeeping, which a land
   leaves where it is. A `ws-git` reached another way inside a forked
   call refuses and says to run it as a command of its own.

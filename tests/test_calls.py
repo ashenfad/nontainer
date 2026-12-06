@@ -6,7 +6,7 @@ import time
 
 import pytest
 
-from nontainer import Store, Workspace
+from nontainer import PythonConfig, Store, Workspace
 from nontainer.adapters.tools import Toolset
 from nontainer.calls import Landing, names_ws_git, run_forked, unforkable
 from nontainer.executor import LocalExecutor
@@ -288,4 +288,58 @@ def test_closing_the_session_waits_for_scratch_sessions_to_settle(store):
     ws = store.open("s")
     Toolset(ws, calls="fork").terminal("echo z > z.txt")
     ws.close()
+    assert _calls(store) == []
+
+
+def _wait_running(ws):
+    deadline = time.monotonic() + 10
+    while not ws.runtime._linked:
+        assert time.monotonic() < deadline, "the forked call never started"
+        time.sleep(0.02)
+
+
+def test_draining_the_session_ends_a_running_forked_call(store):
+    ws = store.open("s", python=PythonConfig(isolation="process", timeout=120))
+    toolset = Toolset(ws, calls="fork", tools="split")
+    box = {}
+    t = threading.Thread(
+        target=lambda: box.setdefault(
+            "out", toolset.run_python("import time\nwhile True:\n    time.sleep(0.01)")
+        )
+    )
+    t.start()
+    _wait_running(ws)
+    started = time.monotonic()
+    ws.drain(timeout=5)
+    assert time.monotonic() - started < 20, "drain waited the forked call out"
+    t.join(timeout=10)
+    assert not t.is_alive(), "drain left the forked call running"
+    assert box["out"].is_error
+
+
+def test_closing_the_session_waits_for_a_running_forked_call_to_land(store):
+    ws = store.open("s")
+    toolset = Toolset(ws, calls="fork", tools="split")
+    t = threading.Thread(
+        target=lambda: toolset.run_python(
+            "import time\ntime.sleep(0.4)\nopen('/workspace/late.txt', 'w').write('x')"
+        )
+    )
+    t.start()
+    _wait_running(ws)
+    ws.close()
+    assert not t.is_alive()
+    with store.open("s") as again:
+        assert again.files.read("/workspace/late.txt") == b"x"
+    assert _calls(store) == []
+
+
+def test_a_workspace_with_an_attached_tree_runs_in_place(ws, store):
+    with store.open("other") as other:
+        other.files.write("/workspace/answer.md", "42\n")
+        ref = f"other@{other.head}"
+    ws.files.attach(ref, "/workspace/theirs")
+    assert "attached" in unforkable(ws)
+    out = Toolset(ws, calls="fork").terminal("cat /workspace/theirs/answer.md")
+    assert out.text.strip() == "42", out.text
     assert _calls(store) == []

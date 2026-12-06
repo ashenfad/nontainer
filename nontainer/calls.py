@@ -38,6 +38,9 @@ machine parks under that commit, which is where the next call starts.
 - a workspace whose calls don't commit (``autocommit`` off, the
   turn-granularity mode): a call's change is a commit to land, and a
   session holding staged work refuses one;
+- a workspace with trees attached (``ws.files.attach``, ``ws-git
+  worktree add``): an attachment belongs to the open workspace, not to
+  its commit, so a scratch session would not see it;
 - a terminal command that names ``ws-git``. The agent's git keeps its
   index and commit graph in the session's own bookkeeping, which a land
   leaves where it is, so a ws-git verb has to run on the session
@@ -115,6 +118,8 @@ def unforkable(ws: Workspace) -> str | None:
         return "the workspace is a frozen snapshot"
     if not ws.autocommit:
         return "the workspace's calls don't commit (autocommit is off)"
+    if ws.files.attachments():
+        return "the workspace has attached trees, which a scratch session lacks"
     return None
 
 
@@ -126,14 +131,28 @@ def run_forked(
     returned with where the change went.
 
     ``call`` gets the scratch session's workspace and must do its work
-    there. Interrupting ``ws``'s runtime interrupts the call. If ``call``
-    raises, nothing lands and the scratch session is deleted. Refuses
-    with :class:`ValueError` a workspace :func:`unforkable` names a
-    reason for.
+    there. Interrupting ``ws``'s runtime interrupts the call, and
+    draining it drains the call's runtime too; ``ws.close()`` waits for
+    the call to land. If ``call`` raises, nothing lands and the scratch
+    session is deleted. Refuses with :class:`ValueError` a workspace
+    :func:`unforkable` names a reason for.
     """
     why = unforkable(ws)
     if why is not None:
         raise ValueError(f"can't run a call on a fork: {why}")
+    with ws._calls_idle:
+        ws._calls_running += 1
+    try:
+        return _run_forked(ws, tool, call)
+    finally:
+        with ws._calls_idle:
+            ws._calls_running -= 1
+            ws._calls_idle.notify_all()
+
+
+def _run_forked(
+    ws: Workspace, tool: str, call: Callable[[Workspace], T]
+) -> tuple[T, Landing]:
     _wait_settled(ws)
     store = ws.store
     assert store is not None  # unforkable() checked

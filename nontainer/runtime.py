@@ -806,10 +806,13 @@ class Runtime:
 
     @contextmanager
     def _linking(self, runtime: "Runtime") -> Iterator[None]:
-        """While the block runs, :meth:`interrupt` here also interrupts
-        ``runtime``: the runtime of a fork running a call for this
-        workspace."""
+        """While the block runs, :meth:`interrupt` and :meth:`drain` here
+        also reach ``runtime``: the runtime of a fork running a call for
+        this workspace. Refused once this runtime is closed, so no call
+        starts on a fork after a drain."""
         with self._interrupts_lock:
+            if self._closed:
+                raise RuntimeError("Runtime is closed")
             self._linked.add(runtime)
         try:
             yield
@@ -843,12 +846,23 @@ class Runtime:
         ``supervise_tree``. Processes the host started itself, a host
         object's or a custom command's included, are the host's to
         account for. Safe to call again, and after :meth:`close`.
+
+        A call running on a fork for this workspace
+        (``Toolset(calls="fork")``) is drained with it: its runtime is
+        drained the same way, and the result is the less certain of the
+        two, its counts summed.
         """
         self.close()
         drain = getattr(self._executor, "drain", None)
-        if drain is None:
-            return DrainResult("unsupported")
-        return drain(timeout)
+        result = DrainResult("unsupported") if drain is None else drain(timeout)
+        # A call running on a fork for this workspace (the toolset's
+        # forked calls) runs in the fork's runtime, and the workspace's
+        # job is not over until that runtime is drained too.
+        with self._interrupts_lock:
+            linked = list(self._linked)
+        for runtime in linked:
+            result = _worse(result, runtime.drain(timeout))
+        return result
 
     @property
     def interrupts(self) -> int:
@@ -892,3 +906,17 @@ class Runtime:
                 RuntimeWarning,
                 stacklevel=3,
             )
+
+
+_DRAIN_ORDER = ("confirmed", "unsupported", "timed_out", "lost_contact")
+
+
+def _worse(a: DrainResult, b: DrainResult) -> DrainResult:
+    """Two drains as one: the less certain status, the counts summed."""
+    status = max(a.status, b.status, key=_DRAIN_ORDER.index)
+    return DrainResult(
+        status,
+        workers=a.workers + b.workers,
+        helpers=a.helpers + b.helpers,
+        killed=a.killed + b.killed,
+    )
