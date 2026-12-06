@@ -432,6 +432,38 @@ def test_a_note_put_again_under_a_forgotten_id_drops_the_old_images():
     assert inbox.pending()[0].images == (NoteImage(PNG + b"2", "capture 1"),)
 
 
+class _ImagesGap(Memory):
+    """A key-value store that runs ``gap`` once, just before the first
+    read of image keys: another writer getting in between a note's body
+    and its images, on cue."""
+
+    gap: Callable[[], object] | None = None
+
+    def get_many(self, *args):
+        keys = self._normalize_keys(args)
+        if self.gap is not None and any("/image/" in k for k in keys):
+            gap, self.gap = self.gap, None
+            gap()
+        return super().get_many(keys)
+
+
+def test_a_note_replaced_while_its_images_are_read_is_never_mixed():
+    """The old note's text must never come back with the new one's
+    images: its id forgotten and put again between the two reads."""
+    kv = _ImagesGap()
+    reader = Inbox(store=KvInboxStore(kv, "s"), settled_ttl=0)
+    writer = Inbox(store=KvInboxStore(kv, "s"), settled_ttl=0)
+    reader.put("first", id="shot", images=[NoteImage(PNG, "capture 1")])
+
+    def replace_it():
+        writer.withdraw("shot")
+        writer.put("second", id="shot", images=[NoteImage(PNG + b"2", "capture 1")])
+
+    kv.gap = replace_it
+    (got,) = reader.pending()
+    assert (got.text, got.images[0].png) == ("second", PNG + b"2")
+
+
 class _GapStore(MemoryInboxStore):
     """A memory store that runs ``gap`` once, just after a change has
     been written and before it returns: another thread getting in
