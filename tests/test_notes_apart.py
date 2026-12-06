@@ -231,6 +231,25 @@ def test_note_images_leave_agnos_media_message_with_the_notes():
     assert out[1].images == [noted] and "look" in out[1].content
 
 
+def test_a_text_note_follows_agnos_media_message_for_the_round():
+    from agno.media import Image
+
+    from nontainer.adapters.agno import notes_apart
+
+    own = Image(content=_PNG, format="png", id="/plot.png")
+    media = dict(role="user", content="The tool call above...", images=[own])
+    messages = _messages(
+        dict(role="tool", content="plot" + _block("look"), tool_call_id="a"),
+        media,
+        dict(role="assistant", content="ok"),
+    )
+    out = notes_apart(messages)
+    assert [m.role for m in out] == ["tool", "user", "user", "assistant"]
+    assert out[0].content == "plot"
+    assert out[1] is messages[1]  # the media message, as it was
+    assert out[2].content.endswith("look") and not out[2].images
+
+
 class _Recording:
     """An agno model built on the fly: replies come from ``replies`` (text,
     or a ``(tool, args)`` call), and each request's messages are kept."""
