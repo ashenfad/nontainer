@@ -14,11 +14,6 @@ if TYPE_CHECKING:
     from .core import Store
 
 
-# The workspace root a commit is read under when the caller names none:
-# the root a session opens at by default.
-_DEFAULT_ROOT = "/workspace"
-
-
 @dataclass(frozen=True)
 class FileChange:
     """One file or directory that changed.
@@ -58,16 +53,14 @@ class StateChanges:
     """The change from ``base`` to ``theirs``, as ``ws.land`` reads it.
 
     ``files`` and ``cache`` are the state a land moves, in path and key
-    order. ``cwd`` is ``(before, after)`` when a land would move the cwd
-    to ``after``, ``before`` being what ``base`` stored (``None`` for
-    none), and ``None`` when it would not. ``bookkeeping`` names the
+    order. ``bookkeeping`` names the
     framework bookkeeping that also differs between the two, which a
     land leaves as it is: any of ``"ws-git"``, ``"view"``,
     ``"conversation"``, ``"compaction"`` and ``"other"``.
 
     ``entries`` and ``stored_bytes`` are the measures ``max_entries``
     and ``max_bytes`` bound: the changed files, directories and cache
-    keys, and the cwd if it moves; and the bytes the change stores, the
+    keys; and the bytes the change stores, the
     stored size of every file it adds or modifies and every cache value
     it sets, as kvgit records them, a few bytes of encoding included. A
     description is true for as long as both refs read: each names one
@@ -78,20 +71,18 @@ class StateChanges:
     theirs: Ref
     files: tuple[FileChange, ...] = ()
     cache: tuple[CacheChange, ...] = ()
-    cwd: tuple[str | None, str] | None = None
     bookkeeping: frozenset[str] = frozenset()
     stored_bytes: int = 0
 
     @property
     def entries(self) -> int:
-        """Changed files, directories and cache keys, and the cwd if it
-        moves."""
-        return len(self.files) + len(self.cache) + (self.cwd is not None)
+        """Changed files, directories and cache keys."""
+        return len(self.files) + len(self.cache)
 
     def __bool__(self) -> bool:
         """Whether a land would move anything. Bookkeeping alone does not
         count: a land leaves it where it is."""
-        return bool(self.files or self.cache or self.cwd)
+        return bool(self.files or self.cache)
 
 
 class _Changes:
@@ -104,7 +95,6 @@ class _Changes:
         base: "str | Ref",
         theirs: "str | Ref",
         *,
-        root: str | None = None,
         max_entries: int | None = None,
         max_bytes: int | None = None,
     ) -> StateChanges:
@@ -115,22 +105,19 @@ class _Changes:
         Read-only: nothing is opened writable, committed or moved, so a
         host can apply its own policy to a result before it lands it.
         It describes what a land moves (files and directories, metadata
-        changes among them, cache sets and deletes, the cwd) and names
+        changes among them, cache sets and deletes) and names
         the bookkeeping that differs as well, which a land leaves alone,
         so a caller never reads storage keys. See :class:`StateChanges`.
 
         ``base`` and ``theirs`` are exact states, validated as
         :meth:`resolve` validates a ref: ``session@commit`` (whole or
         short), a :class:`Ref`, a store tag's ref, or a published
-        version's ref. ``root`` is the workspace root the two were made
-        under, for a lineage not at the default one: it decides, as it
-        does for a land, whether a commit stored a cwd at all.
+        version's ref.
 
         The change is measured from the store's own records first:
         which keys differ, and the stored size kvgit keeps beside each
         value. No file or cache value is read for that, and nothing that
-        did not change is read at all; only the two cwd slots are, to
-        tell whether the cwd moves. ``max_entries`` and ``max_bytes``
+        did not change is read at all. ``max_entries`` and ``max_bytes``
         bound the two measures (:attr:`StateChanges.entries`,
         :attr:`StateChanges.stored_bytes`), and a change past either
         raises :class:`~nontainer.errors.ChangesTooLarge` before anything
@@ -158,7 +145,6 @@ class _Changes:
         for name, bound in (("max_entries", max_entries), ("max_bytes", max_bytes)):
             if bound is not None and (not isinstance(bound, int) or bound < 0):
                 raise ValueError(f"{name} must be a whole number of 0 or more")
-        root = root or _DEFAULT_ROOT
         base_ref = self._exact_ref(base, "describing changes from")
         theirs_ref = self._exact_ref(theirs, "describing changes to")
         repo = self._kvgit_repo(create=True)
@@ -184,7 +170,6 @@ class _Changes:
         blobs: dict[str, tuple[str, Any]] = {}
         rows: dict[str, tuple[str, Any]] = {}
         cache: list[CacheChange] = []
-        cwd_changed = False
         stored = 0
         for key, change in raw.items():
             kind = state_kind(key)
@@ -205,19 +190,9 @@ class _Changes:
                         size=size,
                     )
                 )
-            elif kind == "cwd":
-                cwd_changed = True
-
-        cwd = None
-        if cwd_changed:
-            before, after = (
-                sides[which].get(VirtualFS.CWD_KEY) for which in ("base", "theirs")
-            )
-            if _stored_cwd(after, root):
-                cwd = (before if _stored_cwd(before, root) else None, after)
 
         paths = set(blobs) | set(rows)
-        entries = len(paths) + len(cache) + (cwd is not None)
+        entries = len(paths) + len(cache)
         if (max_entries is not None and entries > max_entries) or (
             max_bytes is not None and stored > max_bytes
         ):
@@ -292,7 +267,6 @@ class _Changes:
             theirs=theirs_ref,
             files=tuple(files),
             cache=tuple(sorted(cache, key=lambda c: c.key)),
-            cwd=cwd,
             bookkeeping=bookkeeping,
             stored_bytes=stored,
         )
@@ -355,11 +329,3 @@ def _parsed_row(parse: Any, value: Any) -> dict[str, Any] | None:
         return parse(value)
     except Exception:  # noqa: BLE001 - an unreadable row describes nothing
         return None
-
-
-def _stored_cwd(value: Any, root: str) -> bool:
-    """Whether a commit's cwd slot holds a cwd of its own, by the rule a
-    land and an open read it with: under a root other than ``/``, the
-    root itself is what a mount composition committed before 0.11.12 in
-    place of one."""
-    return isinstance(value, str) and (value != "/" or root == "/")

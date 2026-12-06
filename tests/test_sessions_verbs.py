@@ -691,33 +691,35 @@ def test_attach_mounts_another_sessions_tree_read_only(ws, store):
     assert not ws.files.exists("/reviews/review.md")
 
 
-def test_attaching_does_not_move_the_session(ws, store):
+def test_calls_read_the_same_relative_paths_through_an_attachment(ws, store):
     """Composing an attachment moves the working directory into the
     composition, which needs the filesystem beneath it at the root.
-    The session must not notice: same cwd, same relative paths."""
+    Calls must not notice: they start where they did, and the same
+    relative paths name the same files."""
     _seed(ws, **{"a.txt": "mine\n"})
     other = store.open("reviewer")
     other.files.write("/workspace/review.md", "ok\n")
     other.commit(info={"tool": "test"})
     other.close()
 
-    ws.terminal("mkdir -p deep; cd deep")
-    assert ws.terminal("pwd").stdout.strip() == "/workspace/deep"
+    ws.terminal("mkdir -p deep")
+    assert ws.terminal("pwd", cwd="deep").stdout.strip() == "/workspace/deep"
 
     ws.files.attach("reviewer", "reviews")
-    assert ws.terminal("pwd").stdout.strip() == "/workspace/deep"
-    assert ws.terminal("cat ../a.txt").stdout == "mine\n"
-    assert ws.terminal("cat ../reviews/review.md").stdout == "ok\n"
+    assert ws.terminal("pwd").stdout.strip() == "/workspace"
+    assert ws.terminal("pwd", cwd="deep").stdout.strip() == "/workspace/deep"
+    assert ws.terminal("cat ../a.txt", cwd="deep").stdout == "mine\n"
+    assert ws.terminal("cat ../reviews/review.md", cwd="deep").stdout == "ok\n"
 
     ws.files.detach("reviews")
-    assert ws.terminal("pwd").stdout.strip() == "/workspace/deep"
-    assert ws.terminal("cat ../a.txt").stdout == "mine\n"
+    assert ws.terminal("pwd").stdout.strip() == "/workspace"
+    assert ws.terminal("cat ../a.txt", cwd="deep").stdout == "mine\n"
 
 
-def test_a_session_with_a_tree_attached_keeps_its_cwd(ws, store):
-    """The attachment's composition keeps its cwd under the session's
-    own key, so attaching moves nothing and the cwd is stored as it
-    was (#310). Detaching from inside the attachment goes home."""
+def test_a_session_with_a_tree_attached_stores_no_cwd(ws, store):
+    """Attaching stores nothing about the cwd, and a call that ended
+    inside an attachment leaves the next one at the root, detached or
+    not."""
     from monkeyfs import VirtualFS
 
     _seed(ws, **{"a.txt": "mine\n"})
@@ -726,14 +728,12 @@ def test_a_session_with_a_tree_attached_keeps_its_cwd(ws, store):
     other.commit(info={"tool": "test"})
     other.close()
 
-    ws.terminal("mkdir -p deep; cd deep")
+    ws.terminal("mkdir -p deep")
     ws.files.attach("reviewer", "reviews")
-    assert ws._provider.kv.get(VirtualFS.CWD_KEY) == "/workspace/deep"
+    assert VirtualFS.CWD_KEY not in ws._provider.kv
     ws.commit(info={"tool": "test"})
 
-    # detaching from INSIDE the attachment has nowhere to go back to,
-    # so it lands on the workspace root rather than the filesystem's
-    ws.terminal("cd /workspace/reviews")
+    assert ws.terminal("cd /workspace/reviews").cwd == "/workspace/reviews"
     ws.files.detach("reviews")
     assert ws.terminal("pwd").stdout.strip() == "/workspace"
     ws.close()

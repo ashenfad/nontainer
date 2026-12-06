@@ -32,10 +32,11 @@ def provider(tmp_path, session):
     return KvgitProvider(repo, repo.worktree(session, create=True), session=session)
 
 
-def to_legacy(tmp_path, session, *, table=True, cwd=True, keep_slot=False):
+def to_legacy(tmp_path, session, *, table=True, cwd="/workspace/deep", slot=None):
     """Rewrite a branch head the way the old layout left it; returns the
-    commit. The rows fold into one table; the cwd moves to the old key,
-    leaving the filesystem's slot empty unless ``keep_slot``."""
+    commit. The rows fold into one table, and ``cwd`` goes under the old
+    key (``None`` for none). ``slot`` is a cwd the filesystem's own key
+    held beside it, as a head written under both keys did."""
     p = provider(tmp_path, session)
     try:
         kv = p.kv
@@ -46,10 +47,10 @@ def to_legacy(tmp_path, session, *, table=True, cwd=True, keep_slot=False):
                     entries[VirtualFS.path_for_metadata_key(key)] = json.loads(kv[key])
                     del kv[key]
             kv[LEGACY_TABLE_KEY] = json.dumps(entries).encode()
-        if cwd:
-            kv[LEGACY_CWD_KEY] = kv.get(VirtualFS.CWD_KEY) or "/workspace"
-            if not keep_slot:
-                del kv[VirtualFS.CWD_KEY]
+        if cwd is not None:
+            kv[LEGACY_CWD_KEY] = cwd
+        if slot is not None:
+            kv[VirtualFS.CWD_KEY] = slot
         return p.commit(info={"tool": "legacy"})
     finally:
         p.close()
@@ -105,12 +106,12 @@ def head_of(tmp_path, session):
 
 
 def seeded(tmp_path, session="old"):
-    """A store with one session: files, an explicit directory, a cwd."""
+    """A store with one session: files and explicit directories."""
     store = Store(tmp_path)
     with store.open(session) as ws:
         ws.files.write("a.txt", "alpha\n")
         ws.files.write("sub/b.txt", "beta beta\n")
-        ws.terminal("mkdir -p deep; cd deep")
+        ws.terminal("mkdir -p deep")
     return store
 
 
@@ -130,7 +131,6 @@ def test_migrate_turns_the_table_into_rows_and_keeps_the_metadata(tmp_path):
     assert report.found == (LEGACY_TABLE_KEY, LEGACY_CWD_KEY)
     assert report.rows == len(before)
     assert (report.kept, report.dropped) == (0, 0)
-    assert report.cwd == "/workspace/deep"
     assert not report.dry_run and not report.clean
 
     # one commit, on top of the legacy head, holding the whole change
@@ -149,7 +149,7 @@ def test_migrate_turns_the_table_into_rows_and_keeps_the_metadata(tmp_path):
     assert metadata(tmp_path, "old") == before
 
     with store.open("old") as ws:
-        assert ws.terminal("pwd").stdout.strip() == "/workspace/deep"
+        assert ws.terminal("pwd").stdout.strip() == "/workspace"
         assert ws.files.read("/workspace/sub/b.txt") == b"beta beta\n"
         assert ws.files.fs.stat("/workspace/sub/b.txt").size == len(b"beta beta\n")
         assert ws.files.fs.isdir("/workspace/deep")
@@ -161,7 +161,7 @@ def test_an_existing_row_wins_over_the_table_entry(tmp_path):
     record, and it stands."""
     store = seeded(tmp_path)
     before = metadata(tmp_path, "old")
-    to_legacy(tmp_path, "old", cwd=False)
+    to_legacy(tmp_path, "old", cwd=None)
     p = provider(tmp_path, "old")
     try:
         row = p.fs.metadata_key("/workspace/a.txt")
@@ -193,25 +193,49 @@ def test_an_existing_row_wins_over_the_table_entry(tmp_path):
         p.close()
 
 
-def test_the_cwd_slot_keeps_its_own_value_when_it_has_one(tmp_path):
-    """A head written under both keys: the filesystem's slot is the one
-    that resolved paths, so the old value is dropped, not moved."""
+def test_the_old_cwd_key_is_deleted_and_no_cwd_is_kept(tmp_path):
+    """Nothing stores a cwd any more: the old key goes, and the session
+    starts at the root like any other."""
     store = seeded(tmp_path)
-    to_legacy(tmp_path, "old", table=False, keep_slot=True)
+    to_legacy(tmp_path, "old", table=False)
+
+    report = store.migrate_layout("old")["old"]
+
+    assert report.found == (LEGACY_CWD_KEY,)
+    assert LEGACY_CWD_KEY not in keys_at(tmp_path, "old")
+    with store.open("old") as ws:
+        assert ws.terminal("pwd").stdout.strip() == "/workspace"
+
+
+def test_relative_entries_resolve_under_the_filesystems_own_cwd_key(tmp_path):
+    """A head written under both keys: the filesystem's own key is the
+    one that resolved paths, so a relative entry lands under it and not
+    under the old key's."""
+    store = seeded(tmp_path)
+    to_legacy(tmp_path, "old", cwd="/workspace/sub", slot="/workspace/deep")
     p = provider(tmp_path, "old")
     try:
-        p.kv[LEGACY_CWD_KEY] = "/workspace/stale"
+        p.kv[p.fs._encode_path("/workspace/deep/rel.txt")] = b"relative\n"
+        table = json.loads(p.kv[LEGACY_TABLE_KEY])
+        table["rel.txt"] = {
+            "size": 9,
+            "created_at": "2026-01-01T00:00:00+00:00",
+            "modified_at": "2026-01-01T00:00:00+00:00",
+            "is_dir": False,
+        }
+        p.kv[LEGACY_TABLE_KEY] = json.dumps(table).encode()
         p.commit(info={"tool": "legacy"})
     finally:
         p.close()
 
     report = store.migrate_layout("old")["old"]
 
-    assert report.found == (LEGACY_CWD_KEY,)
-    assert report.cwd is None
-    assert LEGACY_CWD_KEY not in keys_at(tmp_path, "old")
-    with store.open("old") as ws:
-        assert ws.terminal("pwd").stdout.strip() == "/workspace/deep"
+    assert report.dropped == 0
+    p = provider(tmp_path, "old")
+    try:
+        assert p.fs.metadata_key("/workspace/deep/rel.txt") in p.kv
+    finally:
+        p.close()
 
 
 def test_a_second_run_is_a_no_op(tmp_path):
@@ -246,18 +270,16 @@ def test_a_dry_run_reports_and_writes_nothing(tmp_path):
     assert report.dry_run and report.commit is None
     assert report.found == (LEGACY_TABLE_KEY, LEGACY_CWD_KEY)
     assert report.rows == len(before)
-    assert report.cwd == "/workspace/deep"
     assert head_of(tmp_path, "old") == legacy
     keys = keys_at(tmp_path, "old")
     assert LEGACY_TABLE_KEY in keys and LEGACY_CWD_KEY in keys
     # and the real run reports the same numbers
     real = store.migrate_layout()["old"]
-    assert (real.found, real.rows, real.kept, real.dropped, real.cwd) == (
+    assert (real.found, real.rows, real.kept, real.dropped) == (
         report.found,
         report.rows,
         report.kept,
         report.dropped,
-        report.cwd,
     )
 
 
@@ -351,7 +373,7 @@ def test_a_writable_open_of_an_unmigrated_session_is_refused(tmp_path):
 
 def test_a_head_with_only_the_table_is_refused_too(tmp_path):
     store = seeded(tmp_path)
-    to_legacy(tmp_path, "old", cwd=False)
+    to_legacy(tmp_path, "old", cwd=None)
     with pytest.raises(LegacyLayoutError) as excinfo:
         store.open("old")
     assert excinfo.value.keys == (LEGACY_TABLE_KEY,)
@@ -455,7 +477,7 @@ def test_a_restore_to_an_old_commit_lands_in_the_current_layout(tmp_path):
         assert LEGACY_TABLE_KEY not in kv and LEGACY_CWD_KEY not in kv
         assert ws.files.read("/workspace/a.txt") == b"alpha\n"
         assert ws.files.read("/workspace/sub/b.txt") == b"beta beta\n"
-        assert ws.terminal("pwd").stdout.strip() == "/workspace/deep"
+        assert ws.terminal("pwd").stdout.strip() == "/workspace"
         # the same state again writes nothing
         assert ws.checkout(legacy) == landed
     assert metadata(tmp_path, "old") == before

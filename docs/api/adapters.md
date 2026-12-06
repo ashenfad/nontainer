@@ -81,7 +81,7 @@ result reports the artifacts a call saved either way.
 
 **Forked calls** (`calls="fork"`, `nontainer.calls`). Each `terminal`
 and `run_python` call runs in a scratch session at the workspace's head
-(`Store.scratch`: files, cache, cwd, the agent's ws-git state and a
+(`Store.scratch`: files, cache, the agent's ws-git state and a
 narrowed view as the commit holds them), and its change lands on the
 workspace as one commit under the call's own tool (`ws.land`). The log,
 `ws-git status` and the result read as they would had the call run in
@@ -515,8 +515,8 @@ both produce the same binding, the same file, and the same
 ### agno sessions (`nontainer.adapters.agno_db`, `[agno]` extra)
 
 The agent's conversation stored in the workspace branch, so one commit
-holds the turn's files, `cache`, cwd **and** memory — `ws.checkout(commit)`
-restores all four, `fork_session()` branches all four. Design and
+holds the turn's files, `cache` **and** memory — `ws.checkout(commit)`
+restores all three, `fork_session()` branches all three. Design and
 rationale: [agno-sessions.md](../agno-sessions.md).
 
 ```python

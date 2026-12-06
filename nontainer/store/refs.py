@@ -229,7 +229,7 @@ class StoreTags:
     def at(self, name: str, **settings: Any) -> "Workspace":
         """A frozen workspace over the tagged state.
 
-        Reads see the tagged files, cache and cwd; nothing can be
+        Reads see the tagged files and cache; nothing can be
         written or committed. Close it when done — it holds an executor
         and a store handle of its own.
 

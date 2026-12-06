@@ -36,7 +36,7 @@ untrusted input.
 
 `root` is the **workspace root**: the absolute path agent-visible
 files live under, and the one path contract shared across executors.
-cwd starts there, VFS module imports resolve from it, skills live
+Every call starts there, VFS module imports resolve from it, skills live
 at `<root>/skills`, the app tree is `<root>/app` — and a VM executor
 (dud) mounts its guest workspace at this exact path, so an absolute
 path in agent code names the same file on every executor. Forks
@@ -183,16 +183,15 @@ await ws.aterminal(command, *, cwd=None) -> TerminalResult
 await ws.arun_python(code, *, inputs=None, keep=None, cwd=None) -> PythonResult
 ```
 
-**`cwd` is where a call starts**, absolute or relative to the workspace
-root. A `cd` (or `os.chdir`) inside it lasts for the call only: when it
-ends, the session's cwd is where it was, and `result.cwd` says where the
-call ended. A `cwd` that is not a directory fails the call without
-running it. A call given no `cwd` starts at the session's cwd, and its
-`cd` moves it, as before. The agent's tools give every call one (the
-root unless the agent names another), so a call never starts where
-another left off, and calls running side by side on forks can't race
-over it. On dud, an empty directory made in the guest isn't on the host
-until it holds a file, so a `cwd` naming one is refused until then.
+**Every call starts at the workspace root, or in the directory its
+`cwd` names**, absolute or relative to the root. A `cd` (or `os.chdir`)
+inside it lasts for the call only, and `result.cwd` says where the call
+ended. A `cwd` that is not a directory fails the call without running
+it. Nothing stores a cwd: a commit, a fork, a land and a reopen hold
+none, so a call never starts where another left off, and calls running
+side by side on forks can't race over it. On dud, an empty directory
+made in the guest isn't on the host until it holds a file, so a `cwd`
+naming one is refused until then.
 
 Neither raises for agent-code failure — check truthiness. `inputs`
 must be picklable data (per-call counterpart to the construction-time

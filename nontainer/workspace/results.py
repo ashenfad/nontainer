@@ -33,9 +33,9 @@ class TerminalResult:
     model's observation."""
 
     cwd: str | None = None
-    """The directory the call ended in. For a call given a ``cwd``,
-    the session's own cwd is put back when it ends, so this is where
-    the script's ``cd`` took it. ``None`` for a call that did not run."""
+    """The directory the call ended in, where the script's ``cd`` took
+    it. The next call starts at the workspace root, or in its own
+    ``cwd``, whatever this says. ``None`` for a call that did not run."""
 
     def __bool__(self) -> bool:
         return self.exit_code == 0

@@ -162,7 +162,6 @@ def test_the_published_commit_holds_the_subtree_and_nothing_else(tmp_path):
     ws = seeded(store)
     session_keys = commit_keys(store, ws.ref)
     assert any(k.startswith("__cache__/") for k in session_keys)
-    assert VirtualFS.CWD_KEY in session_keys
     assert "__agno__/session" in session_keys
 
     pub = store.publish(ws, "scoreboard")

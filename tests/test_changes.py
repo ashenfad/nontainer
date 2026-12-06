@@ -21,9 +21,10 @@ def store(tmp_path):
     st.close()
 
 
-def test_cache_and_cwd_with_files_unchanged(store):
+def test_the_cache_with_files_unchanged(store):
     """The issue's case: the files are the same, and ws.diff says so,
-    while the cache and the cwd moved."""
+    while the cache moved. A call that changed directory changed
+    nothing: no cwd is stored."""
     with store.open("demo", autocommit=False) as ws:
         ws.terminal("mkdir work")
         ws.commit()
@@ -37,9 +38,8 @@ def test_cache_and_cwd_with_files_unchanged(store):
     assert changes.files == ()
     assert [(c.key, c.change) for c in changes.cache] == [("count", "set")]
     assert changes.cache[0].size > 0
-    assert changes.cwd == ("/workspace", "/workspace/work")
     assert changes.bookkeeping == frozenset()
-    assert changes.entries == 2
+    assert changes.entries == 1
     assert changes and changes.base == before and changes.theirs == after
 
 
@@ -118,7 +118,7 @@ def test_bookkeeping_is_named_and_not_a_change(store):
         theirs = child.ref
 
     changes = store.changes(base, theirs)
-    assert changes.files == () and changes.cache == () and changes.cwd is None
+    assert changes.files == () and changes.cache == ()
     assert changes.bookkeeping == {"ws-git", "view"}
     assert not changes
 

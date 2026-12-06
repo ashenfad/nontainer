@@ -5,8 +5,9 @@ Two keys are what is left of that layout:
 - ``__vfs_metadata__`` — every file's size and timestamps in one JSON
   table. Today each file has a metadata row of its own beside its blob
   (``VirtualFS.META_PREFIX``).
-- ``__cwd__`` — nontainer's own copy of the working directory. Today
-  the filesystem's cwd slot (``VirtualFS.CWD_KEY``) is the only one.
+- ``__cwd__`` — nontainer's own copy of the working directory. Nothing
+  stores a working directory today: every call starts at the workspace
+  root, or in the directory it names.
 
 Neither is live state any more. A writable workspace refuses a branch
 head that carries either (:class:`~nontainer.errors.LegacyLayoutError`),
@@ -27,12 +28,12 @@ The conversion, which is the same wherever it runs:
 - each table entry becomes the row monkeyfs writes for that path, unless
   the path already has a row, which wins;
 - an entry for a file with no blob at its path is looked for under the
-  tree's cwd, which is where monkeyfs 0.1.8 and earlier keyed a relative
-  write; one that describes no file there either is dropped;
-- ``__cwd__`` moves into the cwd slot when the slot is empty, or holds
-  the filesystem root — which is where a composition parks the
-  filesystem and never where a session was left;
-- both keys are then deleted.
+  cwd the tree stored, which is where monkeyfs 0.1.8 and earlier keyed a
+  relative write; one that describes no file there either is dropped.
+  That cwd is ``__cwd__`` where the filesystem's own cwd key is empty or
+  holds the root (where a composition parked the filesystem, never
+  where a session was left), and that key otherwise;
+- both legacy keys are then deleted.
 
 Frozen state is never rewritten. A tag names one commit forever, a
 publication's branch is served as it is, and an old commit in a
@@ -87,7 +88,6 @@ class _Plan:
     rows: int = 0
     kept: int = 0
     dropped: int = 0
-    cwd: str | None = None
 
 
 def _plan(state: Any) -> _Plan:
@@ -98,19 +98,6 @@ def _plan(state: Any) -> _Plan:
     if not found:
         return _Plan(found=())
     writes: dict[str, Any] = {}
-    moved_cwd: str | None = None
-    if LEGACY_CWD_KEY in found:
-        legacy = state.get(LEGACY_CWD_KEY)
-        slot = state.get(VirtualFS.CWD_KEY)
-        if (
-            isinstance(legacy, str)
-            and legacy.startswith("/")
-            and legacy != "/"
-            and slot in (None, "", "/")
-        ):
-            writes[VirtualFS.CWD_KEY] = legacy
-            moved_cwd = legacy
-
     rows = kept = dropped = 0
     if LEGACY_TABLE_KEY in found:
         vfs = VirtualFS(state)
@@ -118,7 +105,7 @@ def _plan(state: Any) -> _Plan:
         # with an unparseable body or entry skipped exactly as a read
         # skips it.
         table = vfs._legacy()
-        cwd = writes.get(VirtualFS.CWD_KEY) or state.get(VirtualFS.CWD_KEY) or "/"
+        cwd = _stored_cwd(state, found)
         for path in sorted(table):
             meta = table[path]
             target = path
@@ -147,16 +134,29 @@ def _plan(state: Any) -> _Plan:
         rows=rows,
         kept=kept,
         dropped=dropped,
-        cwd=moved_cwd,
     )
+
+
+def _stored_cwd(state: Any, found: tuple[str, ...]) -> str:
+    """The cwd an old tree stored, which its relative writes were keyed
+    under: ``__cwd__`` where the filesystem's own key is empty or holds
+    the root, that key otherwise, and the root where neither holds one."""
+    from monkeyfs import VirtualFS
+
+    slot = state.get(VirtualFS.CWD_KEY)
+    if LEGACY_CWD_KEY in found and slot in (None, "", "/"):
+        legacy = state.get(LEGACY_CWD_KEY)
+        if isinstance(legacy, str) and legacy.startswith("/"):
+            return legacy
+    return slot if isinstance(slot, str) and slot.startswith("/") else "/"
 
 
 class _Converted(Mapping):
     """A tree in the old layout, read as the current layout.
 
-    Read-only and lazy: the legacy keys are absent, and the rows and the
-    cwd a migration would write are present, without anything being
-    written to the tree underneath.
+    Read-only and lazy: the legacy keys are absent, and the rows a
+    migration would write are present, without anything being written
+    to the tree underneath.
     """
 
     def __init__(self, state: Any, plan: _Plan) -> None:
@@ -230,10 +230,9 @@ class LayoutMigration:
     head already in the current layout, which a migration leaves exactly
     as it is. ``rows`` counts table entries written as rows, ``kept``
     entries a row already existed for (the row wins), ``dropped``
-    entries that describe no file. ``cwd`` is the working directory
-    moved into the filesystem's slot, or ``None`` where the slot kept
-    its own. ``commit`` is the commit the migration landed: ``None`` on
-    a dry run, on a clean head, and on a backend that keeps no commits.
+    entries that describe no file. ``commit`` is the commit the
+    migration landed: ``None`` on a dry run, on a clean head, and on a
+    backend that keeps no commits.
     """
 
     session: str
@@ -241,7 +240,6 @@ class LayoutMigration:
     rows: int = 0
     kept: int = 0
     dropped: int = 0
-    cwd: str | None = None
     commit: str | None = None
     dry_run: bool = False
 
@@ -255,7 +253,7 @@ def migrate_provider(provider: Any, *, dry_run: bool = False) -> LayoutMigration
     """Rewrite one provider's head into the current layout.
 
     One commit on a versioned provider, holding every table entry as a
-    row, the cwd moved, and both legacy keys deleted; a head that
+    row and both legacy keys deleted; a head that
     carries neither key is left alone, and no commit is made for it.
     Running it twice is running it once. ``dry_run`` computes the same
     report and writes nothing.
@@ -271,7 +269,6 @@ def migrate_provider(provider: Any, *, dry_run: bool = False) -> LayoutMigration
         rows=plan.rows,
         kept=plan.kept,
         dropped=plan.dropped,
-        cwd=plan.cwd,
         dry_run=dry_run,
     )
     if not plan.found or dry_run:
@@ -317,8 +314,6 @@ def _describe(report: LayoutMigration) -> str:
         f"{report.kept} kept",
         f"{report.dropped} dropped",
     ]
-    if report.cwd is not None:
-        parts.append(f"cwd {report.cwd}")
     if report.commit is not None:
         parts.append(f"commit {report.commit[:7]}")
     verb = "would migrate" if report.dry_run else "migrated"
@@ -333,8 +328,8 @@ def _build_parser() -> Any:
         description=(
             "Rewrite session branches written before monkeyfs 0.1.10 into the "
             "current layout: the __vfs_metadata__ table becomes per-file rows "
-            "and __cwd__ moves into the filesystem's cwd slot, one commit per "
-            "branch. Publications, tags and old commits are never rewritten."
+            "and __cwd__ is deleted, one commit per branch. Publications, tags "
+            "and old commits are never rewritten."
         ),
     )
     parser.add_argument(

@@ -1,8 +1,8 @@
 """agno sessions stored in the workspace (``[agno]`` extra).
 
 One kvgit commit holds everything a turn touched: files, ``cache``,
-cwd, and the agent's conversation. ``ws.checkout(commit)`` rewinds all
-four together; ``fork_session(ws, name)`` branches all four together.
+and the agent's conversation. ``ws.checkout(commit)`` rewinds all
+three together; ``fork_session(ws, name)`` branches all three together.
 
 Wire it as agno's ``db``::
 
@@ -36,7 +36,7 @@ objects, so a branch never depends on agno's class layout and dumping
 one to plain files stays trivial.
 
 The ``__conversation__/`` prefix follows the framework convention
-(``__vfs_cwd__``, ``__cache__/``): the agent's ``cache`` view rejects
+(``__vfs_``, ``__cache__/``): the agent's ``cache`` view rejects
 ``__`` keys at write time, so agent code cannot reach the conversation.
 
 Only the sessions table lives in the branch. User memories, metrics,
@@ -73,9 +73,9 @@ HARNESS = "agno"
 
 
 def _kv(ws: Workspace) -> Any:
-    """The provider's small-value mapping — the same store the files,
-    the cache and the cwd live in, which is what makes one commit
-    cover all of them. Reached through ``ws.provider`` because it is
+    """The provider's small-value mapping — the same store the files
+    and the cache live in, which is what makes one commit cover all
+    of them. Reached through ``ws.provider`` because it is
     the substrate's surface, not the workspace's; the ``__`` prefix on
     these keys is what keeps them out of the agent's ``cache`` view."""
     return ws.provider.kv
@@ -398,7 +398,7 @@ class KvgitSessionDb(JsonDb):
     with ``info={"tool": "turn", "runs": {run_id: status}}`` — the runs
     that write changed, in order, each with the status agno gave it
     (``"COMPLETED"``, or ``"RUNNING"`` for a checkpoint). So the turn's
-    files, cache, cwd and conversation land in ONE commit, at the moment
+    files, cache and conversation land in ONE commit, at the moment
     agno persists the run, and the commit says which run it carried. The db and not a post hook fires it because agno's run loop
     executes post hooks BEFORE it persists the session: a hook-driven
     commit would capture the turn's files but not its conversation, and
@@ -997,7 +997,7 @@ class KvgitSessionDb(JsonDb):
 def fork_session(
     ws: Workspace, name: str, *, conversation: str = "inherit", at: str | None = None
 ) -> Workspace:
-    """Branch the files, the cache, the cwd AND the conversation.
+    """Branch the files, the cache AND the conversation.
 
     Forking is a workspace verb here, not an agno one. ``ws.fork(name)``
     gives the new branch every key and rebinds the conversation's index,
@@ -1081,7 +1081,7 @@ class KvgitStoreDb(JsonDb):
     - agno's own ``Agent.fork_session`` works. It writes a session
       under a new id whose ``session_data["forked_from_session_id"]``
       names the parent; the store forks the parent's branch (files,
-      cache, cwd, in one kvgit operation) and seeds agno's copy of the
+      cache, in one kvgit operation) and seeds agno's copy of the
       runs into it. That copy is agno's — every run under a fresh id —
       so the conversation is not shared by hash the way
       ``fork_session(ws, name)`` shares it. The files are.

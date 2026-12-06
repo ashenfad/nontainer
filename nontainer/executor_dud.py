@@ -868,11 +868,12 @@ class DudExecutor:
         self._executing = False
         self._executing_lock = threading.Lock()
         self._work: str | None = None  # guest workspace dir (from ping)
-        # The host fs's cwd as this executor last left the guest shell in
-        # step with it. A host cwd that differs at the next exec was moved
-        # on the host (a call given a cwd, which also puts the session's
-        # back after it), and the guest follows it before that exec.
-        self._synced_cwd: str | None = None
+        # Where the guest shell stands, as a host path; None when that is
+        # not known (a session resumed from the pool, a cwd outside the
+        # workspace). Every call starts at the host fs's cwd, which the
+        # workspace sets before it and puts back at the root after, so
+        # the guest is moved there whenever this differs from it.
+        self._guest_at: str | None = None
         # The workspace root inside the provider fs (ExecutionContext
         # .root), normalized to "" for "/" so f"{root}/{rel}" composes.
         # Host <root>/x <-> guest <work>/x is THE path mapping; on VM
@@ -1119,9 +1120,13 @@ class DudExecutor:
         teardown doesn't reap. Cleared, the next call boots afresh."""
         try:
             self._work = self._session.ping()["workspace"]
-            if not getattr(self._session, "resumed", False):
+            resumed = getattr(self._session, "resumed", False)
+            if not resumed:
                 self._push_tree()  # affinity hit: the tree is already ours
-            self._assert_guest_cwd()
+            # A resumed guest's shell stands wherever its last call left
+            # it; a pushed tree puts it at the workspace root.
+            self._guest_at = None
+            self._assert_guest_cwd(at_root=not resumed)
             # Bound and current — either freshly pushed, or resumed on
             # an affinity match, which means the tree already IS ours.
             self._tree_stale = False
@@ -1294,7 +1299,7 @@ class DudExecutor:
         try:
             with self._lock:
                 self._ensure_session()
-                if self._host_cwd_moved():
+                if self._guest_astray():
                     # A python exec starts in the guest shell's cwd, which
                     # only a shell call moves.
                     self._assert_guest_cwd(at_root=False)
@@ -1589,7 +1594,7 @@ class DudExecutor:
                     )
                 )
             )
-        self._mirror_cwd(result.cwd)
+        ended = self._note_guest_cwd(result.cwd)
         stderr = ""
         if result.timed_out:
             stderr = f"timeout: script exceeded {ctx.python_config.timeout}s"
@@ -1602,6 +1607,7 @@ class DudExecutor:
             exit_code=result.exit_code,
             stderr=stderr,
             truncated=trunc_out or trunc_err,
+            cwd=ended,
         )
 
     # -- staging -----------------------------------------------------------
@@ -1647,8 +1653,8 @@ class DudExecutor:
     def sync(self) -> None:
         """Re-materialize the guest tree from the provider (wholesale:
         push_tree wipes and rebuilds — incremental shipping is a
-        stage-3 economy), then re-assert the persisted cwd, which
-        push_tree resets to the workspace root. A push that dies
+        stage-3 economy), then put the guest shell at the host fs's cwd:
+        push_tree resets it to the workspace root. A push that dies
         mid-flight routes through ``_recover()``, whose rebuild pushes
         (or affinity-resumes) the same tree itself — no retry on top,
         or the wholesale push would run twice."""
@@ -1662,6 +1668,7 @@ class DudExecutor:
             except _lost_exc():
                 self._recover()  # rebuild pushes + re-asserts cwd itself
                 return
+            self._guest_at = None
             self._assert_guest_cwd()
 
     # -- internals ---------------------------------------------------------
@@ -1706,8 +1713,8 @@ class DudExecutor:
         """Point the guest shell at the host fs's cwd (best-effort: a
         cwd that doesn't exist guest-side, or lives outside the
         workspace root, stays where the guest shell is). ``at_root``:
-        the guest shell is at its workspace root (a tree just pushed, a
-        session just bound), so a host cwd at the root needs no call."""
+        the guest shell is at its workspace root (a tree just pushed),
+        so a host cwd at the root needs no call."""
         try:
             cwd = self._require_ctx().fs.getcwd()
         except Exception:
@@ -1717,22 +1724,23 @@ class DudExecutor:
             return  # host cwd outside the root: no guest analog
         if not (at_root and guest == self._work):
             self._session.shell(f"cd {shlex.quote(guest)}", timeout=10.0)
-        self._synced_cwd = cwd
+        self._guest_at = cwd
 
-    def _host_cwd_moved(self) -> bool:
-        """Whether the host fs's cwd moved since the guest shell was last
-        put in step with it."""
+    def _guest_astray(self) -> bool:
+        """Whether the guest shell may stand somewhere other than the
+        host fs's cwd, where the next call starts."""
         try:
-            return self._require_ctx().fs.getcwd() != self._synced_cwd
+            return self._require_ctx().fs.getcwd() != self._guest_at
         except Exception:
             return False
 
     def _follow_host_cwd(self) -> str:
-        """The line that starts a shell exec in the host fs's cwd, when
-        that moved since the guest shell was last in step with it; ``""``
-        otherwise, so a ``cd`` the host could not mirror yet (a directory
-        made and entered in one call) still holds for the next call."""
-        if not self._host_cwd_moved():
+        """The line that starts a shell exec in the host fs's cwd, where
+        the call starts, when the guest shell may stand elsewhere: a
+        ``cd`` the host could not follow (into a directory made in the
+        same call, which reaches the host only once it holds a file)
+        leaves it there. ``""`` when the guest is already in step."""
+        if not self._guest_astray():
             return ""
         guest = self._host_to_guest(self._require_ctx().fs.getcwd())
         if guest is None:
@@ -1796,25 +1804,13 @@ class DudExecutor:
         sep = "" if work.endswith("/") else "/"
         return f"{work}{sep}{rel}"
 
-    def _mirror_cwd(self, guest_cwd: str) -> None:
-        """The guest owns cwd within a session (real `cd`); mirror it
-        onto the host fs after each shell call so Workspace._save_cwd
-        persists it (and checkout/fork land where the agent was).
-        Best-effort: a directory born and entered in the same call
-        isn't in the provider until its diff lands files there — the
-        mirror catches up on the next shell call."""
-        ctx = self._require_ctx()
-        if not self._work:
-            return
-        host = self.guest_to_host(guest_cwd)
-        if host is None:
-            return
-        try:
-            if ctx.fs.getcwd() != host and ctx.fs.isdir(host):
-                ctx.fs.chdir(host)
-        except Exception:
-            pass
-        try:
-            self._synced_cwd = ctx.fs.getcwd()
-        except Exception:
-            pass
+    def _note_guest_cwd(self, guest_cwd: str | None) -> str | None:
+        """Where a shell call left the guest shell, as a host path, or
+        ``None`` outside the workspace: the call's ``result.cwd``, and
+        what the next call compares with where it starts. The host fs
+        does not follow: a directory made in the call may not reach it
+        until it holds a file, and the next call starts at the host's
+        cwd whatever this was."""
+        host = self.guest_to_host(guest_cwd) if guest_cwd and self._work else None
+        self._guest_at = host
+        return host

@@ -53,10 +53,13 @@ def test_a_forked_terminal_call_lands_its_files_and_not_its_cd(ws, store):
     assert _calls(store) == []
 
 
-def test_a_forked_call_that_moves_the_cwd_lands_it(ws):
+def test_a_forked_call_that_only_changes_directory_lands_nothing(ws):
     ws.terminal("mkdir d")
-    run_forked(ws, "terminal", lambda fork: fork.terminal("cd d"))
-    assert ws.terminal("pwd").stdout.strip() == "/workspace/d"
+    head = ws.head
+    result, landing = run_forked(ws, "terminal", lambda fork: fork.terminal("cd d"))
+    assert result.cwd == "/workspace/d"
+    assert ws.head == head and landing.commit is None
+    assert ws.terminal("pwd").stdout.strip() == "/workspace"
 
 
 def test_a_forked_python_call_lands_its_cache_and_ui(ws):

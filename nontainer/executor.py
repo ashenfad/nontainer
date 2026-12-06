@@ -25,8 +25,8 @@ The split of responsibilities:
   shell interpretation, and observation rendering (budget-aware prints,
   truncation) — rendering sits executor-side because a remote executor
   must render where the printed objects live.
-- **Workspace-side**: the single-writer lock, the commit flow, cwd
-  persistence, the cache layer's key rules, apps dispatch. Executors
+- **Workspace-side**: the single-writer lock, the commit flow, the
+  cache layer's key rules, apps dispatch. Executors
   never commit; they produce results (and, remotely, diffs) for
   the workspace to commit.
 

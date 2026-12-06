@@ -617,8 +617,7 @@ class Store(_Publishing, _Changes):
         ``__vfs_metadata__`` table and its working directory under
         ``__cwd__``, and a writable open refuses it. Migrating one is a
         single commit on its branch: each table entry becomes the
-        file's own metadata row (a row already there wins), the old cwd
-        moves into the filesystem's slot when that is empty, and both
+        file's own metadata row (a row already there wins), and both
         keys are deleted. A head in the current layout is left alone
         and costs no commit, so running this twice is running it once.
         See :mod:`nontainer.migrate` for the rules.
@@ -638,7 +637,7 @@ class Store(_Publishing, _Changes):
 
         Close any workspace open on these sessions first, as for
         :meth:`delete`. The ``agentfs`` backend keeps no table, so
-        there only the cwd key moves, with no commit to name.
+        there only the old cwd key goes, with no commit to name.
 
         Returns ``{session: LayoutMigration}`` for every session
         examined, clean ones included (``report.clean``).
@@ -674,7 +673,7 @@ class Store(_Publishing, _Changes):
         """A frozen workspace at the exact commit a ref names.
 
         ``ref`` is ``session@commit`` (see :class:`Ref`), the commit
-        whole or short. Reads see that commit's files, cache and cwd;
+        whole or short. Reads see that commit's files and cache;
         nothing can be written or committed, and nothing the live
         session does afterwards — commits, staged writes, closing —
         reaches it. Close it when done — it holds an executor and a
@@ -705,14 +704,10 @@ class Store(_Publishing, _Changes):
         before deleting their session. A store tag keeps a commit past
         its session (:attr:`tags`).
 
-        A commit made with live mounts holds the committed tree and the
-        cwd, a path like any other; the mounted contents were never in
-        it. A frozen open given the same mounts (``mounts=``) reads them
-        and starts where the session stood, even inside a mount. One that
-        cannot reach the stored directory, because it was given no such
-        mount or the directory is gone, starts at the workspace root,
-        and the stored cwd stays as it was. A commit made with mounts
-        before 0.11.12 holds no cwd, and starts at the root too.
+        A commit made with live mounts holds the committed tree; the
+        mounted contents were never in it. A frozen open given the same
+        mounts (``mounts=``) reads them. Like any workspace, it starts at
+        the workspace root.
 
         ``root`` is the workspace root to read the commit under, for a
         session that was not opened at the default one. A commit holds
@@ -799,7 +794,7 @@ class Store(_Publishing, _Changes):
         session's ref) when it chooses to, and the scratch session is
         closed and deleted like any other (:meth:`delete`).
 
-        **It is the commit's state, as it is.** Files, cache, cwd, and
+        **It is the commit's state, as it is.** Files, cache, and
         everything else the commit holds: the stored conversation, still
         the source session's, the agent's ws-git state, a narrowed view.
         :meth:`Workspace.land` leaves all of that bookkeeping where it

@@ -642,11 +642,7 @@ class AttachFS:
 
     An attachment is a ``MountFS`` mount like a workspace ``Mount`` —
     unversioned, explicit, and gone when the session closes. Composing
-    one moves the working directory into the composition. ``state`` is
-    where a composition keeps it: the session's own cwd key, where the
-    filesystem underneath owns that key (see ``_CwdState``), so
-    attaching moves nothing and the cwd is stored as it was; or None,
-    for memory, where the workspace stores the cwd itself.
+    one moves the working directory into the composition.
 
     ``home`` is where the cwd lands when the one it should go back to
     no longer resolves — detaching while standing inside the
@@ -654,14 +650,13 @@ class AttachFS:
     filesystem root.
     """
 
-    __slots__ = ("_base", "_attached", "_active", "_home", "_state")
+    __slots__ = ("_base", "_attached", "_active", "_home")
 
-    def __init__(self, base: Any, home: str = "/", *, state: Any = None) -> None:
+    def __init__(self, base: Any, home: str = "/") -> None:
         self._base = base
         self._attached: dict[str, Any] = {}
         self._active = base
         self._home = home
-        self._state = state
 
     def __repr__(self) -> str:
         return f"<{type(self._base).__name__} + {sorted(self._attached)}>"
@@ -696,7 +691,7 @@ class AttachFS:
         if self._attached:
             from monkeyfs import MountFS
 
-            active: Any = MountFS(self._base, dict(self._attached), state=self._state)
+            active: Any = MountFS(self._base, dict(self._attached))
         else:
             active = self._base
         self._active = active
@@ -711,8 +706,6 @@ class AttachFS:
     def _move(self, fs: Any, where: str) -> None:
         for target in (where, self._home):
             try:
-                # A shared cwd is already "there" and may not resolve:
-                # inside the attachment just detached.
                 if fs.getcwd() != target or not fs.isdir(target):
                     fs.chdir(target)
                 return

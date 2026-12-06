@@ -350,9 +350,9 @@ def test_opening_a_mounted_sessions_branch_without_its_mounts_writes_nothing(tmp
         finally:
             other.close()
 
-        fresh = store.open("fresh")  # a new session still stores its cwd
+        fresh = store.open("fresh")  # and a new session stores no cwd
         try:
-            assert fresh.provider.kv.get("__vfs_cwd__") == "/workspace"
+            assert "__vfs_cwd__" not in fresh.provider.kv
         finally:
             fresh.close()
     finally:

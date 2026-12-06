@@ -229,7 +229,7 @@ class Capabilities:
 
     land: bool = False
     """``land`` applies the change between two commits of any session
-    here as one framework commit: files, cache and cwd, with the
+    here as one framework commit: files and cache, with the
     session's own bookkeeping left as it is (see ``Workspace.land``).
     When False, ``land`` raises ``NotSupportedError``. Appended last,
     as ``index`` was."""
@@ -304,7 +304,7 @@ class WorkspaceDiff:
     """What changed between two commits, as workspace file paths.
 
     Absolute VFS paths, the way agent code and ``ws.files.fs`` name files
-    (``/workspace/data/in.csv``). Framework keys — the cache, cwd, the
+    (``/workspace/data/in.csv``). Framework keys — the cache, the
     stored conversation, the filesystem's own bookkeeping — are not
     files and never appear here.
 
@@ -559,19 +559,6 @@ class WorkspaceProvider(Protocol):
         """Drop uncommitted staged writes (requires ``caps.staging``)."""
         ...
 
-    def drop_unmoved_cwd(self) -> bool:
-        """Drop the staged writes when the only one is the cwd key put
-        back to the value the head holds, and say whether it did.
-
-        A filesystem that keeps the cwd in its kv writes the key on
-        every ``chdir``, so a call that changed directory and came back
-        (one given a ``cwd``, whose own is put back when it ends) would
-        otherwise commit a cwd that did not move. The workspace calls
-        this after a call that started with nothing staged. False, and
-        nothing dropped, for a provider without ``caps.staging`` or one
-        whose filesystem keeps the cwd elsewhere."""
-        ...
-
     # -- tags (gated by caps.tags) -------------------------------------
 
     def tag(
@@ -734,7 +721,6 @@ class WorkspaceProvider(Protocol):
         info: dict[str, Any] | None = None,
         expect_head: str | None = None,
         admit: Callable[[list[str]], None] | None = None,
-        cwd: bool = True,
     ) -> str | None:
         """Apply the change from ``base`` to ``theirs`` here as ONE
         appended commit carrying ``info``; returns its id, or ``None``
@@ -742,17 +728,15 @@ class WorkspaceProvider(Protocol):
         ``caps.land``).
 
         Unlike :meth:`apply`, what moves is the session's STATE: files
-        (blobs and metadata rows), cache keys and the cwd. Everything
-        else under the change, the ws-git blob, the view seed, the
-        stored conversation and compaction's records among it, stays
-        as this tree holds it. ``cwd`` False leaves the cwd key alone
-        too, for a workspace whose cwd is not the provider's to keep.
+        (blobs and metadata rows) and cache keys. Everything else under
+        the change, the ws-git blob, the view seed, the stored
+        conversation and compaction's records among it, stays as this
+        tree holds it.
 
         No conflict markers and no merge state: a file or cache key
         both this tree and the change touched, to different values,
         raises :class:`~nontainer.errors.LandConflict` with nothing
-        written. Directory and file metadata merge field by field, and
-        a cwd the change moved takes theirs.
+        written. Directory and file metadata merge field by field.
 
         ``expect_head`` names the commit this head must be: anything
         else raises :class:`~nontainer.errors.HeadMoved` with nothing

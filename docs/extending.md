@@ -25,7 +25,7 @@ need to be: `Workspace` owns the single-writer invariant.
 
 ```
 session · caps · fs · kv · dirty · head · frozen · frozen_at
-commit / checkout / history / fork / discard / drop_unmoved_cwd / merge / apply
+commit / checkout / history / fork / discard / merge / apply
 commit_at / land
 commit_keys / files_at / working_files / working_diff / key_at
 branch_head / expand_commit
@@ -40,12 +40,6 @@ leaving the attribute off. One member is optional and probed for:
 `refresh()` — re-read the branch head, discarding uncommitted writes —
 which delegation calls where it exists, to re-apply work against a head
 that won a race.
-
-`drop_unmoved_cwd()` drops the staged writes when the only one is the cwd
-key put back to the head's value, and says whether it did. A workspace
-calls it after a call that started with nothing staged, so a call that
-changed directory and came back commits nothing. A provider whose
-filesystem doesn't write the cwd into its kv returns False.
 
 Three surfaces carry the state:
 
@@ -141,7 +135,7 @@ with it False, `commit` / `checkout` / `history` / `fork` all raise
 | `staging` | writes accumulate until `commit()`; `discard()` drops them. False means writes are durable immediately and `discard()` raises |
 | `cheap_fork` | fork is O(1) with shared storage. False but versioned still forks — just expensively, by copy |
 | `merge` | `merge`, the `apply` primitive behind `ws.index.apply` and ws-git's `revert` / `cherry-pick`, and the `commit_at` lookup that names the commits an apply resolves between — three verbs, not one |
-| `land` | `land`: the change between two commits of any session, applied as one framework commit that carries files, cache and cwd and leaves the session's bookkeeping alone. Refuses rather than merges where both sides changed a key, and guards on an expected head through the commit's own compare-and-swap |
+| `land` | `land`: the change between two commits of any session, applied as one framework commit that carries files and cache and leaves the session's bookkeeping alone. Refuses rather than merges where both sides changed a key, and guards on an expected head through the commit's own compare-and-swap |
 | `tags` | `tag` / `tags` / `tag_info` / `delete_tag` / `at_tag`. Not `diff`, which is versioning's: a name is one way to reach a commit, not what makes two comparable |
 | `index` | `commit_keys` and the read views, so the agent-facing git fiction is available |
 | `sql_audit` | an operation-level audit log queryable with SQL |

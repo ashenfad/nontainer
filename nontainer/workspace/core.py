@@ -22,12 +22,11 @@ Design notes (see ``docs/design.md``):
   ``max_observation`` characters with an explicit ``truncated`` flag —
   agents handle "output was cut" far better than silent loss or a
   blown context window.
-- **cwd is the session's**, kept in the provider's kv under the
-  filesystem's own cwd key, so on versioned providers a checkout also
-  restores *where you were*. A call given no ``cwd`` starts there and
-  its ``cd`` moves it; a call given one starts there instead, and its
-  ``cd`` lasts for the call only. The agent's tools give every call
-  one.
+- **cwd is not state.** Every call starts at the workspace root, or in
+  the directory its ``cwd`` names, and a ``cd`` inside it lasts for
+  that call only. Nothing stores a cwd: a commit, a fork, a land and a
+  checkout carry files and cache, and a call never starts where
+  another left off.
 - **Execution is a seam.** How code runs — the python sandbox, the
   shell, worker lifecycle — lives behind :class:`Executor` (see
   protocol.py); the default :class:`LocalExecutor` is the in-process
@@ -92,12 +91,9 @@ from ..views import (
 from .config import Mount, Profile, PythonConfig, _Settings, normalize_root
 from .facades import WorkspaceFiles, WorkspaceIndex, WorkspaceTags
 from .fs import (
-    _cwd_key,
-    _CwdState,
     _frozen_fs,
     _frozen_message,
     _FrozenKV,
-    _owns_cwd,
     _point_over,
     _quiet_isdir,
     _SyncingFS,
@@ -145,7 +141,7 @@ def _state_identity(provider: Any, ws: Any = None) -> "Callable[[], str | None] 
     (a dirty view names no committed state, and a reusable-substrate
     executor must never tag a tree with a state it doesn't hold).
 
-    A workspace may name another commit with the same files and cwd as
+    A workspace may name another commit with the same files as
     its head (``Workspace._state_alias``, a pair of that commit and the
     head it stands for), which is then the answer for as long as the
     head is still that one. A forked call sets it once its change has
@@ -362,10 +358,10 @@ class Workspace:
         # does not: every frozen read was a tag's before commits).
         self._frozen_kind = getattr(provider, "frozen_kind", "tag")
         # A head written before monkeyfs 0.1.10 keeps its metadata in a
-        # table and its cwd under a key nothing reads as live state any
-        # more. Writing over it would build new commits on a tree this
-        # version only half reads, so a writable open refuses it before
-        # anything is written, and names the one-time migration. A
+        # table and a cwd under a key nothing reads any more. Writing
+        # over it would build new commits on a tree this version only
+        # half reads, so a writable open refuses it before anything is
+        # written, and names the one-time migration. A
         # frozen open reads it as it always did: monkeyfs still consults
         # the table for a path without a row.
         if not self._frozen:
@@ -386,9 +382,9 @@ class Workspace:
         # files.write commits fold into that call's single commit.
         self._defer_commits = False
         self._autocommit = autocommit and provider.caps.versioned and not self._frozen
-        # Construction owns the workspace root + initial cwd, but it
-        # must never absorb caller-owned staged work into an automatic
-        # init baseline. Embedders may deliberately seed provider.fs /
+        # Construction owns the workspace root, but it must never
+        # absorb caller-owned staged work into an automatic init
+        # baseline. Embedders may deliberately seed provider.fs /
         # provider.kv before wrapping it, so remember rather than reject
         # that state: initialization joins their staged view and remains
         # explicitly theirs to commit or discard.
@@ -419,7 +415,7 @@ class Workspace:
         # handed ONE filesystem object when it opens, so a tree
         # attached later has to reach it through that same object.
         self._attached: dict[str, _Attachment] = {}
-        # Another commit naming this head's files and cwd, with the head
+        # Another commit naming this head's files, with the head
         # it stands for (see _state_identity), and the background work
         # close() waits for: forked calls' scratch sessions settling
         # (nontainer.calls).
@@ -435,40 +431,9 @@ class Workspace:
         # kill from inside itself.
         self._call_table: Any = None
         self._call_id: str | None = None
-        # Where the cwd lives. Where the filesystem owns the cwd key
-        # (kvgit's VirtualFS) it is that key, and a mount or attachment
-        # composition keeps its cwd under the same key through
-        # _cwd_state: one stored cwd, mounted or not, which a commit
-        # records and a fork, a frozen read or a reopen starts from.
-        # Elsewhere the workspace stores it itself (_save_cwd).
-        self._owns_cwd = _owns_cwd(provider.fs)
-        self._cwd_state = (
-            _CwdState(provider.kv, self._root, head=lambda: provider.head)
-            if self._owns_cwd
-            else None
-        )
-        composed = self._build_fs(viewed, normalized_mounts, state=self._cwd_state)
-        # A stored cwd this handle can't use starts it at the root, and
-        # opening writes nothing: no "init" commit on a branch this
-        # handle may only have been opened to read (a delegate's, read
-        # back after it answers), and none attempted on a frozen one.
-        # Unusable is the filesystem root an earlier release's
-        # composition committed, no cwd on a tree that exists, or a
-        # directory out of this handle's reach: inside a mount it
-        # wasn't given, or gone. Holding the root without storing it
-        # takes a composition, mounts or not.
+        composed = self._build_fs(viewed, normalized_mounts)
         fresh = not _quiet_isdir(viewed, self._root)
-        if self._cwd_state is not None and not fresh:
-            stored = provider.kv.get(_cwd_key())
-            if not self._cwd_state.usable(stored, composed):
-                self._cwd_state.hide(stored)
-                if composed is viewed:
-                    composed = self._build_fs(
-                        viewed, {}, compose=True, state=self._cwd_state
-                    )
-        self._fs = AttachFS(composed, self._root, state=self._cwd_state)
-        if self._cwd_state is not None:
-            self._cwd_state.bind(self._fs)
+        self._fs = AttachFS(composed, self._root)
         # A ws-git verb's mid-call harvest can fail after the guest
         # baseline advanced (provider refused part of the harvest):
         # the handler stashes the message here and terminal() unwinds
@@ -528,7 +493,7 @@ class Workspace:
             ignore=self._ignore.source,
         )
 
-        # -- versioned initialization baseline: root + cwd belong to
+        # -- versioned initialization baseline: the root belongs to
         # workspace state, not to the first tool call. They must exist
         # before the executor opens (a remote executor materializes its
         # guest tree from them), and a fresh versioned workspace commits
@@ -543,38 +508,16 @@ class Workspace:
             self._fs.makedirs(self._root, exist_ok=True)
             initialized = True
 
-        # -- stateful cwd: where the filesystem left it, or the
-        # workspace root on a fresh session. Guarded so a no-op chdir
-        # doesn't dirty staging providers (which would turn read-only
-        # tool calls into commits).
-        if self._cwd_state is not None:
-            # The key is the cwd, read live (see _cwd_state above). A
-            # new tree with none it can use starts at its root, which
-            # the init commit records; any other is read as stored.
-            stored_cwd = "/"
-            if fresh and not self._cwd_state.usable(
-                provider.kv.get(_cwd_key()), self._fs
-            ):
-                stored_cwd = self._root
-        else:
-            stored = provider.kv.get(_cwd_key())
-            if stored == "/" and self._root != "/":
-                # Under another root, the filesystem root reads as no
-                # cwd, as it does where the filesystem owns the key
-                # (see _CwdState.usable).
-                stored = None
-            stored_cwd = stored or self._root
-        if stored_cwd != "/":
-            try:
-                if self._fs.getcwd() != stored_cwd:
-                    self._fs.chdir(stored_cwd)
-                    initialized = True
-            except Exception:
-                pass  # path may no longer exist; start at the fs root
-        initialized = self._save_cwd() or initialized
+        # -- between calls the filesystem stands at the root, where every
+        # call starts unless it names its own directory (terminal(cwd=)).
+        # The cwd lives in memory: nothing about it is stored.
+        try:
+            self._fs.chdir(self._root)
+        except Exception:
+            pass  # a frozen tree without the root starts at "/"
         # A frozen workspace commits nothing, init baseline included: the
-        # tagged commit already holds a root and a cwd, and a
-        # snapshot that wrote a commit of its own would not be one.
+        # tagged commit already holds a root, and a snapshot that wrote
+        # a commit of its own would not be one.
         if provider.caps.versioned and initialized and not was_dirty:
             if not self._frozen:
                 provider.commit(info={"tool": "init"})
@@ -590,7 +533,7 @@ class Workspace:
         # fork a persistent isolation worker (see LocalExecutor.open),
         # and doing it after everything else means no later __init__
         # failure can orphan one (PR #10 review). If the open itself
-        # fails, the valid init baseline stays committed: root/cwd are
+        # fails, the valid init baseline stays committed: the root is
         # provider state, independent of executor health.
         from ..runtime import Runtime
 
@@ -654,17 +597,11 @@ class Workspace:
     def _build_fs(
         base: Any,
         mounts: Mapping[str, Mount],
-        *,
-        compose: bool = False,
-        state: Any = None,
     ) -> Any:
         """Compose the mounted views over ``base``. Takes mounts already
         through :meth:`_normalize_mounts` — paths here are absolute and
-        checked. ``compose`` builds the composition with no mounts, to
-        hold a cwd the store can't give this handle (see ``__init__``).
-        ``state`` is where the composition keeps its cwd: the session's
-        own key (:class:`_CwdState`), or None for memory."""
-        if not mounts and not compose:
+        checked."""
+        if not mounts:
             return base
         from monkeyfs import IsolatedFS, MountFS, ReadOnlyFS
 
@@ -674,7 +611,7 @@ class Workspace:
             if mount.readonly:
                 sub = ReadOnlyFS(sub)
             mounted[point] = sub
-        return MountFS(base, mounted, state=state)
+        return MountFS(base, mounted)
 
     # ------------------------------------------------------------------
     # identity
@@ -841,11 +778,7 @@ class Workspace:
         have uncommitted work" is ``ws.index.status()``, which
         measures against the agent's own last commit.
 
-        Always False on a frozen workspace, which commits nothing. Its
-        buffer can still hold the cwd it settled on while opening: a
-        commit made with mounts has no stored cwd (the composition
-        keeps it), so a snapshot of one starts at the root, and that
-        chdir is bookkeeping, not a change to the commit it is.
+        Always False on a frozen workspace, which commits nothing.
         """
         if self._frozen:
             return False
@@ -917,11 +850,10 @@ class Workspace:
         ``exit_code`` / truthiness.
 
         ``cwd`` is where the call starts, absolute or relative to the
-        workspace root. A ``cd`` in the script lasts for the call only:
-        when it ends, the session's cwd is where it was, and
-        ``result.cwd`` says where the call ended. A ``cwd`` that is not
-        a directory fails the call without running it. ``None`` starts
-        the call at the session's cwd, which a ``cd`` moves."""
+        workspace root (``None``: the root). A ``cd`` in the script lasts
+        for the call only, and ``result.cwd`` says where the call ended.
+        A ``cwd`` that is not a directory fails the call without running
+        it."""
         with self._lock:
             # Inside the lock: close() also holds it, so a call that
             # wins the lock either sees the workspace open for its
@@ -929,7 +861,7 @@ class Workspace:
             self._check_open()
             was_dirty = self._provider.dirty
             try:
-                back = self._enter_cwd(cwd)
+                self._enter_cwd(cwd)
             except NotADirectoryError as e:
                 return TerminalResult(stdout="", exit_code=1, stderr=str(e))
             except PermissionError as e:
@@ -943,8 +875,11 @@ class Workspace:
                     stdout="", exit_code=1, stderr=self._refused_frozen(e)
                 )
             finally:
-                ended = self._leave_cwd(back)
-            result = replace(result, cwd=ended)
+                ended = self._leave_cwd()
+            # An executor whose shell keeps its own cwd (a guest's real
+            # cd) says where the call ended; the filesystem says it for
+            # one that moves this one.
+            result = replace(result, cwd=result.cwd or ended)
             absorbed = self._absorb_or_unwind(was_dirty)
             torn = absorbed.refusal
             pending = self._pending_sync_error
@@ -969,9 +904,6 @@ class Workspace:
                         "and would ride the next commit"
                     )
                 torn = pending if torn is None else f"{pending}\n{torn}"
-            self._save_cwd()
-            if not was_dirty:
-                self._provider.drop_unmoved_cwd()
             if torn is not None:
                 # A refusal is an errored RESULT, not an early exit.
                 # Whatever the harvest did land is this call's work and
@@ -1038,7 +970,7 @@ class Workspace:
             self._check_open()
             was_dirty = self._provider.dirty
             try:
-                back = self._enter_cwd(cwd)
+                self._enter_cwd(cwd)
             except NotADirectoryError as e:
                 return PythonResult(stdout="", error=str(e))
             except PermissionError as e:
@@ -1052,13 +984,13 @@ class Workspace:
             except PermissionError as e:
                 return PythonResult(stdout="", error=self._refused_frozen(e))
             finally:
-                ended = self._leave_cwd(back)
-            result = replace(result, cwd=ended)
+                ended = self._leave_cwd()
+            # An executor whose shell keeps its own cwd (a guest's real
+            # cd) says where the call ended; the filesystem says it for
+            # one that moves this one.
+            result = replace(result, cwd=result.cwd or ended)
             absorbed = self._absorb_or_unwind(was_dirty)
             torn = absorbed.refusal
-            self._save_cwd()
-            if not was_dirty:
-                self._provider.drop_unmoved_cwd()
             if torn is not None:
                 # The writes the harvest accepted belong to this call
                 # and commit under its tool — see :meth:`terminal`.
@@ -1224,7 +1156,7 @@ class Workspace:
     # ------------------------------------------------------------------
 
     def commit(self, info: dict[str, Any] | None = None) -> str:
-        """Commit everything uncommitted — files, cache and cwd — as one
+        """Commit everything uncommitted — files and cache — as one
         atomic commit; returns its id.
 
         Everything, always — this is the framework's durability verb,
@@ -1253,7 +1185,7 @@ class Workspace:
         """Make this session what it was at one of its own commits;
         returns the id of the commit that lands.
 
-        The whole session, not the files alone: files, cache, cwd, the
+        The whole session, not the files alone: files, cache, the
         ws-git blob and anything else stored here become what they
         were at that commit, and uncommitted writes are replaced by
         them (``ws.discard()`` is the explicit spelling for a caller
@@ -2460,7 +2392,7 @@ class Workspace:
         there (another process may do it, against the same store), then
         land that change here. What moves is the session's STATE: files
         (writes, deletes, empty directories, per-file metadata), cache
-        sets and deletes, and the cwd. The session's own bookkeeping
+        sets and deletes. The session's own bookkeeping
         stays as it is, whatever ``theirs`` holds: the agent's ws-git
         blob, the view seed, the stored conversation, compaction's
         records. The commit is a framework commit, so the agent's
@@ -2486,16 +2418,8 @@ class Workspace:
 
         Authoring output lands like any other file: the work counts as
         this session's. A narrowed view's rule still holds: a path it
-        hides is refused, and one the change creates joins it.
-
-        The cwd lands where ``theirs`` stored one, mounts or not: a
-        session with mounts commits its cwd like any other, so a worker
-        opened with mounts commits the cwd it moved to, and a land
-        carries it back to a parent with mounts too. Work whose commit
-        stored none leaves the cwd where it is. That is a commit made by
-        a worker opened with mounts before 0.11.12, which committed the
-        filesystem root in place of its cwd, read as none, as opening a
-        session reads it. Requires ``caps.land``.
+        hides is refused, and one the change creates joins it. Requires
+        ``caps.land``.
         """
         with self._lock:
             self._check_open()
@@ -2520,7 +2444,6 @@ class Workspace:
                 expected = self._expand_commit(
                     str(getattr(expect_head, "commit", expect_head))
                 )
-            carry_cwd = self._stores_cwd(theirs_commit)
             view = self._view_fs
             before = None if view is None else (view.view, self._view)
             started = self._provider.head
@@ -2530,7 +2453,6 @@ class Workspace:
                     theirs_commit,
                     info={"tool": "land", **given, "landed": [base_ref, theirs_ref]},
                     expect_head=expected,
-                    cwd=carry_cwd,
                     **({} if view is None else {"admit": view.admit}),
                 )
             except BaseException:
@@ -2544,19 +2466,6 @@ class Workspace:
                 # its view.
                 self._mark_executor_stale()
             return landed
-
-    def _stores_cwd(self, commit: str) -> bool:
-        """Whether ``commit`` holds a cwd of its own, by the rule opening
-        a session reads one: under a root other than ``/``, an absent
-        key and the root itself mean none was stored. The root is what
-        a mount or attachment composition committed before 0.11.12."""
-        try:
-            value = self._provider.key_at(commit, _cwd_key())
-        except NotSupportedError:
-            return True
-        if not isinstance(value, str):
-            return False
-        return value != "/" or self._root == "/"
 
     def _exact_state(self, at: "str | Ref") -> tuple[str, str]:
         """``(ref, commit)`` for one exact state, as ``fork(at=)`` and
@@ -2906,7 +2815,7 @@ class Workspace:
     def _at_tag(self, name: str, *, scope: str = "session") -> "Workspace":
         """A frozen workspace over the tagged state.
 
-        Reads see the tagged files, cache and cwd; nothing can be
+        Reads see the tagged files and cache; nothing can be
         written or committed (see :attr:`frozen`). It inherits this
         workspace's construction settings the way :meth:`fork` does —
         python config and its live host objects, mounts, root, executor
@@ -2939,7 +2848,7 @@ class Workspace:
     def diff(self, a: str, b: str) -> WorkspaceDiff:
         """File-level changes between two commit ids: which
         workspace paths were added, removed and modified. Framework
-        state — cache, cwd, the stored conversation — is not a file and
+        state — the cache, the stored conversation — is not a file and
         never appears, and ``modified`` holds the paths whose BYTES
         differ: a file re-saved with the content it already had is not
         a change, though the store's own key diff counts the write.
@@ -3117,56 +3026,29 @@ class Workspace:
                 f"writes, so {op} is not supported"
             )
 
-    def _enter_cwd(self, cwd: str | None) -> str | None:
-        """Move to ``cwd`` for one call, and return the cwd to put back
-        when it ends; ``None`` for a call given no cwd, which starts
-        where the session is and may move it. Callers hold the lock.
+    def _enter_cwd(self, cwd: str | None) -> None:
+        """Move to where a call starts: ``cwd``, absolute or relative to
+        the workspace root, or the root itself. Callers hold the lock.
 
         Raises :class:`NotADirectoryError` for a ``cwd`` that is not a
-        directory, and :class:`PermissionError` where a frozen
-        workspace refuses to change directory."""
-        if cwd is None:
-            return None
-        back = self._fs.getcwd()
-        target = posixpath.normpath(posixpath.join(self._root, cwd))
-        if target != back:
-            if not self._fs.isdir(target):
-                raise NotADirectoryError(f"cwd: no such directory: {cwd}")
-            self._fs.chdir(target)
-        return back
+        directory."""
+        target = posixpath.normpath(posixpath.join(self._root, cwd or self._root))
+        if self._fs.getcwd() == target:
+            return
+        if not self._fs.isdir(target):
+            raise NotADirectoryError(f"cwd: no such directory: {cwd}")
+        self._fs.chdir(target)
 
-    def _leave_cwd(self, back: str | None) -> str:
-        """After a call: where it ended, with the session's cwd put back
-        to ``back`` when the call was given a cwd. A ``back`` the call
-        removed leaves the session at the workspace root."""
+    def _leave_cwd(self) -> str:
+        """After a call: where it ended, with the filesystem moved back
+        to the root, where the next call starts."""
         ended = self._fs.getcwd()
-        if back is not None and ended != back:
+        if ended != self._root:
             try:
-                self._fs.chdir(back)
-            except (FileNotFoundError, NotADirectoryError):
                 self._fs.chdir(self._root)
+            except (FileNotFoundError, NotADirectoryError):
+                pass  # the call removed the root; the next call fails on it
         return ended
-
-    def _save_cwd(self) -> bool:
-        """Persist the cwd where the filesystem keeps it.
-
-        Nothing to do where the filesystem owns the key (see
-        :func:`_fs_owns_cwd`) — it has already written it. Elsewhere
-        this is what gives a session its cwd back on reopen, under the
-        same key. Guarded, because an unconditional write would dirty
-        staging providers on every call, turning a read-only ``ls``
-        into a commit.
-        """
-        if self._owns_cwd:
-            return False
-        try:
-            cwd = self._fs.getcwd()
-            if self._provider.kv.get(_cwd_key()) != cwd:
-                self._provider.kv[_cwd_key()] = cwd
-                return True
-        except Exception:
-            pass
-        return False
 
     def _claimed(self, value: Any) -> Any:
         """An artifact claim from the guest, resolved and verified.
