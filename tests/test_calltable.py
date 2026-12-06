@@ -1,0 +1,493 @@
+"""The call table (``nontainer.calltable``) and ``ws-ps``: the calls a
+session's tools run, listed, waited on, read back and stopped, in this
+process or across processes on one store."""
+
+import threading
+import time
+
+import pytest
+
+from nontainer import NotSupportedError, PythonConfig, Store
+from nontainer.adapters.tools import Toolset
+from nontainer.calls import run_forked
+from nontainer.calltable import CallTable, summarize
+
+LOOP = "import time\nopen('/workspace/k.txt', 'w').write('x')\nwhile True:\n    time.sleep(0.01)"
+
+
+@pytest.fixture
+def store():
+    s = Store(memory=True)
+    yield s
+    s.close()
+
+
+@pytest.fixture
+def ws(store):
+    workspace = store.open("s")
+    yield workspace
+    workspace.close()
+
+
+def _scratch(store):
+    return [n for n in store.sessions() if ".call-" in n]
+
+
+def _settled(ws):
+    for thread in list(ws._settling):
+        thread.join(timeout=10)
+
+
+def _running(table, tool="run_python", timeout=10):
+    """The id of the first running call of ``tool``, once there is one."""
+    deadline = time.monotonic() + timeout
+    while True:
+        found = [c.id for c in table.calls() if c.running and c.tool == tool]
+        if found:
+            return found[0]
+        assert time.monotonic() < deadline, "the call never started"
+        time.sleep(0.02)
+
+
+def _forked(ws, timeout=10):
+    """Until a forked call's scratch session is open: past its fork
+    point, so a write to the session from here on is one it lacks."""
+    deadline = time.monotonic() + timeout
+    while not ws.runtime._linked:
+        assert time.monotonic() < deadline, "the call never forked"
+        time.sleep(0.02)
+
+
+def _in_background(fn):
+    box = {}
+    thread = threading.Thread(target=lambda: box.setdefault("out", fn()))
+    thread.start()
+    return thread, box
+
+
+# -- what the table records ------------------------------------------------------
+
+
+@pytest.mark.parametrize("calls", ["in_place", "fork"])
+def test_every_terminal_and_python_call_is_recorded(ws, calls):
+    toolset = Toolset(ws, calls=calls, tools="split")
+    toolset.terminal("echo hi > a.txt\ncat a.txt")
+    toolset.run_python("print(6 * 7)")
+    toolset.terminal("exit 3")
+    first, second, third = toolset.call_table.calls()
+    assert (first.id, first.tool, first.summary, first.state) == (
+        "t1",
+        "terminal",
+        "echo hi > a.txt …",
+        "done",
+    )
+    assert (second.id, second.tool, second.state) == ("t2", "run_python", "done")
+    assert third.error and third.state == "done"
+    assert toolset.call_table.output("t2").strip() == "42"
+    assert first.finished >= first.started and not first.running
+    if calls == "fork":
+        assert first.commit is not None and first.fork is None
+    file_write = toolset.file_write("/workspace/b.txt", "b")
+    assert not file_write.is_error
+    assert len(toolset.call_table.calls()) == 3  # file tools are not calls
+
+
+def test_a_call_that_raises_is_recorded_failed(ws, monkeypatch):
+    toolset = Toolset(ws)
+
+    def boom(command):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(ws, "terminal", boom)
+    with pytest.raises(RuntimeError, match="boom"):
+        toolset.terminal("echo x")
+    (call,) = toolset.call_table.calls()
+    assert call.state == "failed" and call.error
+    assert toolset.call_table.output(call.id) == "RuntimeError: boom"
+
+
+def test_a_change_that_no_longer_applies_is_recorded_kept(ws, store):
+    ws.files.write("/workspace/a.txt", "base\n")
+    toolset = Toolset(ws, calls="fork", tools="split")
+    thread, box = _in_background(
+        lambda: toolset.run_python(
+            "import time\ntime.sleep(0.4)\nopen('/workspace/a.txt', 'w').write('call')"
+        )
+    )
+    _forked(ws)
+    ws.files.write("/workspace/a.txt", "session\n")
+    thread.join()
+    (call,) = toolset.call_table.calls()
+    assert call.state == "kept" and call.error
+    assert call.fork in box["out"].text
+    _settled(ws)
+    assert call.fork in store.sessions()
+
+
+def test_summaries_keep_the_first_line_cut_short():
+    assert summarize("  ls -la  ") == "ls -la"
+    assert summarize("\n\nmake\nmake test") == "make …"
+    long = "x" * 200
+    assert summarize(long).endswith(" …") and len(summarize(long)) <= 82
+    assert summarize("") == ""
+
+
+def test_only_the_newest_finished_calls_are_kept(ws):
+    toolset = Toolset(ws, call_table=CallTable(keep=2))
+    for n in range(4):
+        toolset.terminal(f"echo {n}")
+    calls = toolset.call_table.calls()
+    assert [c.id for c in calls] == ["t3", "t4"]
+    with pytest.raises(KeyError):
+        toolset.call_table.output("t1")
+    assert toolset.call_table.output("t3").strip() == "2"
+
+
+def test_the_table_refuses_settings_that_cannot_work():
+    with pytest.raises(ValueError, match="beat_every"):
+        CallTable(beat_every=10, orphan_after=5)
+    with pytest.raises(ValueError, match="poll_every"):
+        CallTable(poll_every=0)
+    with pytest.raises(ValueError, match="keep"):
+        CallTable(keep=-1)
+
+
+# -- ws-ps -------------------------------------------------------------------------
+
+
+def test_ws_ps_lists_calls_and_reads_a_result_back(ws):
+    toolset = Toolset(ws, calls="fork")
+    toolset.terminal("echo one")
+    toolset.terminal("false")
+    listing = toolset.terminal("ws-ps").text
+    lines = listing.splitlines()
+    assert lines[0].split() == ["ID", "STATE", "TIME", "TOOL", "COMMAND"]
+    assert lines[1].split()[:2] == ["t1", "done"] and lines[1].endswith("echo one")
+    assert lines[2].split()[:2] == ["t2", "error"]
+    # the call running ws-ps is itself a call, still running
+    assert lines[3].split()[:2] == ["t3", "running"]
+    assert toolset.terminal("ws-ps out t1").text.strip() == "one"
+
+
+def test_ws_ps_limits_its_listing(ws):
+    toolset = Toolset(ws)
+    for n in range(3):
+        toolset.terminal(f"echo {n}")
+    out = toolset.terminal("ws-ps -n 2").text
+    # ws-ps is call t4 itself, so the last two are t3 and t4
+    assert "\nt1 " not in out and "\nt3 " in out
+    assert "(2 earlier; ws-ps -a lists them)" in out
+    assert "t1 " in toolset.terminal("ws-ps -a").text
+    assert "t1 " in toolset.terminal("ws-ps list --all").text
+
+
+@pytest.mark.parametrize(
+    "command,message",
+    [
+        ("ws-ps bogus", "unknown subcommand"),
+        ("ws-ps -n", "-n needs a number"),
+        ("ws-ps kill", "kill needs a call id"),
+        ("ws-ps wait t1 t2", "wait takes one call id"),
+        ("ws-ps wait t1 --timeout soon", "--timeout needs seconds"),
+        ("ws-ps out", "out takes one call id"),
+    ],
+)
+def test_ws_ps_refuses_what_it_cannot_parse(ws, command, message):
+    out = Toolset(ws).terminal(command)
+    assert out.is_error and message in out.text and "usage: ws-ps" in out.text
+
+
+def test_ws_ps_names_a_call_it_does_not_keep(ws):
+    out = Toolset(ws).terminal("ws-ps out t99")
+    assert out.is_error and "no call 't99'" in out.text
+
+
+def test_ws_ps_will_not_wait_for_or_kill_itself(ws):
+    toolset = Toolset(ws, calls="fork")
+    out = toolset.terminal("ws-ps wait t1")
+    assert out.is_error and "that is this call" in out.text
+    out = toolset.terminal("ws-ps kill t2")
+    assert out.is_error and "that is this call" in out.text
+
+
+def test_ws_ps_in_place_knows_its_own_call_too(ws):
+    out = Toolset(ws).terminal("ws-ps kill t1")
+    assert out.is_error and "that is this call" in out.text
+
+
+def test_ws_ps_says_when_a_call_has_ended(ws):
+    toolset = Toolset(ws)
+    toolset.terminal("true")
+    assert "already ended (done)" in toolset.terminal("ws-ps kill t1").text
+    assert "t1: done after" in toolset.terminal("ws-ps wait t1").text
+
+
+def test_ws_ps_without_a_table_says_so(store):
+    from nontainer.wsps import register_wsps
+
+    with store.open("bare") as bare:
+        register_wsps(bare)
+        out = bare.terminal("ws-ps")
+    assert out.exit_code == 1 and "no calls are recorded" in out.stderr
+
+
+def test_ws_ps_help(ws):
+    out = Toolset(ws).terminal("ws-ps --help").text
+    assert "usage: ws-ps" in out and "ws-ps kill ID" in out
+
+
+# -- stopping calls --------------------------------------------------------------
+
+
+def test_killing_a_forked_call_drops_its_change(ws, store):
+    toolset = Toolset(ws, calls="fork", tools="split")
+    thread, box = _in_background(lambda: toolset.run_python(LOOP))
+    call_id = _running(toolset.call_table)
+    time.sleep(0.2)
+    assert toolset.call_table.kill(call_id)
+    thread.join(timeout=10)
+    assert not thread.is_alive()
+    out = box["out"]
+    assert out.is_error and f"call {call_id} was stopped" in out.text
+    assert "Nothing it changed was applied" in out.text
+    assert not ws.files.exists("/workspace/k.txt")
+    assert toolset.call_table.get(call_id).state == "killed"
+    _settled(ws)
+    assert _scratch(store) == []
+    assert not toolset.call_table.kill(call_id)  # already ended
+
+
+def test_killing_a_call_running_in_place_interrupts_it(ws):
+    toolset = Toolset(ws, tools="split")
+    thread, box = _in_background(lambda: toolset.run_python(LOOP))
+    call_id = _running(toolset.call_table)
+    assert toolset.call_table.kill(call_id)
+    thread.join(timeout=10)
+    assert not thread.is_alive()
+    assert box["out"].is_error and f"call {call_id} was stopped" in box["out"].text
+    assert "Nothing it changed" not in box["out"].text
+    assert toolset.call_table.get(call_id).state == "killed"
+
+
+def test_a_kill_before_the_call_reaches_its_sandbox_still_stops_it(ws):
+    """An interrupt touches only code already running: the table keeps
+    interrupting a killed call until it ends."""
+    table = CallTable(poll_every=0.05)
+    toolset = Toolset(ws, calls="fork", tools="split", call_table=table)
+    started = threading.Event()
+    real_start = table.start
+
+    def start_then_kill(*args, **kwargs):
+        live = real_start(*args, **kwargs)
+        started.set()
+        live.kill()
+        return live
+
+    table.start = start_then_kill
+    thread, box = _in_background(lambda: toolset.run_python(LOOP))
+    started.wait(10)
+    thread.join(timeout=10)
+    assert not thread.is_alive()
+    assert box["out"].is_error and not ws.files.exists("/workspace/k.txt")
+
+
+def test_a_kill_comes_too_late_once_the_change_lands(ws):
+    table = CallTable()
+    live = table.start("terminal", "echo x")
+    assert live.decide() == "land"
+    assert not live.kill() and not table.kill(live.id)
+    live.finish("done")
+    assert table.get(live.id).state == "done"
+
+
+def test_waiting_for_a_call(ws):
+    toolset = Toolset(ws, tools="split")
+    thread, _ = _in_background(
+        lambda: toolset.run_python("import time\ntime.sleep(0.3)")
+    )
+    call_id = _running(toolset.call_table)
+    assert toolset.call_table.wait(call_id, timeout=0.01).running
+    assert toolset.call_table.wait(call_id, timeout=10).state == "done"
+    thread.join()
+
+
+# -- one table every process sees ----------------------------------------------
+
+
+def test_a_shared_table_is_the_same_calls_for_every_table_on_the_store(tmp_path):
+    store = Store(tmp_path)
+    try:
+        with store.open("s") as ws:
+            toolset = Toolset(ws, calls="fork", call_table=store.calls("s"))
+            toolset.terminal("echo shared")
+        assert store.calls("s").calls()[0].summary == "echo shared"
+    finally:
+        store.close()
+    # and it outlives the process: a new Store on the same path reads it
+    again = Store(tmp_path)
+    try:
+        table = again.calls("s")
+        (call,) = table.calls()
+        assert call.state == "done" and table.output("t1").strip() == "shared"
+    finally:
+        again.close()
+
+
+def test_another_table_can_wait_for_and_stop_a_call(store, ws):
+    toolset = Toolset(
+        ws, calls="fork", tools="split", call_table=store.calls("s", poll_every=0.05)
+    )
+    other = store.calls("s", poll_every=0.05)
+    thread, box = _in_background(lambda: toolset.run_python(LOOP))
+    call_id = _running(other)
+    time.sleep(0.2)
+    assert other.wait(call_id, timeout=0.01).running
+    assert other.kill(call_id)  # a request the owner carries out
+    assert other.get(call_id).kill_requested
+    ended = other.wait(call_id, timeout=10)
+    assert ended.state == "killed"
+    thread.join(timeout=10)
+    assert box["out"].is_error and not ws.files.exists("/workspace/k.txt")
+
+
+def test_a_call_whose_process_stopped_is_lost_and_the_agent_told(store, ws):
+    owner = store.calls("s")
+    live = owner.start("terminal", "make build", fork="s.call-abcdef")
+    # another table that counts a lease as lapsed at once: as if the
+    # owner had stopped renewing it long ago
+    other = store.calls("s", beat_every=0.01, orphan_after=0.02)
+    time.sleep(0.05)
+    (call,) = other.calls()
+    assert call.state == "lost" and call.fork == "s.call-abcdef" and call.noted
+    notes = ws.inbox().pending()
+    assert [n.id for n in notes] == [f"call-{live.id}-lost"]
+    assert "s.call-abcdef" in notes[0].text and notes[0].kind == "mechanism"
+    other.calls()
+    assert len(ws.inbox().pending()) == 1  # told once
+    # the owner's own record of the end does not overwrite the loss
+    live.finish("done", output="late")
+    assert other.get(live.id).state == "lost"
+    assert other.output(live.id) is None
+
+
+def test_a_forked_call_found_lost_keeps_its_change(store, ws):
+    toolset = Toolset(ws, calls="fork", tools="split", call_table=store.calls("s"))
+    other = store.calls("s", beat_every=0.01, orphan_after=0.02)
+    thread, box = _in_background(
+        lambda: toolset.run_python(
+            "import time\ntime.sleep(0.4)\nopen('/workspace/late.txt', 'w').write('x')"
+        )
+    )
+    call_id = _running(other)
+    time.sleep(0.1)
+    assert other.get(call_id).state == "lost"
+    thread.join()
+    out = box["out"]
+    assert out.is_error and "NOT applied" in out.text
+    assert not ws.files.exists("/workspace/late.txt")
+    fork = other.get(call_id).fork
+    _settled(ws)
+    with store.open(fork) as kept:
+        assert kept.files.read("/workspace/late.txt") == b"x"
+
+
+def test_a_sweep_deletes_the_sessions_kept_and_lost_calls_left(store, ws):
+    table = store.calls("s")
+    toolset = Toolset(ws, calls="fork", tools="split", call_table=table)
+    ws.files.write("/workspace/a.txt", "base\n")
+    thread, _ = _in_background(
+        lambda: toolset.run_python(
+            "import time\ntime.sleep(0.3)\nopen('/workspace/a.txt', 'w').write('call')"
+        )
+    )
+    call_id = _running(table)
+    _forked(ws)
+    ws.files.write("/workspace/a.txt", "session\n")
+    thread.join()
+    _settled(ws)
+    fork = table.get(call_id).fork
+    assert fork in store.sessions()
+    assert table.sweep(older_than=3600) == []
+    assert table.sweep(older_than=0) == [fork]
+    assert fork not in store.sessions() and table.get(call_id).fork is None
+
+
+def test_a_table_without_a_store_has_nothing_to_sweep():
+    with pytest.raises(ValueError, match="store="):
+        CallTable().sweep()
+
+
+def test_deleting_a_session_deletes_its_calls(store):
+    with store.open("gone") as ws:
+        Toolset(ws, call_table=store.calls("gone")).terminal("true")
+    assert store.calls("gone").calls()
+    store.delete("gone")
+    assert store.calls("gone").calls() == []
+
+
+def test_a_store_without_shared_state_has_no_shared_table(tmp_path):
+    store = Store(tmp_path, backend="agentfs")
+    try:
+        with pytest.raises(NotSupportedError, match="CallTable"):
+            store.calls("s")
+    finally:
+        store.close()
+
+
+# -- forks and scratch sessions ------------------------------------------------
+
+
+def test_a_scratch_session_whose_name_is_taken_takes_another(store, ws):
+    table = CallTable()
+    with store.open("s.call-taken"):
+        pass
+    ws._call_table = table
+    live = table.start("terminal", "echo x > x.txt", fork="s.call-taken")
+    result, landing = run_forked(
+        ws, "terminal", lambda f: f.terminal("echo x > x.txt"), live=live
+    )
+    assert result.exit_code == 0 and landing.landed
+    assert live.fork != "s.call-taken" and table.get(live.id).fork == live.fork
+
+
+def test_a_delegate_fork_has_its_own_ws_ps(ws):
+    Toolset(ws).terminal("echo parent")
+    child = ws.fork("child")
+    try:
+        out = child.terminal("ws-ps")
+        assert out.exit_code == 1 and "no calls are recorded" in out.stderr
+        Toolset(child).terminal("echo child")
+        assert "echo child" in child.terminal("ws-ps").stdout
+        assert "echo parent" not in child.terminal("ws-ps").stdout
+    finally:
+        child.close()
+
+
+def test_the_process_rung_records_calls_too(store):
+    ws = store.open("p", python=PythonConfig(isolation="process"))
+    try:
+        toolset = Toolset(ws, calls="fork", tools="split")
+        toolset.run_python("print('worker')")
+        assert toolset.call_table.output("t1").strip() == "worker"
+    finally:
+        ws.close()
+
+
+def test_the_agno_toolkit_records_into_the_table_it_is_given(ws):
+    pytest.importorskip("agno")
+    from nontainer.adapters.agno import WorkspaceTools
+
+    table = CallTable()
+    toolkit = WorkspaceTools(ws, call_table=table)
+    assert toolkit.call_table is table
+    assert ws.terminal("ws-ps").stdout == "no calls\n"
+
+
+def test_the_mcp_server_records_into_the_table_it_is_given(ws):
+    pytest.importorskip("mcp")
+    from nontainer.adapters.mcp import build_server
+
+    table = CallTable()
+    build_server(ws, call_table=table)
+    table.start("terminal", "echo from elsewhere").finish("done")
+    assert "echo from elsewhere" in ws.terminal("ws-ps").stdout

@@ -139,6 +139,7 @@ def build_server(
     terminal_primer: str | None = None,
     python_primer: str | None = None,
     calls: Calls = "in_place",
+    call_table: Any = None,
 ) -> FastMCP:
     """Build a FastMCP server over an existing Workspace.
 
@@ -158,7 +159,12 @@ def build_server(
 
     ``calls="fork"`` runs each ``terminal`` and ``run_python`` call on a
     fork of the workspace, landed when the call ends (see
-    :class:`~nontainer.adapters.tools.Toolset`)."""
+    :class:`~nontainer.adapters.tools.Toolset`).
+
+    ``call_table`` is where the server records its ``terminal`` and
+    ``run_python`` calls, for ``ws-ps`` (:mod:`nontainer.calltable`): in
+    memory unless given, ``store.calls(session)`` for one every process
+    sees."""
     server = FastMCP(name)
     toolset = Toolset(
         workspace,
@@ -168,6 +174,7 @@ def build_server(
         terminal_primer=terminal_primer,
         python_primer=python_primer,
         calls=calls,
+        call_table=call_table,
     )
     lock = toolset.lock
     split = toolset.split

@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import logging
 import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -49,8 +50,11 @@ from .render import (
 
 if TYPE_CHECKING:
     from ..calls import Landing
+    from ..calltable import CallState, CallTable, LiveCall
 
 __all__ = ["Tool", "ToolImage", "ToolOutput", "Toolset"]
+
+_logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
 
@@ -140,9 +144,17 @@ def _takes_cancel(apps: Any, cancelled: Any) -> bool:
     return any(p.name == "cancelled" or p.kind is p.VAR_KEYWORD for p in params)
 
 
-def _landing_note(landing: "Landing | None") -> str:
-    """What the agent reads about a forked call whose change did not
-    land; nothing for one that landed or ran in place."""
+def _landing_note(landing: "Landing | None", live: "LiveCall") -> str:
+    """What the agent reads about a call that was stopped, or a forked
+    call whose change did not land; nothing for one that landed or ran
+    in place to its end."""
+    if live.killed:
+        dropped = (
+            " Nothing it changed was applied to the workspace."
+            if landing is not None
+            else ""
+        )
+        return f"\n[call {live.id} was stopped (ws-ps kill).{dropped}]"
     if landing is None or landing.landed:
         return ""
     why = (
@@ -154,6 +166,29 @@ def _landing_note(landing: "Landing | None") -> str:
         f"\n[this call's changes were NOT applied to the workspace: {why}. "
         f"They are kept on session {landing.kept}.]"
     )
+
+
+def _finish(live: "LiveCall", landing: "Landing | None", out: ToolOutput) -> ToolOutput:
+    """Record in the call table how a call ended, with the result the
+    agent reads, and return that result."""
+    state: CallState
+    if live.killed:
+        state = "killed"
+    elif landing is not None and landing.kept is not None:
+        state = "kept"
+    else:
+        state = "done"
+    try:
+        live.finish(
+            state,
+            output=out.text,
+            error=out.is_error,
+            commit=landing.commit if landing is not None else None,
+            kept=landing.kept if landing is not None else None,
+        )
+    except Exception:  # noqa: BLE001 - the record is bookkeeping; the call ran
+        _logger.warning("tools: recording call %s's end failed", live.id, exc_info=True)
+    return out
 
 
 def _object(properties: dict[str, Any], required: list[str]) -> dict[str, Any]:
@@ -233,6 +268,13 @@ class Toolset:
     says so and where the change is kept, and is marked an error. A
     workspace that can't fork its calls, and a terminal command that
     names ``ws-git``, run in place as with the default ``"in_place"``.
+
+    Every ``terminal`` and ``run_python`` call is recorded in
+    ``call_table`` (:mod:`nontainer.calltable`; in memory unless given,
+    ``store.calls(session)`` for one every process sees), as the
+    :attr:`call_table` the workspace's ``ws-ps`` verb reads and a host's
+    stop button calls. A killed call's result says it was stopped; one
+    that ran on a fork lands nothing.
     """
 
     def __init__(
@@ -247,11 +289,18 @@ class Toolset:
         vision: bool = True,
         inbox: Any = None,
         calls: Calls = "in_place",
+        call_table: "CallTable | None" = None,
     ) -> None:
+        from ..calltable import CallTable
+
         if calls not in ("in_place", "fork"):
             raise ValueError(f"calls must be 'in_place' or 'fork': {calls!r}")
         self.workspace = workspace
         self.calls = calls
+        self.call_table: CallTable = (
+            call_table if call_table is not None else CallTable(store=workspace.store)
+        )
+        self.call_table.attach(workspace)
         self.lock = threading.Lock()
         self.apps = apps
         self.vision = vision
@@ -329,33 +378,53 @@ class Toolset:
     def _on(
         self,
         tool: str,
+        command: str,
         work: Callable[[Workspace], T],
         *,
         in_place: bool = False,
-    ) -> "tuple[T, Landing | None]":
+    ) -> "tuple[T, Landing | None, LiveCall]":
         """``work`` against the workspace; with ``calls="fork"``, against
         a fork of it whose change lands when the work ends, unless the
-        workspace can't fork or ``in_place`` says this call can't."""
-        from ..calls import run_forked, unforkable
+        workspace can't fork or ``in_place`` says this call can't. The
+        call is recorded in the call table as ``tool`` running
+        ``command``; the caller finishes the row it returns
+        (:func:`_finish`). A call that raises is finished here, as
+        failed."""
+        from ..calls import run_forked, run_in_place, scratch_name, unforkable
 
-        if self.calls == "fork" and not in_place and unforkable(self.workspace) is None:
-            return run_forked(self.workspace, tool, work)
-        return work(self.workspace), None
+        ws = self.workspace
+        fork = self.calls == "fork" and not in_place and unforkable(ws) is None
+        live = self.call_table.start(
+            tool, command, fork=scratch_name(ws) if fork else None
+        )
+        try:
+            if fork:
+                value, landing = run_forked(ws, tool, work, live=live)
+                return value, landing, live
+            return run_in_place(ws, work, live=live), None, live
+        except BaseException as e:
+            live.finish("failed", output=f"{type(e).__name__}: {e}", error=True)
+            raise
 
     def terminal(self, command: str) -> ToolOutput:
         """Run a shell script in the persistent workspace."""
         from ..calls import names_ws_git
 
         with self.lock:
-            result, landing = self._on(
+            result, landing, live = self._on(
                 "terminal",
+                command,
                 lambda ws: ws.terminal(command),
                 in_place=names_ws_git(command),
             )
-        note = _landing_note(landing)
-        return ToolOutput(
-            render_terminal(result) + note,
-            is_error=result.exit_code != 0 or bool(note),
+        note = _landing_note(landing, live)
+        return _finish(
+            live,
+            landing,
+            ToolOutput(
+                render_terminal(result) + note,
+                is_error=result.exit_code != 0 or bool(note),
+            ),
         )
 
     def file_write(self, path: str, content: str) -> ToolOutput:
@@ -437,7 +506,9 @@ class Toolset:
             return result, artifacts, problems
 
         with self.lock:
-            (result, artifacts, problems), landing = self._on("run_python", work)
+            (result, artifacts, problems), landing, live = self._on(
+                "run_python", code, work
+            )
         text = render_python(result)
         text += artifacts_note(artifacts)
         # Problems from both passes, each once: run_python's own (the
@@ -448,8 +519,12 @@ class Toolset:
             if problem not in seen:
                 seen.add(problem)
                 text += f"\n[ui note: {problem}]"
-        note = _landing_note(landing)
-        return ToolOutput(text + note, is_error=bool(result.error) or bool(note))
+        note = _landing_note(landing, live)
+        return _finish(
+            live,
+            landing,
+            ToolOutput(text + note, is_error=bool(result.error) or bool(note)),
+        )
 
     def test_app(
         self,

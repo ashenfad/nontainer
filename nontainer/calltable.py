@@ -1,0 +1,838 @@
+"""The calls a session's tools run, as every process on its store sees them.
+
+A :class:`CallTable` keeps one row per ``terminal`` and ``run_python``
+call a :class:`~nontainer.adapters.tools.Toolset` runs: its id (``t1``,
+``t2`` and on), the tool, the start of the command, when it started and
+ended, what became of it, and the output the agent read. It is what the
+``ws-ps`` verb reads, and what a host's stop button calls:
+:meth:`CallTable.kill` stops a running call, and a call running on a
+fork (``Toolset(calls="fork")``) is then not landed, so nothing it
+wrote reaches the session. A loop that runs calls of its own records
+them with :meth:`CallTable.start`.
+
+Where the rows live is a :class:`CallStore`. In memory
+(:class:`MemoryCallStore`, the default, ``CallTable()``) they last as
+long as the table. In the store's kvgit backend
+(:class:`KvCallStore`, opened with ``store.calls(session)``) they
+outlive the process, and every process opening the session sees the
+same calls: another process lists them, waits for one and reads its
+output, and its :meth:`~CallTable.kill` is a request that the process
+running the call carries out.
+
+**Leases.** As in the delegate ledger (:mod:`nontainer.ledger`), a
+running call's row names its ``owner`` (the table running it) and
+carries a ``beat`` the owner renews while the call runs. A shared table
+that finds a call whose beat is older than ``orphan_after`` marks it
+``lost`` and, with an inbox, tells the session's agent in a note that
+names the scratch session holding the call's work. The owner is a
+fencing token: a forked call lands only while its row is still running
+and still names its owner, so a call that was merely slow (its process
+paused past the lease) lands nothing over the loss.
+"""
+
+from __future__ import annotations
+
+import json
+import secrets
+import threading
+import time
+import weakref
+from collections.abc import Callable, Iterable
+from dataclasses import asdict, dataclass, field, replace
+from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
+
+from ._kvdoc import KvDocument, MemoryDocument, compact_json, drop_prefixes
+
+if TYPE_CHECKING:
+    from .inbox import Inbox
+    from .runtime import Runtime
+    from .store import Store
+    from .workspace import Workspace
+
+__all__ = [
+    "Call",
+    "CallState",
+    "CallStore",
+    "CallTable",
+    "KvCallStore",
+    "LiveCall",
+    "MemoryCallStore",
+]
+
+#: The prefix a shared call table's keys sit under in its key-value
+#: store, beside the store's own keys and outside every branch.
+KEY_PREFIX = "__nontainer_calls__/"
+
+#: How often, in seconds, a table renews the leases of the calls it
+#: runs.
+BEAT_EVERY = 30.0
+
+#: How long, in seconds, a lease lasts without a beat before its call
+#: counts as lost.
+ORPHAN_AFTER = 300.0
+
+#: How often, in seconds, a table running calls on a shared store looks
+#: for kill requests from other processes, and re-interrupts a killed
+#: call that has not stopped yet.
+POLL_EVERY = 0.5
+
+#: How many finished calls a table keeps, newest first. Running calls,
+#: and calls whose work is kept on a scratch session, are kept besides.
+KEEP = 100
+
+#: The most of a call's output a table keeps, in characters.
+MAX_OUTPUT = 256 * 1024
+
+#: The most of a command a call's summary keeps, in characters.
+MAX_SUMMARY = 80
+
+CallState = Literal["running", "done", "kept", "killed", "failed", "lost"]
+"""What became of a call:
+
+- ``running``: it has not ended;
+- ``done``: it ended, and its change (if any) is on the session;
+- ``kept``: it ended on a fork, and its change no longer applied to the
+  session, so it is kept on the scratch session :attr:`Call.fork` names;
+- ``killed``: :meth:`CallTable.kill` stopped it; a forked call's change
+  was dropped;
+- ``failed``: running it raised, so it returned no result;
+- ``lost``: the process running it ended, or stopped renewing its lease,
+  before it did.
+"""
+
+
+@dataclass(frozen=True)
+class Call:
+    """One call in a :class:`CallTable`: plain data."""
+
+    id: str
+    """``t1``, ``t2`` and on, unique within the session."""
+
+    tool: str
+    """The tool that ran it: ``terminal`` or ``run_python``."""
+
+    summary: str
+    """The start of the command or code: its first line, cut short."""
+
+    state: CallState
+    """What became of it: one of :data:`CallState`."""
+
+    started: float
+    """When it started, unix epoch seconds."""
+
+    finished: float | None = None
+    """When it ended, or when it was found lost; ``None`` while it runs."""
+
+    error: bool = False
+    """Whether its result was an error (a command's non-zero exit, a
+    raised exception, a change not applied)."""
+
+    commit: str | None = None
+    """The commit its change landed as, for a forked call that landed one."""
+
+    fork: str | None = None
+    """The scratch session it runs on (forked calls), and, once it is
+    ``kept`` or ``lost``, the one holding its work, until a
+    :meth:`CallTable.sweep` deletes it."""
+
+    owner: str = ""
+    """The table running it, while it runs."""
+
+    beat: float = 0.0
+    """When its owner last renewed its lease, unix epoch seconds."""
+
+    kill_requested: bool = False
+    """Whether a kill was asked for while it ran."""
+
+    noted: bool = False
+    """For a ``lost`` call: whether the session's agent was told."""
+
+    @property
+    def running(self) -> bool:
+        return self.state == "running"
+
+    def encode(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def decode(cls, data: dict[str, Any]) -> Call:
+        return cls(**data)
+
+
+@dataclass
+class CallRows:
+    """What a :class:`CallStore` holds besides outputs: every call by id,
+    oldest first, and the number the next call takes."""
+
+    next: int = 1
+    calls: dict[str, Call] = field(default_factory=dict)
+
+
+@runtime_checkable
+class CallStore(Protocol):
+    """Where a :class:`CallTable` keeps its rows and the calls' outputs.
+
+    ``change(decide)`` runs ``decide(rows, read)`` on a copy of the rows
+    and keeps the result atomically, ``read(ids)`` reading outputs from
+    inside the change; ``decide`` returns ``(result, outputs added by
+    id, ids whose outputs are removed)`` and may run more than once.
+    ``shared`` says whether other processes see the same rows.
+    """
+
+    shared: bool
+
+    def rows(self) -> CallRows: ...
+
+    def outputs(self, ids: Iterable[str]) -> dict[str, str]: ...
+
+    def change(self, decide: Callable[..., Any]) -> Any: ...
+
+
+def _copy_rows(rows: CallRows) -> CallRows:
+    return CallRows(rows.next, dict(rows.calls))
+
+
+class MemoryCallStore:
+    """A :class:`CallStore` in this process: rows that last as long as
+    it does, seen by no other."""
+
+    shared = False
+
+    def __init__(self) -> None:
+        self._doc: MemoryDocument[CallRows, str] = MemoryDocument(
+            CallRows(), _copy_rows
+        )
+
+    def rows(self) -> CallRows:
+        return self._doc.state()
+
+    def outputs(self, ids: Iterable[str]) -> dict[str, str]:
+        return self._doc.bodies(ids)
+
+    def change(self, decide: Callable[..., Any]) -> Any:
+        return self._doc.change(decide)
+
+
+class KvCallStore:
+    """A :class:`CallStore` in a kvgit key-value store, which every
+    process opening the same store and session shares.
+
+    Two kinds of key under ``KEY_PREFIX + session + "/"``: ``state``,
+    one JSON value holding every row, and ``out/<id>``, each call's
+    output, written once. Every change is a compare-and-swap on
+    ``state``, atomic across threads, processes and hosts.
+    """
+
+    shared = True
+
+    def __init__(self, kv: Any, session: str) -> None:
+        if not isinstance(session, str) or not session:
+            raise ValueError("a shared call table needs a session name")
+        self.session = session
+        self._doc: KvDocument[CallRows, str] = KvDocument(
+            kv,
+            f"{KEY_PREFIX}{session}/",
+            body_dir="out/",
+            empty=CallRows,
+            encode=_encode_rows,
+            decode=_decode_rows,
+            dump=lambda text: text.encode(),
+            load=lambda raw: raw.decode(),
+            what="call table",
+        )
+
+    def rows(self) -> CallRows:
+        return self._doc.state()
+
+    def outputs(self, ids: Iterable[str]) -> dict[str, str]:
+        return self._doc.bodies(ids)
+
+    def change(self, decide: Callable[..., Any]) -> Any:
+        return self._doc.change(decide)
+
+
+def _encode_rows(rows: CallRows) -> bytes:
+    calls = [c.encode() for c in rows.calls.values()]
+    return compact_json({"next": rows.next, "calls": calls})
+
+
+def _decode_rows(raw: bytes) -> CallRows:
+    data = json.loads(raw)
+    calls = (Call.decode(c) for c in data["calls"])
+    return CallRows(data["next"], {c.id: c for c in calls})
+
+
+def drop_shared(kv: Any, sessions: Iterable[str]) -> None:
+    """Remove the shared call tables of ``sessions`` from ``kv``."""
+    drop_prefixes(kv, [f"{KEY_PREFIX}{s}/" for s in sessions])
+
+
+def summarize(command: str) -> str:
+    """A call's :attr:`Call.summary`: the first non-blank line of
+    ``command``, cut to :data:`MAX_SUMMARY` characters, with ``…`` where
+    anything was left out."""
+    lines = [line.strip() for line in command.strip().splitlines()]
+    lines = [line for line in lines if line] or [""]
+    first = lines[0]
+    more = len(lines) > 1
+    if len(first) > MAX_SUMMARY:
+        first, more = first[: MAX_SUMMARY - 1].rstrip(), True
+    return first + (" …" if more else "")
+
+
+Verdict = Literal["land", "drop", "keep"]
+
+
+class LiveCall:
+    """A call this process is running, as its :class:`CallTable` holds it
+    (:meth:`CallTable.start`): the handle that stops it, and where its
+    end is recorded.
+
+    The loop running the call hands it the runtime the call executes in
+    (:meth:`bind`), so a kill can interrupt it, and records how it ended
+    (:meth:`finish`). A forked call asks :meth:`decide` whether its
+    change lands before landing it.
+    """
+
+    def __init__(self, table: CallTable, call_id: str, fork: str | None) -> None:
+        self.table = table
+        self.id = call_id
+        self.fork = fork
+        self._runtime: Runtime | None = None
+        self._killed = False
+        self._landing = False
+        self._done = threading.Event()
+        self._lock = threading.Lock()
+
+    @property
+    def killed(self) -> bool:
+        """Whether a kill reached this call."""
+        return self._killed
+
+    @property
+    def done(self) -> bool:
+        return self._done.is_set()
+
+    def bind(self, runtime: Runtime) -> None:
+        """The runtime the call executes in: what a kill interrupts. A
+        kill that came first interrupts it at once."""
+        with self._lock:
+            self._runtime = runtime
+            killed = self._killed
+        if killed:
+            runtime.interrupt()
+
+    def kill(self) -> bool:
+        """Stop the call: interrupt it, and see that a forked one lands
+        nothing. False once it has ended or begun to land."""
+        with self._lock:
+            if self._landing or self._done.is_set():
+                return False
+            self._killed = True
+            runtime = self._runtime
+        if runtime is not None:
+            runtime.interrupt()
+        # A call not yet in its sandbox is not touched by an interrupt:
+        # the table keeps interrupting until the call ends.
+        self.table._watch()
+        return True
+
+    def decide(self) -> Verdict:
+        """At the end of a forked call: ``"land"`` its change, ``"drop"``
+        it (the call was killed), or ``"keep"`` it on its scratch session
+        (its row was found lost, or no longer names this table). Once
+        this has said ``"land"``, a kill comes too late."""
+        with self._lock:
+            if self._killed:
+                return "drop"
+            self._landing = True
+        verdict = self.table._verdict(self.id)
+        if verdict == "drop":
+            with self._lock:
+                self._killed = True
+        return verdict
+
+    def moved(self, fork: str) -> None:
+        """The call runs on scratch session ``fork``, not the one it was
+        started with: the name was taken when the session was made."""
+        self.fork = fork
+        self.table._set_fork(self.id, fork)
+
+    def finish(
+        self,
+        state: CallState,
+        *,
+        output: str = "",
+        error: bool = False,
+        commit: str | None = None,
+        kept: str | None = None,
+    ) -> None:
+        """Record how the call ended: its ``state``, the ``output`` the
+        agent read, whether that was an ``error``, the ``commit`` a
+        landed change made, and the scratch session a ``kept`` change
+        is on. Nothing is recorded over a row another table has marked
+        lost."""
+        try:
+            self.table._finish(
+                self, state, output=output, error=error, commit=commit, kept=kept
+            )
+        finally:
+            self._done.set()
+            self.table._forget(self.id)
+
+    def wait(self, timeout: float | None = None) -> bool:
+        """Wait for :meth:`finish`; whether it came within ``timeout``."""
+        return self._done.wait(timeout)
+
+
+class CallTable:
+    """The calls one session's tools run: see :mod:`nontainer.calltable`.
+
+    ``records`` is where the rows live (in memory by default;
+    ``store.calls(session)`` builds a table on the store's shared one).
+    ``store`` is the :class:`~nontainer.Store` holding the session, which
+    :meth:`sweep` deletes scratch sessions from. ``inbox`` is the
+    session's, where a shared table tells the agent about a lost call.
+    ``keep`` finished calls are kept; ``beat_every``, ``orphan_after``
+    and ``poll_every`` are the lease and polling periods, in seconds.
+    """
+
+    def __init__(
+        self,
+        records: CallStore | None = None,
+        *,
+        store: Store | None = None,
+        inbox: Inbox | None = None,
+        keep: int = KEEP,
+        beat_every: float = BEAT_EVERY,
+        orphan_after: float = ORPHAN_AFTER,
+        poll_every: float = POLL_EVERY,
+    ) -> None:
+        if not 0 < beat_every < orphan_after:
+            raise ValueError(
+                f"beat_every ({beat_every}) must be positive and shorter than "
+                f"orphan_after ({orphan_after}), or every lease lapses between beats"
+            )
+        if poll_every <= 0:
+            raise ValueError(f"poll_every must be positive: {poll_every}")
+        if keep < 0:
+            raise ValueError(f"keep must not be negative: {keep}")
+        self._records: CallStore = MemoryCallStore() if records is None else records
+        self._store = store
+        self._inbox = inbox
+        self._keep = keep
+        self._beat_every = beat_every
+        self._orphan_after = orphan_after
+        self._poll_every = poll_every
+        #: Who this table is in the rows: the owner its calls' leases
+        #: name, unique across processes.
+        self._owner = secrets.token_hex(6)
+        self._lock = threading.Lock()
+        self._live: dict[str, LiveCall] = {}
+        self._watcher: threading.Thread | None = None
+        self._beaten = 0.0
+
+    def __repr__(self) -> str:
+        where = "shared" if self.shared else "memory"
+        return f"CallTable({where}, {len(self._live)} running here)"
+
+    @property
+    def shared(self) -> bool:
+        """Whether other processes see these calls."""
+        return self._records.shared
+
+    @property
+    def owner(self) -> str:
+        """This table's name in the rows' ``owner``."""
+        return self._owner
+
+    def attach(self, ws: Workspace) -> None:
+        """Make this the table ``ws``'s ``ws-ps`` verb reads, registering
+        the verb where the executor runs or ferries commands. The verb
+        reads the workspace's table when it runs, so a call running on
+        a fork for ``ws`` reads this one too."""
+        from .wsps import register_wsps
+
+        ws._call_table = self
+        register_wsps(ws)
+
+    # ------------------------------------------------------------------
+    # recording calls
+    # ------------------------------------------------------------------
+
+    def start(self, tool: str, command: str, *, fork: str | None = None) -> LiveCall:
+        """Record a call starting: ``tool`` runs ``command`` (summarized
+        with :func:`summarize`), on scratch session ``fork`` when it runs
+        on one. Returns the live handle the loop running it binds,
+        finishes, and (for a forked call) asks whether its change lands."""
+        now = time.time()
+
+        def add(rows: CallRows, read: Any) -> Any:
+            lost = self._mark_lapsed(rows, now)
+            call_id = f"t{rows.next}"
+            rows.next += 1
+            rows.calls[call_id] = Call(
+                id=call_id,
+                tool=tool,
+                summary=summarize(command),
+                state="running",
+                started=now,
+                fork=fork,
+                owner=self._owner,
+                beat=now,
+            )
+            return (call_id, lost), {}, self._trim(rows)
+
+        call_id, lost = self._records.change(add)
+        live = LiveCall(self, call_id, fork)
+        with self._lock:
+            self._live[call_id] = live
+        if self.shared:
+            self._watch()
+        if lost:
+            self._tell_lost()
+        return live
+
+    def _finish(
+        self,
+        live: LiveCall,
+        state: CallState,
+        *,
+        output: str,
+        error: bool,
+        commit: str | None,
+        kept: str | None,
+    ) -> None:
+        now = time.time()
+        text = output if len(output) <= MAX_OUTPUT else output[:MAX_OUTPUT]
+
+        def end(rows: CallRows, read: Any) -> Any:
+            row = rows.calls.get(live.id)
+            if row is None or row.owner != self._owner or not row.running:
+                # Marked lost by another table (or forgotten): what it
+                # says stands.
+                return None, {}, set()
+            rows.calls[live.id] = replace(
+                row,
+                state=state,
+                finished=now,
+                error=error,
+                commit=commit,
+                fork=kept if state == "kept" else None,
+                owner="",
+            )
+            return None, {live.id: text}, self._trim(rows)
+
+        self._records.change(end)
+
+    def _forget(self, call_id: str) -> None:
+        with self._lock:
+            self._live.pop(call_id, None)
+
+    def _set_fork(self, call_id: str, fork: str) -> None:
+        def move(rows: CallRows, read: Any) -> Any:
+            row = rows.calls.get(call_id)
+            if row is not None and row.owner == self._owner and row.running:
+                rows.calls[call_id] = replace(row, fork=fork)
+            return None, {}, set()
+
+        self._records.change(move)
+
+    def _verdict(self, call_id: str) -> Verdict:
+        if not self.shared:
+            return "land"
+        row = self._records.rows().calls.get(call_id)
+        if row is None or row.owner != self._owner or not row.running:
+            return "keep"
+        return "drop" if row.kill_requested else "land"
+
+    def _trim(self, rows: CallRows) -> set[str]:
+        """Forget the oldest finished calls past :attr:`keep`; the ids
+        whose outputs go with them. A call whose work is kept on a
+        scratch session stays until a sweep lets that session go."""
+        finished = [c for c in rows.calls.values() if not c.running and c.fork is None]
+        doomed = finished[: max(0, len(finished) - self._keep)]
+        for call in doomed:
+            del rows.calls[call.id]
+        return {c.id for c in doomed}
+
+    # ------------------------------------------------------------------
+    # reading and stopping calls
+    # ------------------------------------------------------------------
+
+    def calls(self) -> list[Call]:
+        """Every call kept, oldest first."""
+        self._reconcile()
+        return list(self._records.rows().calls.values())
+
+    def get(self, call_id: str) -> Call:
+        """The call ``call_id``; ``KeyError`` for one not kept."""
+        self._reconcile()
+        rows = self._records.rows().calls
+        if call_id not in rows:
+            raise KeyError(_unknown(call_id))
+        return rows[call_id]
+
+    def output(self, call_id: str) -> str | None:
+        """What the agent read as call ``call_id``'s result, once it has
+        ended; ``None`` while it runs, and for a call that never
+        returned one. ``KeyError`` for a call not kept."""
+        self.get(call_id)
+        return self._records.outputs([call_id]).get(call_id)
+
+    def kill(self, call_id: str) -> bool:
+        """Stop call ``call_id``; whether it was running to be stopped.
+
+        A call this table runs is interrupted at once, and once more
+        until it ends; one running on a fork then lands nothing. Too late
+        once its change has begun to land. A call another table runs (a
+        shared table, another process) is asked to stop: its owner
+        interrupts it within ``poll_every`` and drops its change, unless
+        it has already begun landing. Either way :meth:`wait` says what
+        became of it. ``KeyError`` for a call not kept.
+        """
+        with self._lock:
+            live = self._live.get(call_id)
+        if live is not None:
+            if not live.kill():
+                return False
+            if self.shared:
+                self._request_kill(call_id)
+            return True
+        self.get(call_id)  # reconciles, and refuses an unknown id
+        return self._request_kill(call_id)
+
+    def _request_kill(self, call_id: str) -> bool:
+        def request(rows: CallRows, read: Any) -> Any:
+            row = rows.calls.get(call_id)
+            if row is None:
+                raise KeyError(_unknown(call_id))
+            if not row.running:
+                return False, {}, set()
+            if not row.kill_requested:
+                rows.calls[call_id] = replace(row, kill_requested=True)
+            return True, {}, set()
+
+        return self._records.change(request)
+
+    def wait(self, call_id: str, timeout: float | None = None) -> Call:
+        """Wait up to ``timeout`` seconds (``None``: for as long as it
+        takes) for call ``call_id`` to end; the call as it is then,
+        still ``running`` if it did not. ``KeyError`` for a call not
+        kept."""
+        with self._lock:
+            live = self._live.get(call_id)
+        if live is not None:
+            live.wait(timeout)
+            return self.get(call_id)
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while True:
+            call = self.get(call_id)
+            if not call.running:
+                return call
+            left = None if deadline is None else deadline - time.monotonic()
+            if left is not None and left <= 0:
+                return call
+            time.sleep(
+                self._poll_every if left is None else min(left, self._poll_every)
+            )
+
+    def sweep(self, *, older_than: float = 3600.0) -> list[str]:
+        """Delete the scratch sessions holding the work of calls that
+        were ``kept`` or ``lost`` at least ``older_than`` seconds ago;
+        returns the sessions deleted. Their rows stay, without a
+        :attr:`Call.fork`, until the table forgets them. Needs the
+        ``store`` the table was built with."""
+        if self._store is None:
+            raise ValueError(
+                "this call table was built without store=, so it has no "
+                "sessions to sweep"
+            )
+        self._reconcile()
+        now = time.time()
+        doomed = {
+            c.id: c.fork
+            for c in self._records.rows().calls.values()
+            if c.state in ("kept", "lost")
+            and c.fork is not None
+            and c.finished is not None
+            and now - c.finished >= older_than
+        }
+        if not doomed:
+            return []
+        swept: list[str] = []
+        for fork in doomed.values():
+            assert fork is not None
+            try:
+                if self._store.exists(fork):
+                    self._store.delete(fork)
+                swept.append(fork)
+            except Exception:  # noqa: BLE001 - the next sweep tries again
+                continue
+
+        def let_go(rows: CallRows, read: Any) -> Any:
+            for call_id, fork in doomed.items():
+                row = rows.calls.get(call_id)
+                if row is not None and row.fork == fork and fork in swept:
+                    rows.calls[call_id] = replace(row, fork=None)
+            return None, {}, self._trim(rows)
+
+        self._records.change(let_go)
+        return swept
+
+    # ------------------------------------------------------------------
+    # leases
+    # ------------------------------------------------------------------
+
+    def _lapsed(self, call: Call, now: float) -> bool:
+        return (
+            call.running
+            and call.owner != self._owner
+            and now - call.beat >= self._orphan_after
+        )
+
+    def _mark_lapsed(self, rows: CallRows, now: float) -> bool:
+        """Mark lost every call whose lease lapsed; whether one is lost
+        and its agent not yet told."""
+        if not self.shared:
+            return False
+        for call_id, call in rows.calls.items():
+            if self._lapsed(call, now):
+                rows.calls[call_id] = replace(
+                    call, state="lost", finished=now, owner="", error=True
+                )
+        return any(c.state == "lost" and not c.noted for c in rows.calls.values())
+
+    def _reconcile(self) -> None:
+        """On a shared table, mark lost the calls whose lease lapsed, and
+        tell the agent about every lost call it has not heard of."""
+        if not self.shared:
+            return
+        now = time.time()
+        rows = self._records.rows().calls
+        if not any(
+            self._lapsed(c, now) or (c.state == "lost" and not c.noted)
+            for c in rows.values()
+        ):
+            return
+
+        def mark(rows: CallRows, read: Any) -> Any:
+            return self._mark_lapsed(rows, now), {}, set()
+
+        if self._records.change(mark):
+            self._tell_lost()
+
+    def _tell_lost(self) -> None:
+        """Put a note in the inbox for every lost call not yet noted,
+        then mark them noted. A note's id is the call's, so a put a
+        crash repeats queues it once."""
+        if self._inbox is None:
+            return
+        unnoted = [
+            c
+            for c in self._records.rows().calls.values()
+            if c.state == "lost" and not c.noted
+        ]
+        for call in unnoted:
+            self._inbox.put(
+                _lost_text(call),
+                id=f"call-{call.id}-lost",
+                kind="mechanism",
+                label="ws-ps",
+            )
+
+        def noted(rows: CallRows, read: Any) -> Any:
+            for call in unnoted:
+                row = rows.calls.get(call.id)
+                if row is not None and row.state == "lost":
+                    rows.calls[call.id] = replace(row, noted=True)
+            return None, {}, set()
+
+        if unnoted:
+            self._records.change(noted)
+
+    def _renew(self, now: float) -> None:
+        with self._lock:
+            mine = set(self._live)
+
+        def beat(rows: CallRows, read: Any) -> Any:
+            for call_id in mine:
+                row = rows.calls.get(call_id)
+                if row is not None and row.owner == self._owner and row.running:
+                    rows.calls[call_id] = replace(row, beat=now)
+            return None, {}, set()
+
+        self._records.change(beat)
+
+    def _watch(self) -> None:
+        """Run the watcher while this table has calls running: it renews
+        their leases and carries out kill requests (shared tables), and
+        keeps interrupting killed calls until they end."""
+        with self._lock:
+            if self._watcher is not None or not self._live:
+                return
+            self._beaten = time.time()
+            self._watcher = threading.Thread(
+                target=_watch_while_running,
+                args=(weakref.ref(self), self._poll_every),
+                name="nontainer-calls",
+                daemon=True,
+            )
+            self._watcher.start()
+
+    def _tick(self) -> bool:
+        """One watcher round; False once no call runs here."""
+        with self._lock:
+            live = list(self._live.values())
+            if not live:
+                self._watcher = None
+                return False
+        if self.shared:
+            now = time.time()
+            rows = self._records.rows().calls
+            for call in live:
+                row = rows.get(call.id)
+                if row is not None and row.kill_requested and not call.killed:
+                    call.kill()
+            if now - self._beaten >= self._beat_every:
+                self._renew(now)
+                self._beaten = now
+        for call in live:
+            if call.killed and not call.done and call._runtime is not None:
+                call._runtime.interrupt()
+        return True
+
+
+def _watch_while_running(ref: weakref.ref[CallTable], every: float) -> None:
+    """A table's watcher: a round every ``every`` seconds until no call
+    runs there, or nobody holds the table any more. The first round
+    waits too, so a call that ends sooner costs no read of the rows."""
+    while True:
+        time.sleep(every)
+        table = ref()
+        if table is None:
+            return
+        try:
+            if not table._tick():
+                return
+        except Exception:  # noqa: BLE001 - the next round tries again
+            pass
+        del table
+
+
+def _unknown(call_id: str) -> str:
+    return f"no call {call_id!r} is kept here (ws-ps lists them)"
+
+
+def _lost_text(call: Call) -> str:
+    where = (
+        f" Nothing it did was applied to the workspace; anything it did is on "
+        f"session {call.fork} (ws-git diff {call.fork} shows it)."
+        if call.fork
+        else " Whatever it wrote before then may be partly in the workspace."
+    )
+    return (
+        f"Call {call.id} ({call.tool}: {call.summary}) was lost: the process "
+        "running it ended, or stopped renewing its hold on the call, before it "
+        f"finished.{where}"
+    )
