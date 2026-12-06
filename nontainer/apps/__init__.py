@@ -36,7 +36,13 @@ from .dispatch import (
     request,
 )
 from .driver import AppDriver, DriveReport, DriveSpec
-from .testapp import ActionResult, TestAppResult, arun_test_app, render_test_app
+from .testapp import (
+    ActionResult,
+    Capture,
+    TestAppResult,
+    arun_test_app,
+    render_test_app,
+)
 
 
 def __getattr__(name):
@@ -63,6 +69,7 @@ __all__ = [
     "normalize",
     "TestAppResult",
     "ActionResult",
+    "Capture",
     "AppDriver",
     "DriveSpec",
     "DriveReport",

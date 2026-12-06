@@ -20,32 +20,32 @@ app is served under a synthetic prefix (``/apps/t-test/``), so a
 frontend that hardcodes absolute URLs (``fetch('/api/x')``) gets an
 instructive 404 during verification instead of breaking at delivery.
 
-Screenshots come back as bytes and are written to
-``<root>/app/screenshots/`` once the run is over, returned as paths —
-bytes never ride in model-facing observations, and the screenshots
-version, fork and check out with the session. Each run's captures are
-named for it (``DriveSpec.screenshot_run``), so a path names one capture
-for good; the directory keeps the newest (``KEPT_SCREENSHOTS``). A runtime built with a
-``screenshot_sink`` hands them to it instead and writes nothing, which
-is how a worker verifies a pinned, read-only input and returns the
-captures to its owner as data (docs/apps.md, "Verifying in a worker").
+A run writes nothing of its own to the workspace: only the app's
+handlers write. Its captures come back in the result as PNG bytes,
+numbered in capture order (``capture 1``, ``capture 2``), and each
+request's handler diagnostics come back with it. A request that failed
+carries its handler's error, and the whole log of the run's requests
+comes back when the run asks for it (``log=True``). A worker that
+verifies a pinned, read-only input returns all of it in one payload
+(:meth:`TestAppResult.to_dict`; docs/apps.md, "Verifying in a worker").
 
 Locking: nothing here holds ``ws.lock`` across a run. Each dispatched
 request takes it inside ``AppRuntime.dispatch`` (so a page's parallel
 fetches don't reenter the sandbox, and can't race ordinary tool calls),
-and the reads and writes that follow the run — the source line behind a
-stack frame, the screenshot files — take it one at a time.
+and the reads that follow the run (the source line behind a stack
+frame) take it one at a time.
 """
 
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import posixpath
 import re
 import threading
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from .contract import (
@@ -475,6 +475,17 @@ class ActionResult:
 
 
 @dataclass(frozen=True)
+class Capture:
+    """One page a run captured. ``name`` is the driver's
+    (:func:`~nontainer.apps.driver.capture_name`); the agent knows the
+    capture by its place in :attr:`TestAppResult.captures`
+    (``capture 1`` is the first)."""
+
+    name: str
+    png: bytes = field(repr=False)
+
+
+@dataclass(frozen=True)
 class TestAppResult:
     ok: bool
     """Load succeeded, no action errored, no assert was falsy, and no
@@ -488,8 +499,10 @@ class TestAppResult:
     results: tuple[ActionResult, ...] = ()
     console: tuple[str, ...] = ()
     page_errors: tuple[str, ...] = ()
-    screenshots: tuple[str, ...] = ()
-    """Workspace paths under ``<root>/app/screenshots/``."""
+    captures: tuple[Capture, ...] = ()
+    """The pages the run captured, in capture order: the screenshots
+    its actions asked for, a grid's tiled frames, the page at a failure.
+    Nothing is written to the workspace."""
 
     rejected: tuple[str, ...] = ()
     """Requests the harness refused (absolute paths, blocked scripts),
@@ -505,19 +518,24 @@ class TestAppResult:
 
     failed_requests: tuple[str, ...] = ()
     """Requests the app answered with an error status, ``"GET
-    missing.js -> 404"``, each once with a count when repeated. The
-    browser's console reports these without saying which; an API call a
-    check expects to fail is here too, and is not a failure of the run
-    by itself."""
+    missing.js -> 404"``, each with its handler's diagnostics (the
+    traceback of a handler that raised) indented beneath it, and each
+    once with a count when repeated. The browser's console reports
+    these without saying which; an API call a check expects to fail is
+    here too, and is not a failure of the run by itself."""
+
+    log: tuple[str, ...] | None = None
+    """The run's whole log when it asked for one (``log=True``): every
+    ``/api`` request as ``"GET api/scores -> 200"``, with what its
+    handler printed or raised just above it, in the order they were
+    answered. ``None`` when the run did not ask."""
 
     def __bool__(self) -> bool:
         return self.ok
 
     def to_dict(self) -> dict[str, Any]:
         """The result as JSON-safe data: what a worker that ran the
-        verification sends its owner. It holds no bytes. Screenshots are
-        paths, and their bytes travel separately (``screenshot_sink``,
-        then :meth:`AppRuntime.save_screenshots` on the owner's side).
+        verification sends its owner, captures included (base64).
         :meth:`from_dict` gives back an equal result, so
         :func:`render_test_app` reads it exactly as it reads a direct
         run's."""
@@ -526,11 +544,15 @@ class TestAppResult:
             "results": [r.to_dict() for r in self.results],
             "console": list(self.console),
             "page_errors": list(self.page_errors),
-            "screenshots": list(self.screenshots),
+            "captures": [
+                {"name": c.name, "png": base64.b64encode(c.png).decode("ascii")}
+                for c in self.captures
+            ],
             "rejected": list(self.rejected),
             "load_error": self.load_error,
             "bound": [list(pair) for pair in self.bound],
             "failed_requests": list(self.failed_requests),
+            "log": None if self.log is None else list(self.log),
         }
 
     @classmethod
@@ -543,18 +565,16 @@ class TestAppResult:
             results=tuple(ActionResult.from_dict(r) for r in data.get("results", ())),
             console=tuple(data.get("console", ())),
             page_errors=tuple(data.get("page_errors", ())),
-            screenshots=tuple(data.get("screenshots", ())),
+            captures=tuple(
+                Capture(str(c["name"]), base64.b64decode(c["png"]))
+                for c in data.get("captures", ())
+            ),
             rejected=tuple(data.get("rejected", ())),
             load_error=data.get("load_error"),
             bound=tuple((str(a), str(b)) for a, b in data.get("bound", ())),
             failed_requests=tuple(data.get("failed_requests", ())),
+            log=None if data.get("log") is None else tuple(data["log"]),
         )
-
-
-def _save_screenshot(runtime: "AppRuntime", path: str, png: bytes) -> None:
-    """Write a screenshot to the workspace fs, under the workspace's
-    single-writer lock (see :meth:`AppRuntime.save_screenshots`)."""
-    runtime.save_screenshots({path: png})
 
 
 # ---------------------------------------------------------------------------
@@ -587,6 +607,18 @@ def coerce_bind(bind: Any) -> "dict[str, str] | None":
     return dict(bind)
 
 
+def coerce_log(log: Any) -> bool:
+    """A tool's ``log`` argument as a flag. Models send ``"true"`` as
+    often as ``true``, so the two spellings of each answer are taken."""
+    if log is None:
+        return False
+    if isinstance(log, bool):
+        return log
+    if isinstance(log, str) and log.strip().lower() in ("true", "false", ""):
+        return log.strip().lower() == "true"
+    raise ValueError(f"log must be true or false, not {log!r}")
+
+
 #: The answer to a request the run is over for: it never reaches a
 #: handler, and its page is gone, so nobody reads it.
 _DECLINED = WireResponse(503, b"", "text/plain")
@@ -596,29 +628,37 @@ def _serve(
     runtime: "AppRuntime",
     csp: str,
     bind: tuple[tuple[str, str], ...] = (),
-    failed: "list[str] | None" = None,
+    failed: "list[tuple[str, tuple[str, ...]]] | None" = None,
     run_over: "threading.Event | None" = None,
+    run_log: "list[str] | None" = None,
 ) -> Any:
     """How the app is served for a run: the same ``dispatch`` the curl
     builtin and the published router use. This is the invariant the
     driver seam is for — what verifies green is served by the code that
     will serve the visitor. ``bind`` is the run's binding, applied to
-    its own requests only (see ``check_bind``). ``failed`` collects
-    every request answered with an error status, by path: the browser's
-    console says only "Failed to load resource: 404", and the report
-    names what it was."""
+    its own requests only (see ``check_bind``).
+
+    Each request is dispatched with a log of its own, so its handler's
+    diagnostics are the run's to report and go nowhere else. ``failed``
+    collects every request answered with an error status, by path, with
+    those diagnostics: the browser's console says only "Failed to load
+    resource: 404", and the report names what it was and why.
+    ``run_log``, when given, collects every ``/api`` request's line with
+    its diagnostics above it, in the order they were answered."""
     binding = dict(bind)
+    lock = threading.Lock()
 
     def serve(method: str, url: str, body: bytes, headers: Any) -> Any:
         request = make_request(method, url, body=body, headers=filter_headers(headers))
+        said: list[str] = []
         if run_over is None:
-            wire = runtime.dispatch(request, bind=binding)
+            wire = runtime.dispatch(request, bind=binding, log=said.append)
         elif runtime.frozen:
             # Frozen dispatch takes no lock and runs requests side by
             # side, so a request is declined only if it starts late.
             if run_over.is_set():
                 return _DECLINED
-            wire = runtime.dispatch(request, bind=binding)
+            wire = runtime.dispatch(request, bind=binding, log=said.append)
         else:
             # Decided under the lock dispatch then takes again (an
             # RLock): a request still waiting for it when the run ended,
@@ -627,7 +667,7 @@ def _serve(
             with runtime.workspace.lock:
                 if run_over.is_set():
                     return _DECLINED
-                wire = runtime.dispatch(request, bind=binding)
+                wire = runtime.dispatch(request, bind=binding, log=said.append)
         # Verification must see the wire the router would produce, so
         # the same response-header allowlist applies: a handler setting
         # Set-Cookie or Access-Control-Allow-Origin has to fail HERE
@@ -644,10 +684,16 @@ def _serve(
         # will be served.
         if csp and wire.content_type.startswith("text/html"):
             out["content-security-policy"] = csp
+        path = url[len(_BASE_URL) :] if url.startswith(_BASE_URL) else url
+        path = path.lstrip("/")  # as the page names it, relative
+        line = f"{method.upper()} {path or 'index.html'} -> {wire.status}"
+        if run_log is not None:
+            with lock:  # a request's diagnostics stay above its own line
+                run_log.extend(said)
+                if request.path.startswith("/api/"):
+                    run_log.append(line)
         if failed is not None and wire.status >= 400:
-            path = url[len(_BASE_URL) :] if url.startswith(_BASE_URL) else url
-            path = path.lstrip("/")  # as the page names it, relative
-            failed.append(f"{method.upper()} {path or 'index.html'} -> {wire.status}")
+            failed.append((line, tuple(said)))
         return replace(wire, headers=out)
 
     return serve
@@ -680,9 +726,10 @@ def build_spec(
     run_timeout_ms: int = 60_000,
     settle_cap: float = 5.0,
     bind: tuple[tuple[str, str], ...] = (),
-    failed: "list[str] | None" = None,
+    failed: "list[tuple[str, tuple[str, ...]]] | None" = None,
     cancelled: "Callable[[], bool] | None" = None,
     run_over: "threading.Event | None" = None,
+    run_log: "list[str] | None" = None,
 ) -> DriveSpec:
     """Everything one run has been decided to be, before a browser is
     involved.
@@ -696,6 +743,8 @@ def build_spec(
     keep finishing, and gives up once none has finished in the handlers'
     own time limit plus a margin. Given ``run_over``, a request that has
     not reached a handler when the run ends is declined and never runs.
+    ``failed`` and ``run_log`` collect what the run's requests said (see
+    :func:`_serve`).
     """
     vp = coerce_viewport(viewport)
     # One declaration (AppsConfig.script_hosts) drives interception AND
@@ -720,7 +769,7 @@ def build_spec(
         else ""
     )
     return DriveSpec(
-        serve=_serve(runtime, csp, bind, failed, run_over),
+        serve=_serve(runtime, csp, bind, failed, run_over, run_log),
         base_url=_BASE_URL,
         actions=tuple(actions or ()),
         start=start,
@@ -739,8 +788,6 @@ def build_spec(
         drain_timeout_ms=_per_request_ms(runtime.config) + _DRAIN_MARGIN_MS,
         settle_cap_ms=int(settle_cap * 1000),
         max_screenshots=max_screenshots,
-        screenshot_dir=runtime._screenshot_dir,
-        screenshot_run=runtime._capture_run(),
         off_base_body=_ABSOLUTE_PATH_HINT,
     )
 
@@ -786,57 +833,47 @@ def _action_value(action: dict[str, Any], outcome: ActionOutcome) -> str | None:
 
 
 def _action_result(
-    action: dict[str, Any], outcome: ActionOutcome, unsaved: dict[str, str]
+    action: dict[str, Any], outcome: ActionOutcome, told: Mapping[str, str]
 ) -> ActionResult:
-    """One action's result as the agent reads it. A screenshot the
-    driver captured but the workspace could not keep is that action's
-    failure, since the capture the agent asked for does not exist."""
-    if "screenshot" in action and outcome.value in unsaved:
-        return ActionResult(
-            outcome.index, action, ok=False, error=unsaved[outcome.value]
-        )
+    """One action's result as the agent reads it, a capture it quotes
+    (a screenshot's own, the page at a failure) told by its number."""
+    value = _action_value(action, outcome)
     return ActionResult(
         outcome.index,
         action,
         ok=outcome.ok,
-        value=_action_value(action, outcome),
-        error=outcome.error,
+        value=_tell_captures(value, told),
+        error=_tell_captures(outcome.error, told),
     )
 
 
-def _write_screenshots(
-    runtime: "AppRuntime", report: DriveReport
-) -> tuple[tuple[str, ...], dict[str, str]]:
-    """Persist the report's captures, in capture order: under
-    ``<root>/app/screenshots/``, or handed to the runtime's
-    ``screenshot_sink`` where it has one, at the same paths. Bytes never
-    ride in model-facing observations, and written files version, fork
-    and check out with the session.
+def _tell_captures(text: str | None, told: Mapping[str, str]) -> str | None:
+    """``text`` with each capture name the driver quoted in it replaced
+    by the capture's number (``capture 2``)."""
+    if not text:
+        return text
+    for name, number in told.items():
+        text = text.replace(name, number)
+    return text
 
-    A capture that cannot be kept is not a reason to lose the run:
-    the paths that were kept come back first, and the ones that were
-    not come back with the error, for the action that asked for each to
-    carry as its failure. A path a driver named that is not a capture's
-    (``AppRuntime._check_screenshot_path``) is refused before it is
-    written or handed to the sink, the same way on both, so a worker's
-    run and a direct one agree. A write fails with ``OSError``; a sink
-    is the embedder's code and may fail any way at all."""
-    sink = runtime._screenshot_sink
-    refused: Any = (OSError, ValueError) if sink is None else Exception
-    written: list[str] = []
-    failed: dict[str, str] = {}
-    for path, png in report.screenshots.items():
-        try:
-            runtime._check_screenshot_path(path)
-            if sink is None:
-                _save_screenshot(runtime, path, png)
-            else:
-                sink(path, png)
-        except refused as e:
-            failed[path] = f"screenshot not saved: {e}"
-        else:
-            written.append(path)
-    return tuple(written), failed
+
+#: How many lines of one diagnostic a failed request carries in the
+#: result: the end of a traceback, where the error and the agent's own
+#: frames are. The run's whole log (``log=True``) carries them all.
+_DIAGNOSTIC_LINES = 15
+
+
+def _failure(line: str, said: tuple[str, ...]) -> str:
+    """A failed request's entry: its line, with each diagnostic its
+    handler left indented beneath it, the long ones cut to their end."""
+    parts = [line]
+    for message in said:
+        rows = message.splitlines()
+        if len(rows) > _DIAGNOSTIC_LINES:
+            cut = len(rows) - _DIAGNOSTIC_LINES + 1
+            rows = [rows[0], f"… {cut} lines …", *rows[-(_DIAGNOSTIC_LINES - 2) :]]
+        parts.extend(f"  {row}" for row in rows)
+    return "\n".join(parts)
 
 
 def build_result(
@@ -844,11 +881,12 @@ def build_result(
     spec: DriveSpec,
     report: DriveReport,
     bound: tuple[tuple[str, str], ...] = (),
-    failed: "list[str] | None" = None,
+    failed: "list[tuple[str, tuple[str, ...]]] | None" = None,
+    run_log: "list[str] | None" = None,
 ) -> TestAppResult:
     """One report, read against the workspace it ran on: stacks
     annotated with the agent's own source, refusals phrased as fixes,
-    screenshots written, and the one verdict the agent acts on."""
+    captures numbered, and the one verdict the agent acts on."""
     rejected: dict[str, None] = {}  # ordered de-dupe
     blocked_code = False  # a policy refusal that stopped code running
     relocatable = True  # an absolute url is always an app bug
@@ -858,9 +896,14 @@ def build_result(
         elif refusal.kind == "policy" and blocks_code(refusal.directive):
             blocked_code = True
         rejected.setdefault(_refusal_note(refusal, spec))
-    screenshots, unsaved = _write_screenshots(runtime, report)
+    captures = tuple(
+        Capture(name, png) for name, png in report.screenshots.items() if png
+    )
+    told = {c.name: f"capture {i}" for i, c in enumerate(captures, 1)}
     page_errors = _annotate_page_errors(runtime, report.page_errors)
     console = tuple(line if n == 1 else f"{line} (x{n})" for line, n in report.console)
+    failed_requests = _failed_requests(failed)
+    log = None if run_log is None else tuple(run_log)
     # A report that did not load is a load failure whether or not the
     # driver phrased one: the verdict below reads actions, and a page
     # that never loaded has none to read, which must not pass as green.
@@ -869,13 +912,15 @@ def build_result(
             ok=False,
             console=console,
             page_errors=page_errors,
+            captures=captures,
             rejected=tuple(rejected),
             load_error=report.load_error or "the page did not load",
             bound=bound,
-            failed_requests=_counted(failed),
+            failed_requests=failed_requests,
+            log=log,
         )
     results = tuple(
-        _action_result(spec.actions[outcome.index], outcome, unsaved)
+        _action_result(spec.actions[outcome.index], outcome, told)
         for outcome in report.actions
     )
     return TestAppResult(
@@ -889,30 +934,31 @@ def build_result(
         results=results,
         console=console,
         page_errors=page_errors,
-        screenshots=screenshots,
+        captures=captures,
         rejected=tuple(rejected),
         bound=bound,
-        failed_requests=_counted(failed),
+        failed_requests=failed_requests,
+        log=log,
     )
 
 
-def _counted(lines: "list[str] | None") -> tuple[str, ...]:
-    """Each line once, in first-seen order, with ``(xN)`` when repeated."""
+def _failed_requests(
+    failed: "list[tuple[str, tuple[str, ...]]] | None",
+) -> tuple[str, ...]:
+    """Each failed request once, in first-seen order, with ``(xN)``
+    when repeated and the first one's diagnostics beneath it. A page
+    that polls a broken endpoint fails it the same way each time, and
+    each traceback names its own execution, so the request line is what
+    identifies a repeat."""
+    first: dict[str, tuple[str, ...]] = {}
     counts: dict[str, int] = {}
-    for line in lines or ():
+    for line, said in failed or ():
+        first.setdefault(line, said)
         counts[line] = counts.get(line, 0) + 1
-    return tuple(line if n == 1 else f"{line} (x{n})" for line, n in counts.items())
-
-
-def _flush_log(runtime: "AppRuntime") -> None:
-    """A run's request lines buffer while the workspace is clean, so a
-    read-only GET can't cost the next mutating request its rollback
-    (see ``AppRuntime._flush_if_free``). The end of a run is the safe
-    moment to write them: the agent's next move is to read the log."""
-    try:
-        runtime.flush_log()
-    except Exception:  # diagnostics must never fail a verification run
-        pass
+    return tuple(
+        _failure(line if counts[line] == 1 else f"{line} (x{counts[line]})", said)
+        for line, said in first.items()
+    )
 
 
 def _driver_failed(driver: Any, error: Exception) -> DriveReport:
@@ -930,26 +976,31 @@ def run_test_app(
     """Blocking entry: drive the app and read the report against the
     workspace. A browser/launch failure comes back as ``load_error``
     (test_app never raises for app problems); a driver whose dependency
-    is missing raises ImportError."""
+    is missing raises ImportError. ``log=True`` keeps the run's whole
+    log in the result (:attr:`TestAppResult.log`)."""
     bound = check_bind(runtime, kwargs.pop("bind", None))
-    failed: list[str] = []
+    run_log: list[str] | None = [] if kwargs.pop("log", False) else None
+    failed: list[tuple[str, tuple[str, ...]]] = []
     driver = pick_driver(runtime.config, runtime.workspace)
     run_over = threading.Event()
     spec = build_spec(
-        runtime, actions, bind=bound, failed=failed, run_over=run_over, **kwargs
+        runtime,
+        actions,
+        bind=bound,
+        failed=failed,
+        run_over=run_over,
+        run_log=run_log,
+        **kwargs,
     )
     try:
-        try:
-            report = driver.run(spec)
-        except ImportError:
-            raise
-        except Exception as e:
-            report = _driver_failed(driver, e)
-        finally:
-            run_over.set()  # whatever the driver did, the run is over
-        return build_result(runtime, spec, report, bound, failed)
+        report = driver.run(spec)
+    except ImportError:
+        raise
+    except Exception as e:
+        report = _driver_failed(driver, e)
     finally:
-        _flush_log(runtime)
+        run_over.set()  # whatever the driver did, the run is over
+    return build_result(runtime, spec, report, bound, failed, run_log)
 
 
 async def arun_test_app(
@@ -962,27 +1013,31 @@ async def arun_test_app(
     assembly touches the workspace under its lock, which is not the
     caller's loop's business to block on."""
     bound = check_bind(runtime, kwargs.pop("bind", None))
-    failed: list[str] = []
+    run_log: list[str] | None = [] if kwargs.pop("log", False) else None
+    failed: list[tuple[str, tuple[str, ...]]] = []
     driver = pick_driver(runtime.config, runtime.workspace)
     run_over = threading.Event()
     spec = build_spec(
-        runtime, actions, bind=bound, failed=failed, run_over=run_over, **kwargs
+        runtime,
+        actions,
+        bind=bound,
+        failed=failed,
+        run_over=run_over,
+        run_log=run_log,
+        **kwargs,
     )
     try:
-        try:
-            report = await adrive(driver, spec)
-        except ImportError:
-            raise
-        except Exception as e:
-            report = _driver_failed(driver, e)
-        finally:
-            run_over.set()  # whatever the driver did, the run is over
-        loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(
-            None, build_result, runtime, spec, report, bound, failed
-        )
+        report = await adrive(driver, spec)
+    except ImportError:
+        raise
+    except Exception as e:
+        report = _driver_failed(driver, e)
     finally:
-        _flush_log(runtime)
+        run_over.set()  # whatever the driver did, the run is over
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(
+        None, build_result, runtime, spec, report, bound, failed, run_log
+    )
 
 
 def _console_excerpt(console: tuple[str, ...], tail: int = 10) -> list[str]:
@@ -1010,7 +1065,8 @@ def _console_excerpt(console: tuple[str, ...], tail: int = 10) -> list[str]:
 
 
 def render_test_app(result: TestAppResult) -> str:
-    """Observation rendering for adapters (paths, never bytes)."""
+    """The text the agent reads. The captures travel beside it as
+    images, in the order this text numbers them."""
     parts: list[str] = [f"test_app: {'PASS' if result.ok else 'FAIL'}"]
     if result.bound:
         swaps = ", ".join(f"{name} as {other}" for name, other in result.bound)
@@ -1032,8 +1088,13 @@ def render_test_app(result: TestAppResult) -> str:
         if r.error:
             line += f" [{r.error}]"
         parts.append(line)
-    if result.screenshots:
-        parts.append(f"screenshots: {', '.join(result.screenshots)}")
+    if result.captures:
+        n = len(result.captures)
+        parts.append(
+            "captures: capture 1 (one image)"
+            if n == 1
+            else f"captures: capture 1 to capture {n} ({n} images, in this order)"
+        )
     if result.rejected:
         parts.append("[rejected requests]\n" + "\n".join(result.rejected))
     if result.failed_requests:
@@ -1042,4 +1103,10 @@ def render_test_app(result: TestAppResult) -> str:
         parts.append("[page errors]\n" + "\n".join(result.page_errors))
     if result.console:
         parts.append("[console tail]\n" + "\n".join(_console_excerpt(result.console)))
+    if result.log is not None:
+        parts.append(
+            "[run log]\n" + "\n".join(result.log)
+            if result.log
+            else "[run log] no request reached the app's api"
+        )
     return "\n".join(parts)

@@ -120,10 +120,11 @@ _PUBLICATION_SETTINGS = tuple(n for n in _FROZEN_SETTINGS if n != "root")
 _HANDLER_DIR = "app/api"
 
 
-# What a publish leaves out unless told otherwise: the files an app's
-# authoring loop writes beside the app for the agent to read back —
+# What a publish leaves out unless told otherwise: where an app's
+# authoring loop once wrote beside the app for the agent to read back —
 # the handler log (tracebacks, prints, exception messages that can
-# carry secrets) and test_app's page captures. They are the author's
+# carry secrets) and test_app's page captures. Nothing writes there
+# now, but an older session may still hold them: they are the author's
 # working notes, not part of what a visitor is served, and a version
 # carrying them would hand them to whoever holds its URL or its export.
 # The apps layer owns these names; a test pins that the two agree.
@@ -748,11 +749,11 @@ class _Publishing:
                 trailing slash is optional. The default publishes the
                 app tree an ``[apps]`` handler serves.
             exclude: What to leave out from under ``paths``, spelled as
-                ``paths`` is. The default leaves out what an app's
-                authoring loop writes beside it for the agent alone —
-                ``app/logs/`` (the handler log, which holds tracebacks
-                and exception messages) and ``app/screenshots/`` — so a
-                version never carries them. Pass ``()`` to publish
+                ``paths`` is. The default leaves out where an app's
+                authoring loop wrote beside it for the agent alone in
+                older sessions — ``app/logs/`` (the handler log, which
+                holds tracebacks and exception messages) and
+                ``app/screenshots/`` — so a version never carries them. Pass ``()`` to publish
                 everything under ``paths``; to leave out more, pass the
                 default's entries along with your own.
             version: The version name. Defaults to ``v<N>``, one past

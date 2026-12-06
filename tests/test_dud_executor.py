@@ -563,14 +563,18 @@ def test_apps_readonly_handlers_refuse_a_posts_writes(ws):
             b"def post(req):\n    db.add('ada')\n    return {'ok': True}\n",
         )
         runtime = enable_apps(w, AppsConfig(readonly_handlers=True))
-        assert runtime.dispatch(request("POST", "/api/c")).status == 500
+        said = []
+
+        def post(path):
+            return runtime.dispatch(request("POST", path), log=said.append).status
+
+        assert post("/api/c") == 500
         assert "x" not in w.cache
-        assert runtime.dispatch(request("POST", "/api/f")).status == 500
+        assert post("/api/f") == 500
         assert not w.files.fs.exists("/workspace/sneak.txt")
-        assert runtime.dispatch(request("POST", "/api/d")).status == 200
+        assert post("/api/d") == 200
         assert db.names == ["ada"]
-        log = w.files.fs.read("/workspace/app/logs/api.log").decode()
-        assert log.count("whatever the verb") == 2
+        assert "\n".join(said).count("whatever the verb") == 2
     finally:
         w.close()
 
@@ -598,8 +602,8 @@ def test_handler_traceback_names_the_handler_line(ws):
     scaffolding ahead of the handler — the pickled-inputs prelude, the
     contract-class bootstrap, the host module — and the line numbers it
     reports run that far ahead of the ones the agent counted in the
-    file. The api.log entry is the agent's documented repair loop, so it
-    names the agent's line."""
+    file. The request's log is what the agent repairs the handler from,
+    so it names the agent's line."""
     from nontainer.apps import enable_apps, request
 
     _seed_app(
@@ -609,8 +613,10 @@ def test_handler_traceback_names_the_handler_line(ws):
     )
     runtime = enable_apps(ws)
     try:
-        assert runtime.dispatch(request("GET", "/api/boom")).status == 500
-        log = ws.files.fs.read("/workspace/app/logs/api.log").decode()
+        said = []
+        r = runtime.dispatch(request("GET", "/api/boom"), log=said.append)
+        assert r.status == 500
+        log = "\n".join(said)
         assert "IndexError" in log
         assert "line 3" in log, log  # `return rows[0]`, as written
     finally:
@@ -618,21 +624,18 @@ def test_handler_traceback_names_the_handler_line(ws):
 
 
 def test_handler_traceback_is_readable_from_the_terminal(ws):
-    """The audited regression, end to end.
+    """A failing request's traceback reaches the agent from the guest's
+    own shell, in the call that made the request.
 
-    ``AppRuntime._log`` writes through ``ws.files.fs``, so under a remote
-    executor the traceback landed in the host VFS while ``cat
-    app/logs/api.log`` from the guest reported "No such file or
-    directory" — the agent's documented repair loop, blind, and
-    nondeterministically so (any unrelated write in between made it
-    work). In the session that surfaced this, the log held a one-line
-    IndexError fix; the agent asked for it five times, never saw it,
-    and rewrote the whole app instead.
-
-    The assertion that matters is the NO INTERVENING WRITE part: the
-    only thing between the failing request and the read is the read.
+    The handler is dispatched host-side while the agent's shell runs in
+    the guest, and a traceback that stays on the host leaves the repair
+    loop blind. In the session that surfaced this, the traceback held a
+    one-line IndexError fix; the agent asked for it five times, never
+    saw it, and rewrote the whole app instead. ws-curl prints the
+    request's diagnostics beside its response, so nothing between the
+    request and the read can lose them: they are the same call.
     """
-    from nontainer.apps import enable_apps, request
+    from nontainer.apps import enable_apps
 
     _seed_app(
         ws,
@@ -641,40 +644,13 @@ def test_handler_traceback_is_readable_from_the_terminal(ws):
     )
     runtime = enable_apps(ws)
     try:
-        assert runtime.dispatch(request("GET", "/api/boom")).status == 500
-        r = ws.terminal("cat app/logs/api.log")
+        r = ws.terminal("ws-curl $APP_ORIGIN/api/boom")
         assert r, r.stderr
-        assert "IndexError" in r.stdout
-        assert "list index out of range" in r.stdout
-    finally:
-        runtime.close()
-
-
-def test_successful_requests_are_readable_from_the_terminal(ws):
-    """The other half of the same repair loop, on a remote executor.
-
-    A handler that never errors used to write NOTHING, so `cat
-    app/logs/api.log` failed with "No such file or directory" whether
-    logging was broken or the app was simply fine — indistinguishable,
-    and the first reading is the one that costs turns. A success now
-    leaves a request line, and it has to survive the host→guest sync
-    like any other VFS write.
-
-    Read-only lines buffer while the workspace is clean, so this flushes
-    the way ``test_app`` does when a run ends — the agent-facing path on
-    a dud rung, where the ``curl`` builtin does not exist.
-    """
-    from nontainer.apps import enable_apps, request
-
-    _seed_app(ws, "ok.py", b"def get(req):\n    return {'ok': True}\n")
-    runtime = enable_apps(ws)
-    try:
-        assert runtime.dispatch(request("GET", "/api/ok?limit=5")).status == 200
-        runtime.flush_log()
-        r = ws.terminal("cat app/logs/api.log")  # no intervening write
-        assert r, r.stderr
-        assert "GET /api/ok?limit=5 -> 200" in r.stdout
-        assert "NOT that logging is broken" in r.stdout
+        out = r.stdout + r.stderr
+        assert "[boom:get] ERROR:" in out
+        assert "IndexError" in out
+        assert "list index out of range" in out
+        assert '{"error": "internal error"}' in out
     finally:
         runtime.close()
 
@@ -1423,7 +1399,7 @@ def post(req):
 
 def _dispatch_post(ws, source):
     """Seed ``/api/w`` with ``source``, POST to it, and return the
-    response with what the request wrote to api.log."""
+    response with what the request logged, joined by newlines."""
     from nontainer.apps import enable_apps, request
 
     ws.files.fs.makedirs("/workspace/app/api", exist_ok=True)
@@ -1431,21 +1407,21 @@ def _dispatch_post(ws, source):
     ws.commit()
     runtime = enable_apps(ws)
     try:
-        resp = runtime.dispatch(request("POST", "/api/w"))
-        log = ws.files.fs.read("/workspace/app/logs/api.log").decode()
-        return resp, log
+        said = []
+        resp = runtime.dispatch(request("POST", "/api/w"), log=said.append)
+        return resp, "\n".join(said)
     finally:
         runtime.close()
 
 
 def _error_block(log):
-    """The body of the last ERROR entry in api.log — the lines after
-    its timestamped header, up to the next entry."""
+    """The body of the last ERROR entry in a request's log — the lines
+    after its tagged header, up to the next tagged line."""
     lines = log.splitlines()
     start = max(n for n, line in enumerate(lines) if line.endswith("ERROR:"))
     body = []
     for line in lines[start + 1 :]:
-        if line.startswith("["):  # the next timestamped entry
+        if line.startswith("["):  # the next tagged entry
             break
         body.append(line)
     return body
@@ -1454,11 +1430,11 @@ def _error_block(log):
 def test_a_handler_write_into_an_attachment_is_refused_on_both_rungs(tmp_path):
     """A mutating handler is dispatched, not called: an app request
     returns a response, and the handler's collision with a read-only
-    point is a 500 whose message the agent reads in api.log. In-process
-    the write raises inside the handler and dispatch renders that; the
-    dud rung applied the harvest straight to the workspace filesystem
-    instead, so the ``PermissionError`` came out of ``dispatch()`` and
-    the request never got an answer at all.
+    point is a 500 whose message the agent reads in the request's log.
+    In-process the write raises inside the handler and dispatch renders
+    that; the dud rung applied the harvest straight to the workspace
+    filesystem instead, so the ``PermissionError`` came out of
+    ``dispatch()`` and the request never got an answer at all.
     """
     source = _POINT_HANDLER % b"peek"
     local_store, local = _attached(tmp_path, "local-app")
@@ -1493,7 +1469,7 @@ def test_a_refused_handler_write_leads_over_a_later_handler_error(tmp_path):
     reports. In the guest the write succeeds and the handler runs on to
     a failure of its own, which is not the same news: reporting that
     one instead makes the same handler fail two different ways
-    depending on the rung, and an agent reading api.log never learns
+    depending on the rung, and an agent reading the log never learns
     the attachment refused it. The refusal leads, and the later
     exception is kept underneath it — it did happen.
     """
@@ -1535,7 +1511,7 @@ def test_a_refused_handler_write_leads_over_a_later_handler_error(tmp_path):
 
 def test_a_handler_write_into_a_read_only_mount_is_refused_on_both_rungs(tmp_path):
     """The other kind of point, through the same dispatch: a 500 with
-    the refusal in api.log, and the host directory untouched."""
+    the refusal in the request's log, and the host directory untouched."""
     source = _POINT_HANDLER % b"ro"
     local_src, local = _mounted(tmp_path, "local-mount-app")
     dud_src, dud = _mounted(

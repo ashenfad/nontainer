@@ -42,24 +42,25 @@ HTM+Preact path only).
 /workspace/app/api/scores.py       ← handlers: routes /api/scores
 /workspace/app/api/_lib.py         ← _-prefixed: shared backend code —
                                      importable, never routable
-/workspace/app/logs/api.log        ← one line per /api request, + tracebacks
-                                     and handler print() output
-/workspace/app/screenshots/        ← test_app's page captures
 ```
 
-`logs/` and `screenshots/` are the authoring loop's, for the agent to
-read through the filesystem (`tail app/logs/api.log`). Like `api/`,
-neither is ever served as static — not in the live preview, not from a
-publication, whatever the spelling (`/./logs/api.log`,
+The authoring loop writes nothing beside the app. A request's
+diagnostics (its handler's traceback and `print` output, and notes
+such as `BAD RETURN` or `NOTE:`) are its **log**, which goes to
+whoever dispatched it; see [Request logs](#request-logs). test_app's
+page captures come back in its result.
+
+Older versions wrote both into the app tree, as `logs/api.log` and
+`screenshots/`, and a session made then may still hold them. Like
+`api/`, neither is ever served as static — not in the live preview, not
+from a publication, whatever the spelling (`/./logs/api.log`,
 `/x/../logs/api.log`, `/LOGS/api.log`) — and `store.publish` leaves both
 out of what it copies. Nor are they ever work: ws-git's `status`,
 `diff` and `commit` never list or take them, the check for uncommitted
 work ignores them, and a merge or cherry-pick between sessions keeps
 the receiving side's own (see `nontainer.ignore`, which also covers
 everything outside the workspace root and the embedder's `ignore=`
-patterns). So an agent, or a
-delegate, can check its app with test_app after its last commit and
-still be clean.
+patterns).
 
 Shared backend code lives under `app/` as well: a module at
 `/workspace/app/api/_data.py` imports as `from app.api._data import
@@ -108,7 +109,7 @@ File-based routing + verb exports (the Next.js/SvelteKit idiom).
 Routing is one level deep: `/api/<name>` runs `app/api/<name>.py`, and
 nothing in a subdirectory of `api/` is routed. A method the file has no
 function for answers 405, and a top-level function that is not a verb
-gets a note in `api.log`, since no request ever calls it.
+gets a note in the request's log, since no request ever calls it.
 
 ```python
 # /workspace/app/api/scores.py
@@ -169,7 +170,7 @@ def post(req):
   a string, number or null (a `Timestamp` key from
   `series.to_dict()` becomes its ISO string). A refusal names the path
   to the value, in the response's `error` and the `BAD RETURN` line of
-  `api.log`: `$.rows[3].tags: set is not JSON-encodable (its order is
+  the request's log: `$.rows[3].tags: set is not JSON-encodable (its order is
   unstable; return sorted(...))`.
 - **Status**: a `Response` status must be an integer from 100 to 599,
   and an `HttpError`'s from 400 to 599 (a success is a `Response`);
@@ -188,11 +189,10 @@ def post(req):
   authoring answer the same way: every handler, whatever its verb, runs
   against the read-only filesystem and cache, through ws-curl, test_app,
   a preview and a direct `dispatch` alike, on every executor, and
-  `api.log` says why a write was refused. It is about the workspace
-  only — a handler still calls the host objects it is granted, and a
-  database's write method still writes — and the agent's own tools still
-  write the workspace, as test_app still writes its screenshots and the
-  request log. The apps notes then tell the agent every handler is
+  the request's log says why a write was refused. It is about the
+  workspace only — a handler still calls the host objects it is
+  granted, and a database's write method still writes — and the agent's
+  own tools still write the workspace. The apps notes then tell the agent every handler is
   read-only.
 - **App state guidance — this is the load-bearing convention.** The
   workspace (`cache`, files) is **not** the app's database. It's the
@@ -262,12 +262,13 @@ def get(req):
   - if the request's `Accept` also explicitly accepts JSON with q
     above 0 (`application/json`, `application/*` or `*/*`, the most
     specific range covering JSON deciding), the answer is JSON rows, a
-    normal 200 with `Vary: Accept`, and `api.log` gets a `NOTE:` line:
+    normal 200 with `Vary: Accept`, and the request's log gets a
+    `NOTE:` line:
     `Arrow was requested, but pyarrow is not available to this app's
     handlers, so JSON was sent (the request accepts JSON too): install
     pyarrow where they run to serve Arrow`;
   - otherwise, with Arrow the only acceptable type, the answer is
-    **406** with the error body and an `api.log` `NOT ACCEPTABLE:` line
+    **406** with the error body and a `NOT ACCEPTABLE:` line in its log
     saying `Arrow was requested, but pyarrow is not available to this
     app's handlers: install pyarrow where they run, or request JSON`.
 
@@ -311,8 +312,8 @@ Text versus binary is decided by the media type, by the same rule
 inside the handler's sandbox, right after the return is encoded, so an
 oversized body never crosses back; the host checks again, which holds a
 handler that replaced the encoder to the same caps. Over a cap, the
-request answers 500, and the message, in the response and in
-`api.log`, says what to do instead:
+request answers 500, and the message, in the response and in the
+request's log, says what to do instead:
 
 ```
 JSON response is 12.3 MB, over the 10 MB limit for text: aggregate or paginate on the server, or return a table and request Arrow (limit 32 MB)
@@ -369,31 +370,35 @@ extension surface (`Runtime.exec_python`, no commit) with:
   (config: `AppsConfig.request_timeout`, `request_tick_limit`), and,
   when the embedder sets one, a hard deadline that answers 504
   (`request_deadline`, [below](#a-hard-deadline-request_deadline));
-- stdout + tracebacks appended to `/workspace/app/logs/api.log` (the agent's
-  repair loop is `tail`, edit, retry). Every `/api` request also logs a
-  `METHOD path -> status` line, and the file opens with a header
-  explaining the format. An empty log reads the same as a broken one to
-  an agent tailing it — *logging is broken* rather than *nothing has
-  errored* — so both records exist to make silence informative. The
-  header is written when the log is first created rather than at
-  `enable_apps`, because pre-creating it would materialize
-  `<root>/app` before the agent has built anything, and embedders
-  answer "is there an app yet?" with `isdir(<root>/app)`. Static
-  assets are not logged; they would bury the tracebacks.
-- request lines buffer in memory while the workspace is clean (as it
-  is after a read-only request), and flush when writing is free (the
-  workspace is dirty anyway, the provider has no staging, or a log sink
-  takes the lines), when a diagnostic is written, or on an explicit
-  `AppRuntime.flush_log()`. This is not an optimization: per-request
-  atomicity below is gated on `not ws.uncommitted`, so a log line written
-  during a GET would silently disable handler rollback for the next
-  mutating request — and page-GET-then-POST is the common order. The
-  runtime cannot claim the dirt as its own and roll back anyway,
-  because `discard()` is all-or-nothing at the provider level and the
-  protocol exposes only a boolean: "my log line" is indistinguishable
-  from a screenshot written mid-run. `ws-curl` and `test_app` flush when
-  they finish — both run inside a tool call that commits anyway,
-  and both are followed by the agent reading the log.
+- the handler's stdout and traceback as the request's log (see
+  [Request logs](#request-logs)), never a file in the workspace.
+
+### Request logs
+
+A request's log is what its handler said: a tagged traceback when it
+raised, what it printed, and notes about the endpoint (`BAD RETURN`,
+`NOTE:`, `DEADLINE`, a function that is not a verb, an asset that
+shadows a file). It goes to whoever dispatched the request, and nothing
+is written to the workspace:
+
+- **`ws-curl`** prints it on stderr, in the same call as the response,
+  so the agent sees why an endpoint failed without a second step.
+- **`test_app`** lists each failed request with its handler's log under
+  it (the app's own frames, trimmed to the last rows of a long one).
+  With `log: true` the result adds the run's whole log: each `/api`
+  request as `METHOD path -> status`, after whatever its handler said.
+  Recording the successes is what makes an empty log mean *no request
+  reached the backend* rather than *logging is broken*.
+- **Any other dispatch** (an embedder's live preview, a direct
+  `runtime.dispatch`) sends it to the runtime's `log_sink`, else to the
+  `nontainer.apps` logger: request lines at debug, everything else as a
+  warning. `dispatch(request, log=callback)` takes one request's log
+  for the caller instead, which is what the two above do.
+
+Static assets are not logged; they would bury the tracebacks. Because
+nothing is written, a read-only request leaves the workspace as it
+found it, and per-request atomicity (below) holds for the next
+mutating one.
 
 ### Where the response is encoded
 
@@ -494,9 +499,9 @@ The deadline is kept outside the handler and stops for nothing. When it
 passes:
 
 - the handler's worker is killed, and the request answers **504** with
-  `{"error": "the handler did not answer within 8s", "log": ...}`;
-- `api.log` gets a `DEADLINE` line that names the usual cause and its
-  fix;
+  `{"error": "the handler did not answer within 8s"}`;
+- the request's log gets a `DEADLINE` line that names the usual cause
+  and its fix;
 - a write the request staged is discarded, as on any handler error, and
   nothing the handler would have returned is sent.
 
@@ -648,7 +653,7 @@ What follows from that:
   `vendor`'s. Two spellings of one prefix (`vendor` and `vendor/`) are
   refused.
 - **Assets win over a workspace file at the same path**, and the
-  collision is noted in `api.log` rather than shadowed silently — an
+  collision is noted in the request's log rather than shadowed silently — an
   agent that writes `app/vendor/lib.js` and sees no change would
   otherwise debug the app.
 - **They are exempt from the response-size caps.** Those catch a
@@ -1108,16 +1113,14 @@ holds it: at `"desktop"` every screenshot of it loses its right third.
   for, which leaves an agent re-guessing blind.
 - `TestAppResult`: per-action results, console messages, page errors,
   refused requests phrased as fixes (`rejected`), requests answered
-  with an error status (`failed_requests`), the run's binding
-  (`bound`), a `load_error`, and screenshots as workspace paths (the
-  run writes the PNGs to `/workspace/app/screenshots/` — bytes never
-  inline in model text; vision-capable harnesses can load the file).
-  Each run's captures are named for it
-  (`<run>-<label>-<n>.png`, the run's start in UTC to the millisecond
-  and four random hex digits),
-  so a path names one capture and keeps naming it; the directory keeps
-  the newest 50 (`KEPT_SCREENSHOTS`), and the session's history the
-  rest.
+  with an error status and their handlers' logs (`failed_requests`),
+  the run's binding (`bound`), a `load_error`, the run's whole log when
+  asked for (`log`), and its captures (`captures`: a name and the PNG
+  bytes each, in capture order). The run writes nothing to the
+  workspace. The rendered text numbers the captures (`capture 1`,
+  `capture 2`, ...) and says which action each followed; the bytes
+  never go inline in model text, and the toolset returns them as the
+  call's images, in the same order.
 - Results are capped by count: 100 distinct console lines (the
   rendering shows the last 10, plus up to 5 earlier errors or warnings
   they would have buried), 20 refused requests, 20 page errors, and
@@ -1158,7 +1161,7 @@ class AppDriver(Protocol):
 ```
 
 The neutral half decides what an action means, which stack frame is the
-agent's, how a refusal reads, where a screenshot goes and what makes a
+agent's, how a refusal reads, how a capture is named and what makes a
 run PASS. The driver half opens a page, runs the whole action list and
 answers raw: per-action results, console lines with their repeat
 counts, page errors with unparsed stacks, refused requests, policy
@@ -1193,7 +1196,7 @@ worker process that verifies a pinned state and answers with data. The
 `DriveSpec` is not the thing to send, since its `serve` is a live
 callable. Send the request instead: `test_app`'s own arguments, which
 are all plain data (`actions`, `viewport`, `bind`, `max_screenshots`,
-`load_timeout_ms`, `action_timeout_ms`, `assert_timeout_ms`,
+`log`, `load_timeout_ms`, `action_timeout_ms`, `assert_timeout_ms`,
 `eval_timeout_ms`, `run_timeout_ms`, `settle_cap`). The worker rebuilds everything that isn't data from its
 own trusted configuration, so no workspace object, client or browser
 crosses.
@@ -1206,31 +1209,23 @@ with ws.lock:
 request = {"actions": [{"click": "#load"}, {"screenshot": "after"}],
            "bind": {"db": "testdb"}}
 
-# worker: the same store, a frozen read of the ref, both sinks
-shots, logs = {}, []
+# worker: the same store, a frozen read of the ref
 with Store(path).resolve(ref, python=trusted_python_config) as snap:
-    runtime = AppRuntime(snap, config,
-                         log_sink=logs.append,
-                         screenshot_sink=shots.__setitem__)
-    payload = runtime.test_app(**request).to_dict()   # JSON-safe, no bytes
-# ...answer with payload, shots (path -> PNG bytes) and logs
+    runtime = AppRuntime(snap, config)
+    payload = runtime.test_app(**request).to_dict()   # JSON-safe
+# ...answer with payload
 
-# owner: decode, import, render
+# owner: decode, render
 result = TestAppResult.from_dict(payload)
-app_runtime.save_screenshots(shots)   # to the paths a direct run writes
 text = render_test_app(result)        # as a direct run renders
 ```
 
-- **Nothing is written by the worker.** `screenshot_sink(path, png)`
-  receives each capture in capture order instead of the workspace, and
-  `log_sink` receives the handler log lines. `result.screenshots`
-  still names the paths a direct run writes, under
-  `<root>/app/screenshots/`. A sink that raises fails that capture's
-  action, as a failed write does.
-- **The owner decides what persists.** `AppRuntime.save_screenshots`
-  writes captures to their paths under the workspace lock, so they
-  version with the session and the agent's tools find them. Log lines
-  can go wherever the owner keeps diagnostics.
+- **One payload.** `to_dict()` carries the captures, base64-encoded,
+  and each failed request's handler log, so the worker answers with
+  that alone; `from_dict` decodes the PNGs back to bytes. A run writes
+  nothing to the workspace, the worker's or anyone's.
+- **The owner decides what persists.** The captures are in the result
+  and nowhere else. An owner that wants them kept stores them itself.
 - **Host objects are the worker's.** The pinned read takes trusted
   settings (`python=PythonConfig(host_objects=...)`), so a
   `bind={"db": "testdb"}` swaps objects the worker built for itself.
@@ -1241,14 +1236,15 @@ text = render_test_app(result)        # as a direct run renders
   pinned input sound.
 - **Routing the agent's tool.** The toolset uses two things from its
   `apps`: `.config`, for the tool description, and
-  `.test_app(actions, viewport=, bind=)`, after which it reads the
-  screenshots at the paths the result names. An object with those two
-  members that forwards to a worker, imports the captures, and returns
-  the decoded result routes the agent's `test_app` without changing
-  anything else. If its `test_app` also takes `cancelled=`, the
-  toolset hands it the harness's cancel check (a cancelled MCP request,
-  a cancelled agno run), which the object can pass on to stop its
-  worker's run. One that doesn't take it is called as before.
+  `.test_app(actions, viewport=, bind=)`, whose result's captures
+  become the call's images. An object with those two members that
+  forwards to a worker and returns the decoded result routes the
+  agent's `test_app` without changing anything else. If its `test_app`
+  also takes `cancelled=`, the toolset hands it the harness's cancel
+  check (a cancelled MCP request, a cancelled agno run), which the
+  object can pass on to stop its worker's run, and if it takes `log=`,
+  the agent's `log: true` is passed on. One that takes neither is
+  called as before.
 
 Queueing, transport and artifact storage are the embedder's.
 
@@ -1307,12 +1303,12 @@ Killing a worker process is where ownership matters:
   `shutdown_browser()` and then exits. A hard kill can still leave a
   Chromium behind. If that matters, run the worker somewhere whose
   teardown takes everything with it, such as a VM or a container.
-- **Import after the worker is gone, never before.** A worker writes
-  nothing to the session (both sinks are data), so a killed worker's
-  partial payload is simply dropped. Decode and `save_screenshots` only
-  a payload from a worker that answered and then exited, and bound what
-  you accept: `max_screenshots` caps the captures, and the owner should
-  cap the bytes it reads back.
+- **Accept a result after the worker is gone, never before.** A
+  worker writes nothing to the session, so a killed worker's partial
+  payload is simply dropped. Decode only a payload from a worker that
+  answered and then exited, and bound what you accept:
+  `max_screenshots` caps the captures, and the owner should cap the
+  bytes it reads back.
 
 ## Delivery (where nontainer's concern ends)
 
@@ -1399,9 +1395,10 @@ Four rules make that snapshot worth serving:
   `_`-prefixed files, where the publication carries them.
 - **The authoring loop's files stay behind.** `exclude=` leaves paths
   out from under `paths`, and its default is `("app/logs/",
-  "app/screenshots/")`: the handler log holds every traceback and
-  `print` from development — exception messages included, which can
-  carry secrets — and test_app's captures are the author's too. Pass
+  "app/screenshots/")`, where older versions wrote the handler log and
+  test_app's captures: the log holds every traceback and `print` from
+  development — exception messages included, which can carry secrets —
+  and the captures are the author's too. Pass
   `exclude=()` to publish everything under `paths`. A version published
   before this default still carries them, and serving refuses them
   regardless (see the security notes below).

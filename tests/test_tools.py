@@ -204,6 +204,37 @@ def test_test_app_hands_its_cancel_check_only_to_an_apps_that_takes_it(ws, monke
     assert seen == ["plain", True]
 
 
+def test_test_app_hands_log_only_to_an_apps_that_takes_it(ws, monkeypatch):
+    """The model's ``log`` (a flag, or its JSON spelling as a string)
+    reaches an `apps` that takes it, and only when asked; one that
+    doesn't take it is called as before."""
+    from nontainer.apps import enable_apps
+    from nontainer.apps.testapp import TestAppResult
+
+    apps = enable_apps(ws)
+    toolset = Toolset(ws, apps=apps)
+    seen = []
+
+    def plain(actions, viewport="desktop", bind=None):
+        seen.append("plain")
+        return TestAppResult(ok=True)
+
+    monkeypatch.setattr(apps, "test_app", plain)
+    assert not toolset.test_app([{"wait": 1}], log=True).is_error
+
+    def logging(actions, viewport="desktop", bind=None, log=False):
+        seen.append(log)
+        return TestAppResult(ok=True, log=() if log else None)
+
+    monkeypatch.setattr(apps, "test_app", logging)
+    out = toolset.test_app([{"wait": 1}], log="true")
+    assert "[run log] no request reached the app's api" in out.text
+    assert "[run log]" not in toolset.test_app([{"wait": 1}]).text
+    assert seen == ["plain", True, False]
+    refused = toolset.test_app([{"wait": 1}], log="sometimes")
+    assert refused.is_error and "log must be true or false" in refused.text
+
+
 def test_an_interrupt_after_a_test_app_call_began_stops_its_run(ws, monkeypatch):
     """A host stops a turn with ``ws.runtime.interrupt()``. A browser run
     is no sandboxed code, so the call's cancel check watches the count

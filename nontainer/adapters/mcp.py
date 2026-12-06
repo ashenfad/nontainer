@@ -144,8 +144,8 @@ def build_server(
     """Build a FastMCP server over an existing Workspace.
 
     ``apps``: an ``AppRuntime`` — when given, a ``test_app`` tool is
-    registered; screenshots return as MCP ImageContent AND persist
-    under ``<root>/app/screenshots/``.
+    registered; its captures return as MCP ImageContent, and nothing is
+    saved to the workspace.
 
     ``sessions``: a ``SessionRunner`` or an already-built
     ``nontainer.sessions.Sessions`` — when given, a ``sessions`` tool is
@@ -373,6 +373,7 @@ def build_server(
             actions: list[dict],
             viewport: str | dict = "desktop",
             bind: dict | str | None = None,
+            log: bool | str = False,
         ) -> CallToolResult:
             # Off the loop as every tool is, and here it is required:
             # Playwright's sync API refuses to run on a live asyncio
@@ -380,7 +381,7 @@ def build_server(
             return _content(
                 await _off_loop_stoppable(
                     lambda stopped: toolset.test_app(
-                        actions, viewport, bind, cancelled=stopped
+                        actions, viewport, bind, log, cancelled=stopped
                     )
                 )
             )

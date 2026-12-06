@@ -221,9 +221,10 @@ def test_an_uncommitted_write_to_a_file_the_call_changed_keeps_the_call_off(ws, 
 def test_a_preview_request_during_a_forked_call_leaves_it_free_to_land(
     ws, store, request_
 ):
-    """A preview request dispatched on the session itself leaves writes
-    uncommitted: a handler error writes the app log at once, and a
-    request that succeeds keeps its handler's writes staged."""
+    """A preview request dispatched on the session itself: a handler
+    error leaves nothing behind, and a request that succeeds keeps its
+    handler's writes staged, uncommitted, which the landing commits
+    before it lands."""
     from nontainer.apps import enable_apps
     from nontainer.apps.contract import make_request
 
@@ -243,9 +244,10 @@ def test_a_preview_request_during_a_forked_call_leaves_it_free_to_land(
         if request_ == "post":
             wire = runtime.dispatch(make_request("POST", "/api/save", body=b"{}"))
             assert wire.status == 200
+            assert ws.uncommitted
         else:
             assert runtime.dispatch(make_request("GET", "/api/bad")).status == 500
-        assert ws.uncommitted
+            assert not ws.uncommitted
 
     out = _while_a_call_writes(store, toolset, "/workspace/mine.txt", preview)
     assert not out.is_error, out.text

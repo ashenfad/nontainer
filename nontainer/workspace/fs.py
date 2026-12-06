@@ -28,9 +28,9 @@ class _SyncingFS:
     learned: a host write landed in the provider and the guest kept
     serving its stale baseline until some *other* path happened to call
     ``sync()``. That made the failure nondeterministic, which is the
-    worst way for it to present — the apps runtime's ``api.log`` was
-    invisible to ``cat`` from the terminal unless an unrelated write
-    intervened, so the agent's documented repair loop read as broken.
+    worst way for it to present — a file the host wrote was invisible
+    to ``cat`` from the terminal unless an unrelated write intervened,
+    so a repair loop that reads one read as broken.
 
     Marking is LAZY on purpose. ``DudExecutor.sync()`` re-pushes the
     whole tree (tar + ``push_tree``), so syncing per write would turn

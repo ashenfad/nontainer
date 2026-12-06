@@ -8,10 +8,11 @@ Three kinds, all treated the same way:
   ``/.cache`` — is the sandbox's state, not the agent's. A dud guest
   already sees only the root's subtree; this makes everything else
   agree with it.
-- **Authoring output** under the root: what the app runtime writes for
-  the agent to read back, handler logs (``app/logs``) and test_app's
-  captures (``app/screenshots``). The agent's instruments rather than
-  its work.
+- **Authoring output** under the root: where the app runtime once
+  wrote for the agent to read back, handler logs (``app/logs``) and
+  test_app's captures (``app/screenshots``). Nothing writes there now,
+  but a session made before may still hold them, and they were the
+  agent's instruments rather than its work.
 - **The embedder's patterns**, ``ignore=`` on the workspace: git's
   ``.gitignore`` for what the embedder knows its sessions write and
   nobody wants as work (``__pycache__/``, a tool's cache directory).
@@ -56,8 +57,8 @@ import posixpath
 import re
 from collections.abc import Iterable
 
-#: Directories under the workspace root holding authoring output. The
-#: app runtime's own layout (``nontainer.apps.dispatch``) writes here.
+#: Directories under the workspace root that held authoring output in
+#: older sessions (``nontainer.apps.dispatch.AUTHORING_DIRS``).
 IGNORED_DIRS = ("app/logs", "app/screenshots")
 
 

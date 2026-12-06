@@ -33,8 +33,6 @@ from nontainer.apps.dispatch import _Malformed, _read_wire, _Refused, _trailer
 from nontainer.executor import ViewSpec
 from nontainer.providers import KvgitProvider
 
-LOG = "/workspace/app/logs/api.log"
-
 # Non-UTF-8 on purpose: a body that decodes as text would hide an
 # executor that round-trips it through str.
 BINARY = bytes([0x89, 0x50, 0x4E, 0x47, 0x00, 0xFF, 0xFE, 0x80, 0x0D, 0x0A, 0xC3])
@@ -178,7 +176,7 @@ CASES = {
             500,
             "application/json",
             {},
-            json.dumps({"error": "internal error", "log": LOG}).encode(),
+            json.dumps({"error": "internal error"}).encode(),
         ),
     ),
 }
@@ -223,8 +221,12 @@ def rungs():
             ws.close()
 
 
-def _log(ws: Workspace) -> str:
-    return ws.files.fs.read(LOG).decode()
+def _told(runtime, path: str) -> str:
+    """GET ``path`` and return what the request logged: its handler's
+    diagnostics, joined by newlines."""
+    said: list[str] = []
+    runtime.dispatch(request("GET", path), log=said.append)
+    return "\n".join(said)
 
 
 @pytest.mark.parametrize("case", list(CASES))
@@ -263,11 +265,10 @@ def test_every_executor_answers_arrow_alike(rungs):
 
 
 def test_an_oversized_body_is_logged_in_every_log(rungs):
-    for rung, (ws, runtime) in rungs.items():
-        runtime.dispatch(request("GET", "/api/oversize_json"))
-        runtime.dispatch(request("GET", "/api/oversize_binary"))
-        log = _log(ws)
+    for rung, (_, runtime) in rungs.items():
+        log = _told(runtime, "/api/oversize_json")
         assert "[oversize_json:get] BAD RETURN: JSON response is 12 MB" in log, rung
+        log = _told(runtime, "/api/oversize_binary")
         assert (
             "[oversize_binary:get] BAD RETURN: application/octet-stream "
             "response is 33 MB"
@@ -275,15 +276,14 @@ def test_an_oversized_body_is_logged_in_every_log(rungs):
 
 
 def test_a_refusal_names_the_path_in_every_log(rungs):
-    for rung, (ws, runtime) in rungs.items():
-        runtime.dispatch(request("GET", "/api/unencodable"))
-        assert "BAD RETURN: $.rows[0].s: set is not JSON-encodable" in _log(ws), rung
+    for rung, (_, runtime) in rungs.items():
+        log = _told(runtime, "/api/unencodable")
+        assert "BAD RETURN: $.rows[0].s: set is not JSON-encodable" in log, rung
 
 
 def test_a_raise_logs_its_traceback_in_every_log(rungs):
-    for rung, (ws, runtime) in rungs.items():
-        runtime.dispatch(request("GET", "/api/raises"))
-        log = _log(ws)
+    for rung, (_, runtime) in rungs.items():
+        log = _told(runtime, "/api/raises")
         assert "[raises:get] ERROR:" in log, rung
         assert "ZeroDivisionError" in log, rung
         assert "line 2" in log, (rung, log)  # the handler's own line
@@ -396,14 +396,16 @@ def test_a_malformed_wire_is_a_500_never_a_crash(rung):
         for name, source in FORGED.items():
             ws.files.fs.write(f"/workspace/app/api/{name}.py", source.encode())
         runtime = enable_apps(ws)
-        r = runtime.dispatch(request("GET", "/api/forged"))
+        said: list[str] = []
+        r = runtime.dispatch(request("GET", "/api/forged"), log=said.append)
         assert r.status == 500
-        assert json.loads(r.content) == {"error": "internal error", "log": LOG}
-        assert "malformed: body must be bytes" in _log(ws)
+        assert json.loads(r.content) == {"error": "internal error"}
+        assert "malformed: body must be bytes" in "\n".join(said)
 
-        r = runtime.dispatch(request("GET", "/api/unwired"))
+        said.clear()
+        r = runtime.dispatch(request("GET", "/api/unwired"), log=said.append)
         assert r.status == 500
-        assert "malformed: expected a wire tuple, got NoneType" in _log(ws)
+        assert "malformed: expected a wire tuple, got NoneType" in "\n".join(said)
 
         # An assignment in the handler's module body is overwritten by
         # the trailer, which runs last.
@@ -746,7 +748,8 @@ def test_ws_curl_saves_an_arrow_stream(rung):
 @pytest.mark.parametrize("rung", RUNGS)
 def test_a_noted_response_crosses_every_executor(rung):
     """The noted shape is flat, like a plain response, so every executor
-    carries it back with its bytes intact, and the note reaches the log."""
+    carries it back with its bytes intact, and the note reaches the
+    request's log."""
     pytest.importorskip("pandas")
     ws = _apps_ws(rung)
     try:
@@ -763,8 +766,9 @@ def test_a_noted_response_crosses_every_executor(rung):
             ).encode(),
         )
         runtime = enable_apps(ws)
-        r = runtime.dispatch(request("GET", "/api/noted"))
+        said: list[str] = []
+        r = runtime.dispatch(request("GET", "/api/noted"), log=said.append)
         assert (r.status, r.content_type, r.content) == (200, "image/png", BINARY)
-        assert "[noted:get] NOTE: the note" in _log(ws)
+        assert "[noted:get] NOTE: the note" in said
     finally:
         ws.close()

@@ -13,17 +13,21 @@ execution the executor realizes its own way:
   writes discarded (per-request atomicity). Requests never mint
   commits.
 
-Tracebacks and handler stdout land in ``<root>/app/logs/api.log`` — the
-agent's repair loop is ``tail``, edit, retry.
+A request's diagnostics (its handler's traceback, what it printed, a
+note about the endpoint) go to whoever dispatched it when the request
+carries a log of its own (``dispatch(log=...)``: a ``test_app`` run, the
+curl builtin), which tells the agent; otherwise to the runtime's
+``log_sink``, else the ``nontainer.apps`` logger. Nothing is written to
+the workspace.
 """
 
 from __future__ import annotations
 
+import logging
 import math
 import posixpath
 import re
-import secrets
-import time
+import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -51,31 +55,21 @@ from .contract import (
 if TYPE_CHECKING:
     from .testapp import TestAppResult
 
+_logger = logging.getLogger("nontainer.apps")
+
 # Fixed names under the workspace root (ws.root, default /workspace):
-# the app tree is <root>/app, handlers <root>/app/api, the handler log
-# <root>/app/logs/api.log, test_app's captures <root>/app/screenshots.
-# AppRuntime derives the absolute paths.
+# the app tree is <root>/app, handlers <root>/app/api. AppRuntime
+# derives the absolute paths.
 APP_DIR = "app"
 API_DIR = "api"
 LOG_DIR = "logs"
-LOG_FILE = "api.log"
 SCREENSHOT_DIR = "screenshots"
 
-#: How many captures the screenshot directory keeps: the newest, by run.
-#: Each run's captures are named for it (``DriveSpec.screenshot_run``),
-#: so they accumulate; older ones go from the workspace when a run saves
-#: more, and the session's history still holds them. It is also the most
-#: one run takes (``test_app``'s ``max_screenshots``), so a run's own
-#: captures always stay.
-KEPT_SCREENSHOTS = 50
-
-#: A capture named for its run (``20261129-201530-123-7f3a-shot-1.png``).
-_RUN_TAGGED = re.compile(r"^\d{8}-\d{6}-\d{3}-[0-9a-f]{4}-")
-
-# What the authoring loop writes into the app tree for the agent to
-# read back through the filesystem: handler tracebacks and prints (which
-# can carry secrets from exception messages) and page captures. They are
-# the author's, never a visitor's, so a publication leaves them out.
+# Where the authoring loop once wrote for the agent to read back: the
+# handler log (tracebacks and prints, which can carry secrets from
+# exception messages) and test_app's captures. Nothing writes there
+# now, but a session made before may still hold them, so they stay
+# unserved, unpublished and out of the agent's git (``ignore``).
 AUTHORING_DIRS = (LOG_DIR, SCREENSHOT_DIR)
 
 # Top-level directories of the app tree that static serving refuses, in
@@ -96,18 +90,6 @@ def app_root(ws: Workspace) -> str:
 
 
 _VERBS = frozenset({"get", "post", "put", "delete", "patch"})
-
-# Written when the log is first created. An EMPTY log is
-# indistinguishable from a broken one to an agent tailing it — it reads
-# as "logging is broken" rather than "nothing has errored yet", which
-# sends the repair loop chasing phantoms instead of the bug. The header
-# plus a line per request make the file evidence that logging works, so
-# silence below it is a fact about the app.
-_LOG_HEADER = (
-    "# api.log — one line per /api request (METHOD path -> status), plus\n"
-    "# handler stdout and tracebacks. Nothing below this header means no\n"
-    "# request has reached the app yet, NOT that logging is broken.\n"
-)
 
 
 def _query_string(request: Request) -> str:
@@ -556,7 +538,7 @@ class AppsConfig:
     Enforced where the handler ran, right after its return is encoded,
     so an oversized body never crosses the sandbox boundary; the host
     checks again. Over it, the request answers 500 with a message, also
-    in ``api.log``, that says what to do instead. An executor that can
+    in the request's log, that says what to do instead. An executor that can
     carry less back from one execution lowers it (see
     ``Runtime.view_result_limit``). Declared ``static_assets`` are
     exempt; a static file from the workspace is not. Only the embedder
@@ -597,7 +579,8 @@ class AppsConfig:
     from handler rules are deliberate: no response-size cap
     (the embedder chose these bytes; the caps exist to catch runaway
     handler output), and precedence over a workspace file at the same
-    path, which is noted in ``api.log`` rather than shadowed silently.
+    path, which is noted in the request's log rather than shadowed
+    silently.
 
     Prefixes may nest (``vendor`` and ``vendor/charts``): a path is
     served from the most specific prefix that covers it, whatever order
@@ -779,7 +762,7 @@ class AppsConfig:
     though a published app's handlers can write neither. With this set,
     authoring answers the way serving will: a handler's write raises
     ``PermissionError`` where it happens, the request answers 500, and
-    ``api.log`` says why. It holds wherever a request is dispatched —
+    its log says why. It holds wherever a request is dispatched —
     ``ws-curl``, ``test_app``'s page, an embedder's preview, a direct
     ``dispatch`` — on every executor, since each realizes the read-only
     view a GET already gets.
@@ -789,9 +772,7 @@ class AppsConfig:
     so a database's write method writes: that is where an app's state
     belongs under this policy, and nothing here makes it read-only or
     transactional. The agent's own tools (``run_python``, the terminal,
-    the file tools) write the workspace as before, and ``test_app``
-    still writes its screenshots and the request log, which are the
-    runtime's writes rather than a handler's.
+    the file tools) write the workspace as before.
 
     The apps notes say every handler is read-only. Teach where an app's
     state goes instead with ``handler_example``.
@@ -807,7 +788,7 @@ class AppsConfig:
     synchronous HTTP client, a socket read) runs on past it and can still
     answer 200. The deadline is kept outside the handler and stops for
     nothing. When it passes, the handler's worker is killed, the request
-    answers 504, ``api.log`` says why, and a write the request staged is
+    answers 504, its log says why, and a write the request staged is
     discarded, as on any handler error. Nothing the handler would have
     returned is sent. Set it above ``request_timeout``: a handler that
     computes too long then still gets the 500 with its traceback, and
@@ -902,23 +883,17 @@ class AppRuntime:
         *,
         frozen: bool = False,
         log_sink: "Callable[[str], None] | None" = None,
-        screenshot_sink: "Callable[[str, bytes], None] | None" = None,
     ) -> None:
         """``frozen=True`` (live serving of a published snapshot): every
         verb runs read-only — no mutation, so requests are concurrent
-        and need no lock. ``log_sink`` routes handler stdout/errors off
-        the (read-only) VFS; default is the VFS log at
-        ``<root>/app/logs/api.log`` for the authoring loop.
+        and need no lock.
 
-        ``screenshot_sink`` is the same seam for ``test_app``'s
-        captures: called as ``screenshot_sink(path, png)`` for each, in
-        capture order, in place of writing it under
-        ``<root>/app/screenshots/``. The result still names the paths a
-        direct run writes, so whoever keeps the bytes can put them
-        there (:meth:`save_screenshots`). A sink that raises fails the
-        action that asked for that capture, as a failed write does.
-        With both sinks, a run writes nothing to the workspace, which
-        is what lets it verify a pinned, read-only input.
+        ``log_sink`` takes the diagnostics of a request that carries no
+        log of its own (see :meth:`dispatch`): its handler's traceback
+        and prints, endpoint notes, and a line per ``/api`` request.
+        Without one they go to the ``nontainer.apps`` logger, the
+        request lines at debug and the rest as warnings. Nothing is
+        written to the workspace either way.
 
         Handler executions are ``exec_python(view=...)`` calls: the
         executor gives each call a restricted sandbox of its own (policy
@@ -942,10 +917,10 @@ class AppRuntime:
             )
         self._frozen = frozen
         self._log_sink = log_sink
-        self._screenshot_sink = screenshot_sink
         self._log_broken = False  # warn once when logging fails
-        self._log_started = False  # header written on first log write
-        self._pending: list[str] = []  # request lines awaiting a free flush
+        # The log of the request this thread is dispatching, when it
+        # carries one (dispatch(log=...)).
+        self._request_log = threading.local()
         self._verb_notes: dict[str, int] = {}  # module -> source hash noted
         self._shadow_notes: set[str] = set()  # asset collisions noted
         self._assets = _build_assets(self._config.static_assets)
@@ -956,11 +931,6 @@ class AppRuntime:
         # Path layout, derived once from the workspace root.
         self._app_root = app_root(ws)
         self._api_root = f"{self._app_root}/{API_DIR}"
-        self._log_dir = f"{self._app_root}/{LOG_DIR}"
-        self._log_path = f"{self._log_dir}/{LOG_FILE}"
-        self._screenshot_dir = f"{self._app_root}/{SCREENSHOT_DIR}"
-        # The last capture tag given, in ms (see _capture_run).
-        self._capture_ms = 0
 
     @property
     def config(self) -> AppsConfig:
@@ -971,8 +941,8 @@ class AppRuntime:
     @property
     def workspace(self) -> Workspace:
         """The workspace this runtime serves handlers from. What
-        ``test_app`` reads sources and writes screenshots through: the
-        same session, under the same lock."""
+        ``test_app`` reads sources through: the same session, under the
+        same lock."""
         return self._ws
 
     @property
@@ -991,27 +961,43 @@ class AppRuntime:
     # -- the core --------------------------------------------------------
 
     def dispatch(
-        self, request: Request, *, bind: "Mapping[str, str] | None" = None
+        self,
+        request: Request,
+        *,
+        bind: "Mapping[str, str] | None" = None,
+        log: "Callable[[str], None] | None" = None,
     ) -> WireResponse:
         """Serve one request. ``bind`` hands a handler one host object
         under another's name for this request (``{"db": "testdb"}``),
         which is how test_app runs a page against a test store; see
         ``ViewSpec.bind``. A name the session does not bind is refused
-        here, with ``ValueError``, before anything runs (``check_bind``)."""
+        here, with ``ValueError``, before anything runs (``check_bind``).
+
+        ``log``, when given, is called with each of this request's
+        diagnostics (its handler's traceback, what it printed, a note
+        about the endpoint), which then go nowhere else: the caller
+        reports them, as ``test_app`` and the curl builtin do. Without
+        it they go to the runtime's ``log_sink`` or logger."""
         binding = check_bind(self, bind) if bind else ()
-        if self._frozen:
-            # Frozen serving: read-only VFS, no workspace lock — the
-            # executor makes concurrency safe its own way (LocalExecutor:
-            # a fresh per-request sandbox, genuinely parallel;
-            # DudExecutor: one guest channel, internally serialized).
-            return self._dispatch(request, binding)
-        # Mutable (authoring) dispatch is a mutating workspace call and
-        # serializes like one, under the workspace's own single-writer
-        # lock: with ordinary tool calls, with test_app's concurrent
-        # route callbacks, and with screenshot writes. RLock — the curl
-        # builtin dispatches from inside a locked terminal() call.
-        with self._ws.lock:
-            return self._dispatch(request, binding)
+        held = getattr(self._request_log, "log", None)
+        self._request_log.log = log
+        try:
+            if self._frozen:
+                # Frozen serving: read-only VFS, no workspace lock — the
+                # executor makes concurrency safe its own way
+                # (LocalExecutor: a fresh per-request sandbox, genuinely
+                # parallel; DudExecutor: one guest channel, internally
+                # serialized).
+                return self._dispatch(request, binding)
+            # Mutable (authoring) dispatch is a mutating workspace call
+            # and serializes like one, under the workspace's own
+            # single-writer lock: with ordinary tool calls and with
+            # test_app's concurrent route callbacks. RLock — the curl
+            # builtin dispatches from inside a locked terminal() call.
+            with self._ws.lock:
+                return self._dispatch(request, binding)
+        finally:
+            self._request_log.log = held
 
     def _dispatch(
         self, request: Request, binding: tuple[tuple[str, str], ...] = ()
@@ -1042,9 +1028,10 @@ class AppRuntime:
                 resp = _error_response(500, refusal)
         # Only /api requests: static assets are high-volume and
         # low-signal, and would bury the tracebacks the log exists for.
-        if api:
-            self._pending.append(self._request_line(request, resp.status))
-            self._flush_if_free()
+        # A request that carries its own log isn't told its own line:
+        # its caller knows the request it made.
+        if api and not self._telling():
+            self._emit(self._request_line(request, resp.status), request_line=True)
         return resp
 
     # -- api -------------------------------------------------------------
@@ -1134,7 +1121,7 @@ class AppRuntime:
             inputs={"nt__req": request},
             view=view,
             # handlers are scripts: a stray module-level bare
-            # expression must not echo reprs into api.log
+            # expression must not echo reprs into the log
             echo="none",
             # the response is all that is read back
             keep=(_WIRE,),
@@ -1158,9 +1145,7 @@ class AppRuntime:
                 "call a timeout of its own."
             )
             return _error_response(
-                504,
-                f"the handler did not answer within {deadline:g}s",
-                log=self._log_path,
+                504, f"the handler did not answer within {deadline:g}s"
             )
         if result.error is not None:
             if atomic:
@@ -1172,7 +1157,7 @@ class AppRuntime:
             if readonly and _refused_write(result.error):
                 suffix += f"\n[hint: {self._readonly_why(verb)}]"
             self._log(f"[{where}] ERROR:\n{result.error}{suffix}")
-            return _error_response(500, "internal error", log=self._log_path)
+            return _error_response(500, "internal error")
 
         try:
             resp, note = _read_wire(result.namespace.get(_WIRE))
@@ -1206,7 +1191,7 @@ class AppRuntime:
                 else f"the handler's response came back malformed: {e}"
             )
             self._log(f"[{where}] ERROR: {reason}")
-            return _error_response(500, "internal error", log=self._log_path)
+            return _error_response(500, "internal error")
 
         if note is not None:
             self._log(f"[{where}] NOTE: {note}")
@@ -1223,7 +1208,7 @@ class AppRuntime:
         return resp
 
     def _readonly_why(self, verb: str) -> str:
-        """Why a handler's write was refused, for its ``api.log`` entry.
+        """Why a handler's write was refused, for its log entry.
         The refusal itself is the executor's and names no reason: the
         same read-only view serves a GET, a published app, and an app
         whose embedder made every handler read-only."""
@@ -1247,6 +1232,7 @@ class AppRuntime:
         viewport: str | dict[str, int] = "desktop",
         bind: "Mapping[str, str] | None" = None,
         max_screenshots: int = 5,
+        log: bool = False,
         load_timeout_ms: int = 10_000,
         action_timeout_ms: int = 5_000,
         assert_timeout_ms: int = 2_000,
@@ -1260,12 +1246,17 @@ class AppRuntime:
 
         The arguments are the whole request, and all of them are plain
         data (JSON as it stands): ``actions``, a ``viewport`` name or
-        ``{"width", "height"}``, a ``bind``, the screenshot cap and the
-        time budgets. So a run can be sent to a worker as they are and
-        made there with ``runtime.test_app(**request)``, against a
-        runtime the worker builds over the same state (see "Verifying in
-        a worker" in docs/apps.md). The result encodes with
-        :meth:`TestAppResult.to_dict`.
+        ``{"width", "height"}``, a ``bind``, the screenshot cap, ``log``
+        and the time budgets. So a run can be sent to a worker as they
+        are and made there with ``runtime.test_app(**request)``, against
+        a runtime the worker builds over the same state (see "Verifying
+        in a worker" in docs/apps.md). The result encodes with
+        :meth:`TestAppResult.to_dict`, captures included.
+
+        A run writes nothing of its own to the workspace: its captures
+        come back in the result, and so does each failed request's
+        handler error. ``log=True`` adds the run's whole log, every
+        ``/api`` request and what its handler printed.
 
         Every wait is bounded. An ``eval`` that has not settled within
         ``eval_timeout_ms`` fails, a ``wait`` longer than
@@ -1291,8 +1282,8 @@ class AppRuntime:
             actions,
             viewport=viewport,
             bind=bind,
-            # no more than the directory keeps, so a run's captures stay
-            max_screenshots=min(max_screenshots, KEPT_SCREENSHOTS),
+            max_screenshots=max_screenshots,
+            log=log,
             load_timeout_ms=load_timeout_ms,
             action_timeout_ms=action_timeout_ms,
             assert_timeout_ms=assert_timeout_ms,
@@ -1301,87 +1292,6 @@ class AppRuntime:
             settle_cap=settle_cap,
             cancelled=cancelled,
         )
-
-    def save_screenshots(self, shots: "Mapping[str, bytes]") -> tuple[str, ...]:
-        """Write captures to the workspace, at the paths they name;
-        returns those paths in order.
-
-        What ``test_app`` does with its own captures when no
-        ``screenshot_sink`` is set, offered to whoever received them
-        through one: an owner importing a worker's run puts them where a
-        direct run would have, so they version with the session and the
-        agent's tools find them. Each write takes the workspace's
-        single-writer lock, as the run's own do. Every path is checked
-        before any is written (:meth:`_check_screenshot_path`): a sink
-        is handed paths, and paths are where writes go. Then the
-        directory keeps the newest :data:`KEPT_SCREENSHOTS` captures,
-        and every one this call wrote: a batch larger than that (a caller
-        importing more than one run allows) stays whole until the next."""
-        for path in shots:
-            self._check_screenshot_path(path)
-        ws = self._ws
-        for path, png in shots.items():
-            with ws.lock:
-                ws.files.fs.makedirs(self._screenshot_dir, exist_ok=True)
-                ws.files.fs.write(path, bytes(png))
-        self._prune_screenshots(shots)
-        return tuple(shots)
-
-    def _capture_run(self) -> str:
-        """A tag for one ``test_app`` run's captures
-        (``DriveSpec.screenshot_run``): when it started, UTC to the
-        millisecond, then four random hex digits
-        (``20261129-201530-123-7f3a``). The time is always later than the
-        last this runtime gave, so its captures sort by run; the random
-        part keeps two runtimes on one workspace (concurrent workers, a
-        runtime built again) from sharing a name in the same
-        millisecond."""
-        ms = max(int(time.time() * 1000), self._capture_ms + 1)
-        self._capture_ms = ms
-        stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime(ms // 1000))
-        return f"{stamp}-{ms % 1000:03d}-{secrets.token_hex(2)}"
-
-    def _prune_screenshots(self, written: "Mapping[str, bytes]") -> None:
-        """Keep the newest :data:`KEPT_SCREENSHOTS` captures in the
-        screenshot directory, never one in ``written``. Oldest first are
-        the names from before captures carried their run, then by run.
-        What goes leaves the workspace only: the session's history keeps
-        every capture a commit took."""
-        ws = self._ws
-        fs = ws.files.fs
-        with ws.lock:
-            if not fs.isdir(self._screenshot_dir):
-                return
-            names = list(fs.list(self._screenshot_dir))
-        tagged = sorted(n for n in names if _RUN_TAGGED.match(n))
-        untagged = sorted(n for n in names if not _RUN_TAGGED.match(n))
-        excess = len(names) - KEPT_SCREENSHOTS
-        older = [f"{self._screenshot_dir}/{n}" for n in untagged + tagged]
-        for path in [p for p in older if p not in written][: max(0, excess)]:
-            with ws.lock:
-                if fs.exists(path) and not fs.isdir(path):
-                    fs.remove(path)
-
-    def _check_screenshot_path(self, path: Any) -> None:
-        """Refuse a path that is not a capture's: ``ValueError`` unless it
-        sits directly in ``<root>/app/screenshots/``, spelled as it is.
-
-        One rule for every hand a capture passes through: a direct run's
-        write, a ``screenshot_sink``, and an owner's
-        :meth:`save_screenshots`. Drivers name captures
-        ``<screenshot_dir>/[<run>-]<label>-<n>.png``, so a path in another
-        directory, one whose ``..`` leads out, or one spelled two ways
-        (a trailing slash, a ``.``) is malformed, and the check is that
-        normalizing changes nothing and the parent is that directory."""
-        if (
-            not isinstance(path, str)
-            or posixpath.normpath(path) != path
-            or posixpath.dirname(path) != self._screenshot_dir
-        ):
-            raise ValueError(
-                f"not a screenshot path: {path!r} (captures live directly "
-                f"under {self._screenshot_dir}/)"
-            )
 
     # -- static ------------------------------------------------------------
 
@@ -1410,13 +1320,14 @@ class AppRuntime:
         if not path.startswith(self._app_root + "/"):
             raise HttpError(404, f"not found: {request.path}")
         rel = path[len(self._app_root) + 1 :]
-        # Backend source and the authoring artifacts are never served as
-        # static, and the check runs on the canonical path. The /api/ URL
-        # prefix routes to handlers, but a static request that normalizes
-        # INTO api/ (e.g. `/./api/h.py`, `/x/../api/_shared.py`) would
-        # otherwise serve raw handler source — the frontend/backend
-        # boundary — and one that reaches logs/ or screenshots/ would
-        # serve the author's tracebacks and captures to any visitor.
+        # Backend source and the authoring directories are never served
+        # as static, and the check runs on the canonical path. The /api/
+        # URL prefix routes to handlers, but a static request that
+        # normalizes INTO api/ (e.g. `/./api/h.py`, `/x/../api/_shared.py`)
+        # would otherwise serve raw handler source — the frontend/backend
+        # boundary — and one that reaches logs/ or screenshots/ (left
+        # behind by older versions) would serve the author's tracebacks
+        # and captures to any visitor.
         # Refused before the asset lookup, so no declared prefix can
         # reopen these paths whatever the config holds.
         if _unserved_top(rel) is not None:
@@ -1434,7 +1345,7 @@ class AppRuntime:
         no prefix claims it. Assets take precedence over a workspace file
         at the same path — predictable, and it stops an agent shadowing
         the design system by accident — but silent shadowing is its own
-        failure mode, so the collision is noted in api.log.
+        failure mode, so the collision is noted in the request's log.
 
         Prefixes nest, and the most specific one that covers ``rel``
         claims it, whatever order they were declared in: the rule mounts
@@ -1461,39 +1372,37 @@ class AppRuntime:
 
     def _note_shadowed_asset(self, rel: str) -> None:
         """An agent that writes app/vendor/x.js and then cannot see its
-        change would debug the app; say what happened instead. Once per
-        path — a page reloads its scripts on every run.
-
-        BUFFERED, not written: this fires on a static GET, and serving a
-        page is the read-only request that most often precedes a POST.
-        Writing here would dirty a clean workspace, and ``_dispatch_api``
-        gates per-request atomicity on ``not ws.uncommitted`` — so the note
-        would silently cost the next mutating handler its rollback. Same
-        reasoning as the request-line buffer; see ``_flush_if_free``."""
-        if rel in self._shadow_notes:
+        change would debug the app; say what happened instead. A request
+        that carries its own log is told every time, since its caller
+        reports to the agent; the runtime's own log hears it once per
+        path, as a page reloads its scripts on every visit."""
+        telling = self._telling()
+        if not telling and rel in self._shadow_notes:
             return
         path = posixpath.normpath(f"{self._app_root}/{rel}")
         if not self._ws.files.fs.exists(path):
             return
-        self._shadow_notes.add(rel)
-        self._pending.append(
+        if not telling:
+            self._shadow_notes.add(rel)
+        self._log(
             f"[assets] note: {path} is shadowed — {rel!r} is served from a "
             "read-only asset directory supplied by the host, so your file is "
             "NOT being served. Use a different path."
         )
-        self._flush_if_free()
 
     _TOP_DEF_RE = re.compile(r"^def[ \t]+([A-Za-z]\w*)[ \t]*\(", re.M)
 
     def _note_nonverb_functions(self, name: str, source: str) -> None:
         """Agents write RPC-style handlers (``def query(req)``) that
         dispatch never routes — silently dead endpoints they then debug
-        from the frontend. Note it in api.log, once per module version
-        (the log is the documented repair loop)."""
-        marker = hash(source)
-        if self._verb_notes.get(name) == marker:
-            return
-        self._verb_notes[name] = marker
+        from the frontend. Note it in the request's log: every time for a
+        request that carries its own log, and once per module version
+        in the runtime's own log."""
+        if not self._telling():
+            marker = hash(source)
+            if self._verb_notes.get(name) == marker:
+                return
+            self._verb_notes[name] = marker
         stray = [
             fn
             for fn in self._TOP_DEF_RE.findall(source)
@@ -1512,85 +1421,50 @@ class AppRuntime:
 
     def _request_line(self, request: Request, status: int) -> str:
         """One line per /api request, whatever happened. Errors already
-        write a tagged traceback just above this line; recording the
-        SUCCESSES is what makes an empty log mean "no request arrived"
-        instead of "logging is broken"."""
+        log a tagged traceback before this line; recording the SUCCESSES
+        is what makes an empty log mean "no request arrived" instead of
+        "logging is broken"."""
         qs = _query_string(request)
         path = request.path + (f"?{qs}" if qs else "")
         return f"{request.method.upper()} {path} -> {status}"
 
-    def flush_log(self) -> None:
-        """Write any buffered request lines to the log. Callers flush at
-        a point where dirtying the workspace is harmless — ``test_app``
-        does so when a run ends, which is where an agent looks next."""
-        with self._ws.lock:
-            self._flush()
-
-    def _flush_if_free(self) -> None:
-        """Flush only when writing costs nothing that matters.
-
-        A read-only request that found a clean workspace must LEAVE it
-        clean. ``_dispatch_api`` gates per-request atomicity on
-        ``not ws.uncommitted``, so a diagnostic write here would silently
-        disable handler rollback for the next mutating request — and
-        the page-GET-then-POST order makes that the common flow, not a
-        corner case. The runtime cannot simply claim the dirt as its
-        own and discard anyway: ``discard()`` is all-or-nothing at the
-        provider level and the protocol exposes only a boolean, so
-        "my log line" is indistinguishable from a screenshot written
-        mid-run — which rollback would then destroy. So we buffer
-        instead, and flush when the workspace is dirty regardless (the
-        line is free), when there is no staging to protect, or when a
-        sink routes the log off the VFS entirely.
-        """
-        ws = self._ws
-        if self._log_sink is not None or not ws.caps.staging or ws.uncommitted:
-            self._flush()
-
-    def _flush(self) -> None:
-        pending, self._pending = self._pending, []
-        for line in pending:
-            self._write_log(line)
+    def _telling(self) -> bool:
+        """Whether the request being dispatched carries its own log
+        (``dispatch(log=...)``), whose caller tells the agent."""
+        return getattr(self._request_log, "log", None) is not None
 
     def _log(self, message: str) -> None:
-        """Write a diagnostic. Buffered request lines go out first, so
-        the log stays in request order and a traceback always sits
-        beneath the request that produced it."""
-        self._flush()
-        self._write_log(message)
+        """Log one of the current request's diagnostics."""
+        self._emit(message, request_line=False)
 
-    def _write_log(self, message: str) -> None:
+    def _emit(self, message: str, *, request_line: bool) -> None:
+        """Send a log line where it goes: to the log the request carries
+        (``dispatch(log=...)``), else to ``log_sink``, else to the
+        ``nontainer.apps`` logger, a request line at debug and anything
+        else as a warning."""
+        message = message.rstrip()
         try:
-            if self._log_sink is not None:
-                # frozen serving: VFS is read-only, so route off it
-                self._log_sink(message.rstrip())
-                return
-            fs = self._ws.files.fs
-            fs.makedirs(self._log_dir, exist_ok=True)
-            if not self._log_started:
-                # Header on creation, not at enable_apps: pre-creating
-                # would materialize <root>/app before the agent has
-                # built anything, and "does an app exist yet?" is a
-                # question embedders answer with isdir(<root>/app).
-                self._log_started = True
-                if not fs.exists(self._log_path):
-                    fs.write(self._log_path, _LOG_HEADER.encode())
-            stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime())
-            fs.write(
-                self._log_path, f"[{stamp}] {message.rstrip()}\n".encode(), mode="a"
-            )
+            told = getattr(self._request_log, "log", None)
+            if told is not None:
+                told(message)
+            elif self._log_sink is not None:
+                self._log_sink(message)
+            elif request_line:
+                _logger.debug("%s", message)
+            else:
+                _logger.warning("%s", message)
         except Exception as e:
-            # Logging must never break dispatch — but going silently
-            # blind is worse: the agent's documented repair loop is
-            # tailing this log. Warn the host once per runtime so a
-            # broken/full fs (or a raising log_sink) is visible.
+            # Logging must never break dispatch, but going silently
+            # blind is worse: the diagnostics are how a broken handler
+            # gets fixed. Warn the host once per runtime, so a raising
+            # sink is visible.
             if not self._log_broken:
                 self._log_broken = True
                 import warnings
 
                 warnings.warn(
                     f"apps: handler log write failed ({e!r}); further "
-                    "handler diagnostics from this runtime will be dropped",
+                    "handler diagnostics from this runtime may be dropped",
                     RuntimeWarning,
                     stacklevel=2,
                 )

@@ -1,14 +1,13 @@
 """test_app in a worker (#303): the complete verification run against a
-pinned, read-only input, with its captures and log lines handed back as
-data and its result encoded, read by an owner exactly as a direct run.
+pinned, read-only input, its result (captures and log included) encoded
+as one JSON payload and read by an owner exactly as a direct run.
 
 The "worker" here is the same process with nothing shared but the
-store's directory and JSON: a frozen workspace resolved from a ref,
-host objects built afresh from trusted settings, and both sinks.
+store's directory and JSON: a frozen workspace resolved from a ref and
+host objects built afresh from trusted settings.
 """
 
 import json
-import re
 
 import pytest
 
@@ -108,83 +107,61 @@ def pinned(tmp_path, chromium_available):
 
 def _in_a_worker(path, ref, request):
     """What a worker does with ``{ref, request}``: resolve the pinned
-    state with trusted settings, run the whole verification with both
-    sinks, and answer in JSON plus the captures and log lines."""
-    shots, logs = {}, []
+    state with trusted settings, run the whole verification, and answer
+    with the result as JSON. The run writes nothing, so the pinned input
+    takes it."""
     worker = Store(path)
     try:
         with worker.resolve(
             ref, python=PythonConfig(host_objects=_host_objects())
         ) as snap:
-            runtime = AppRuntime(
-                snap,
-                CONFIG,
-                log_sink=logs.append,
-                screenshot_sink=shots.__setitem__,
-            )
+            runtime = AppRuntime(snap, CONFIG)
             result = runtime.test_app(**json.loads(json.dumps(request)))
             assert not snap.files.exists("/workspace/app/screenshots")
+            assert not snap.files.exists("/workspace/app/logs")
     finally:
         worker.close()
-    return json.dumps(result.to_dict()), shots, logs
-
-
-def _untagged(text):
-    """``text`` with capture names' run tags taken out: a worker's run
-    and a direct run are two runs, and each names its captures for
-    itself."""
-    return re.sub(r"\d{8}-\d{6}-\d{3}-[0-9a-f]{4}-", "", text)
+    return json.dumps(result.to_dict())
 
 
 @pytest.mark.parametrize("case", list(CASES))
 def test_a_worker_run_reads_as_the_direct_run(tmp_path, pinned, case):
     st, ws, rt, ref = pinned
-    request = CASES[case]
+    request = {**CASES[case], "log": True}
 
-    payload, shots, logs = _in_a_worker(tmp_path, ref, request)
-    remote = Result.from_dict(json.loads(payload))
+    remote = Result.from_dict(json.loads(_in_a_worker(tmp_path, ref, request)))
     direct = rt.test_app(**request)
 
     assert remote.ok == direct.ok
-    assert _untagged(render_test_app(remote)) == _untagged(render_test_app(direct))
-    assert remote.screenshots == tuple(shots)
-    assert [_untagged(p) for p in remote.screenshots] == [
-        _untagged(p) for p in direct.screenshots
-    ]
-    # The same request lines, in the log or through the sink. A run
-    # that calls no handler logs nothing either way.
-    log = "/workspace/app/logs/api.log"
-    direct_log = ws.files.read(log).decode() if ws.files.exists(log) else ""
-    assert all(line in direct_log for line in logs)
-    assert bool(logs) == ("->" in direct_log)
+    assert render_test_app(remote) == render_test_app(direct)
+    assert [c.name for c in remote.captures] == [c.name for c in direct.captures]
+    # The same log, request lines and all. A run that calls no handler
+    # logs nothing either way.
+    assert remote.log == direct.log
+    assert any("->" in line for line in remote.log) == (case != "a page error")
 
 
-def test_screenshots_reach_the_owner_at_the_paths_a_direct_run_writes(tmp_path, pinned):
+def test_the_payload_carries_the_captures(tmp_path, pinned):
+    """One answer: the captures travel in the result's JSON, and decode
+    to the PNGs the run took. The owner's session gets nothing written."""
     st, ws, rt, ref = pinned
-    payload, shots, _ = _in_a_worker(
-        tmp_path, ref, CASES["a handler call and a screenshot"]
-    )
+    payload = _in_a_worker(tmp_path, ref, CASES["a handler call and a screenshot"])
     remote = Result.from_dict(json.loads(payload))
     assert remote.ok
-    assert all(png.startswith(b"\x89PNG") for png in shots.values())
-
-    assert rt.save_screenshots(shots) == remote.screenshots
-    for path in remote.screenshots:
-        assert ws.files.read(path) == shots[path]
-    # The result names the captures and carries none of them.
-    assert len(payload) < min(len(png) for png in shots.values())
+    assert len(remote.captures) == 1
+    assert remote.captures[0].png.startswith(b"\x89PNG")
+    assert Result.from_dict(remote.to_dict()) == remote
+    assert not ws.files.exists("/workspace/app/screenshots")
+    assert not ws.uncommitted
 
 
-def test_a_frozen_input_verifies_green_without_the_sink_failing_only_the_capture(
-    tmp_path, pinned
-):
-    """Without a sink, a pinned input still refuses the write, and only
-    the screenshot's action says so, as before."""
+def test_a_frozen_input_verifies_green_screenshot_and_all(tmp_path, pinned):
+    """A capture is data in the result, not a write, so a pinned input
+    that refuses every write still verifies the whole run green."""
     st, ws, rt, ref = pinned
     with st.resolve(ref) as snap:
-        runtime = AppRuntime(snap, CONFIG, log_sink=lambda line: None)
+        runtime = AppRuntime(snap, CONFIG)
         result = runtime.test_app(CASES["a handler call and a screenshot"]["actions"])
-    assert not result.ok
-    assert [r.ok for r in result.results] == [True, True, False]
-    assert "screenshot not saved" in result.results[2].error
-    assert "frozen snapshot at commit" in result.results[2].error
+    assert result.ok
+    assert [r.ok for r in result.results] == [True, True, True]
+    assert len(result.captures) == 1

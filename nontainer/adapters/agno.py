@@ -55,6 +55,7 @@ import logging
 import math
 import sys
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any, Literal, NoReturn
 
 from agno.media import Image
@@ -827,8 +828,8 @@ class WorkspaceTools(Toolkit):
     ) -> None:
         """``apps``: an ``AppRuntime`` (from ``nontainer.apps.
         enable_apps``) — when given, a ``test_app`` tool is registered
-        whose screenshots come back as real images (agno ``ToolResult``
-        media) in addition to being saved under ``<root>/app/screenshots/``.
+        whose captures come back as real images (agno ``ToolResult``
+        media); nothing is saved to the workspace.
 
         ``sessions``: a ``SessionRunner`` (the embedder's loop) or an
         already-built ``nontainer.sessions.Sessions`` — when given, a
@@ -844,7 +845,7 @@ class WorkspaceTools(Toolkit):
 
         ``vision``: whether the driving model accepts image input.
         With ``False``, ``view_image`` isn't registered and ``test_app``
-        screenshots stay path-only (still saved to the workspace) —
+        returns its text alone, which numbers the captures it took —
         attaching media a model can't take errors the whole next call
         ("no endpoints support image input"), losing the turn.
 
@@ -1037,12 +1038,15 @@ class WorkspaceTools(Toolkit):
                 actions: "list[dict] | str",
                 viewport: "str | dict" = "desktop",
                 bind: "dict | str | None" = None,
+                log: "bool | str" = False,
                 fc: FunctionCall = None,  # type: ignore[assignment]
             ) -> ToolResult:
                 """Verify the app headlessly."""
                 out = toolset.test_app(
-                    actions, viewport, bind, cancelled=run_cancelled(fc)
+                    actions, viewport, bind, log, cancelled=run_cancelled(fc)
                 )
+                if not vision:
+                    out = replace(out, images=())
                 return _tool_result(noted(fc, out))
 
             test_app.__doc__ = toolset.description("test_app")

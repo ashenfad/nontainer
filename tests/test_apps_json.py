@@ -394,11 +394,12 @@ def test_handler_bad_return_names_the_path():
         b"def get(req):\n"
         b"    return {'result': {'table': {pd.Timestamp('2024-01-01')}}}\n",
     )
-    r = rt.dispatch(request("GET", "/api/frame"))
+    said = []
+    r = rt.dispatch(request("GET", "/api/frame"), log=said.append)
     assert r.status == 500
     assert (
         "$.result.table: set is not JSON-encodable" in strict_loads(r.content)["error"]
     )
-    log = ws.files.fs.read("/workspace/app/logs/api.log").decode()
+    log = "\n".join(said)
     assert "BAD RETURN: $.result.table: set" in log
     ws.close()

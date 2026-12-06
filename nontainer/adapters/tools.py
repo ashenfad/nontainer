@@ -160,19 +160,16 @@ def _stopped_by_interrupt(
     return stopped
 
 
-def _takes_cancel(apps: Any, cancelled: Any) -> bool:
-    """Whether to hand ``apps.test_app`` a ``cancelled`` check: there is
-    one, and the method takes it. An embedder's own ``apps`` (one that
-    forwards runs to a worker) is only required to take ``actions``,
-    ``viewport`` and ``bind``, so an object that takes nothing more is
-    called as before."""
-    if cancelled is None:
-        return False
+def _takes(apps: Any, name: str) -> bool:
+    """Whether ``apps.test_app`` takes the keyword ``name``. An
+    embedder's own ``apps`` (one that forwards runs to a worker) is only
+    required to take ``actions``, ``viewport`` and ``bind``, so an
+    object that takes nothing more is called as before."""
     try:
         params = inspect.signature(apps.test_app).parameters.values()
     except (TypeError, ValueError):
         return False
-    return any(p.name == "cancelled" or p.kind is p.VAR_KEYWORD for p in params)
+    return any(p.name == name or p.kind is p.VAR_KEYWORD for p in params)
 
 
 def _landing_note(landing: "Landing | None", live: "LiveCall") -> str:
@@ -405,6 +402,7 @@ _PARAMETERS: dict[str, dict[str, Any]] = {
             "actions": {"anyOf": [{"type": "array", "items": _OBJECT}, _STRING]},
             "viewport": {"anyOf": [_STRING, _OBJECT]},
             "bind": {"anyOf": [_OBJECT, _STRING, {"type": "null"}]},
+            "log": {"anyOf": [{"type": "boolean"}, _STRING]},
         },
         ["actions"],
     ),
@@ -440,8 +438,10 @@ class Toolset:
     ``nontainer.sessions.Sessions``) adds ``sessions``; a runner builds
     a helper the toolset holds as :attr:`sessions`. ``vision`` says
     whether the model takes images: without it there is no
-    ``view_image``, and ``test_app`` returns its screenshots as paths
-    only. The primers extend the terminal and python descriptions.
+    ``view_image``. ``test_app``'s output carries its captures either
+    way, for a host to show the person; an adapter for a model without
+    vision keeps them from the model. The primers extend the terminal
+    and python descriptions.
     ``inbox`` is the one a helper built from a runner puts its answers
     into as they land (``Sessions(inbox=)``).
 
@@ -871,13 +871,16 @@ class Toolset:
         actions: Any,
         viewport: Any = "desktop",
         bind: Any = None,
+        log: Any = False,
         *,
         cancelled: Callable[[], bool] | None = None,
     ) -> ToolOutput:
-        """Verify the app headlessly.
+        """Verify the app headlessly. The output's images are the run's
+        captures, in capture order, which its text numbers.
 
         ``actions``, ``viewport`` and ``bind`` may each arrive as JSON
-        strings; they are coerced before anything runs. ``cancelled`` is
+        strings, and ``log`` as ``"true"``; they are coerced before
+        anything runs. ``log`` adds the run's whole log to the text. ``cancelled`` is
         the harness's, never the model's: asked while the run goes, a
         true answer stops it, and the call returns once the run's page
         is closed and its requests are answered. It must answer promptly
@@ -889,7 +892,12 @@ class Toolset:
         sandboxed code, and a browser run is none, so the run watches
         ``Runtime.interrupts`` for it."""
         from ..apps import render_test_app
-        from ..apps.testapp import coerce_actions, coerce_bind, coerce_viewport
+        from ..apps.testapp import (
+            coerce_actions,
+            coerce_bind,
+            coerce_log,
+            coerce_viewport,
+        )
 
         if self.apps is None:
             raise RuntimeError("test_app needs an AppRuntime (Toolset(apps=...))")
@@ -900,26 +908,22 @@ class Toolset:
             actions = coerce_actions(actions)
             viewport = coerce_viewport(viewport)
             binding = coerce_bind(bind)
+            log = coerce_log(log)
         except ValueError as e:
             return ToolOutput(f"test_app failed: {e}", is_error=True)
+        extra: dict[str, Any] = {}
+        if stopped is not None and _takes(self.apps, "cancelled"):
+            extra["cancelled"] = stopped
+        if log and _takes(self.apps, "log"):
+            extra["log"] = True
         with self.lock:
             try:
-                stop = (
-                    {"cancelled": stopped} if _takes_cancel(self.apps, stopped) else {}
-                )
                 result = self.apps.test_app(
-                    actions, viewport=viewport, bind=binding, **stop
+                    actions, viewport=viewport, bind=binding, **extra
                 )
             except ValueError as e:
                 return ToolOutput(f"test_app failed: {e}", is_error=True)
-            shots = (
-                tuple(
-                    ToolImage(self.workspace.files.fs.read(p), "png", source=p)
-                    for p in result.screenshots
-                )
-                if self.vision
-                else ()
-            )
+        shots = tuple(ToolImage(c.png, "png") for c in result.captures)
         return ToolOutput(render_test_app(result), images=shots, is_error=not result.ok)
 
     def sessions_action(

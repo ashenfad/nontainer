@@ -41,7 +41,7 @@ from .driver import (
     DriveSpec,
     PageError,
     Refusal,
-    capture_path,
+    capture_name,
 )
 
 _ASSERT_POLL_MS = 50
@@ -334,12 +334,12 @@ async def _drive(
     # Requests handed to ``serve`` and not yet answered (see _drain).
     serving: set[asyncio.Future] = set()
     shot_counter = 0
-    # Frames bound for a grid, by grid name, and the path each grid's
-    # tiled image will be written to. A grid takes its screenshot slot
-    # when its first frame is taken, which is where its path sits in
+    # Frames bound for a grid, by grid name, and the capture name each
+    # grid's tiled image will be keyed by. A grid takes its screenshot
+    # slot when its first frame is taken, which is where it sits in
     # capture order; the image itself is made once the run is over.
     grids: dict[str, list[tuple[str, bytes]]] = {}
-    grid_paths: dict[str, str] = {}
+    grid_names: dict[str, str] = {}
     loop = asyncio.get_running_loop()
 
     def _refuse(refusal: Refusal) -> None:
@@ -501,8 +501,8 @@ async def _drive(
         return " — selectors on the page: " + ", ".join(found)
 
     async def _capture(page: Any, label: str) -> str | None:
-        """Screenshot, named the way the caller will write it. ``None``
-        means the CAP was reached -- a benign skip. A genuine failure
+        """Screenshot, returned by its capture name. ``None`` means
+        the CAP was reached -- a benign skip. A genuine failure
         RAISES, because collapsing the two let an explicitly requested
         screenshot fail and be reported as "cap reached", ok=True."""
         nonlocal shot_counter
@@ -510,12 +510,12 @@ async def _drive(
             return None
         png = await _screenshot(page)
         shot_counter += 1
-        path = capture_path(spec, label, shot_counter)
-        screenshots[path] = png
-        return path
+        captured = capture_name(label, shot_counter)
+        screenshots[captured] = png
+        return captured
 
     async def _last_look(page: Any) -> str | None:
-        """The failure screenshot's path, or ``None`` when there is none:
+        """The failure screenshot's name, or ``None`` when there is none:
         the cap was reached, the capture failed, or the page did not
         answer within :data:`_LAST_LOOK_S`. A diagnostic never replaces
         the error it illustrates, nor holds the run up."""
@@ -578,7 +578,7 @@ async def _drive(
             raise
 
     async def _capture_tile(page: Any, grid: Any, label: Any) -> tuple[str | None, str]:
-        """A frame for a grid. Returns the grid's path, or ``None`` and
+        """A frame for a grid. Returns the grid's name, or ``None`` and
         why it was skipped -- the cap was reached before the grid began,
         or the grid is full. Both are soft skips, as a plain screenshot
         past the cap is."""
@@ -588,10 +588,10 @@ async def _drive(
             if shot_counter >= spec.max_screenshots:
                 return None, f"skipped: screenshot cap ({spec.max_screenshots}) reached"
             shot_counter += 1
-            path = capture_path(spec, f"grid-{_grid_slug(name)}", shot_counter)
+            captured = capture_name(f"grid-{_grid_slug(name)}", shot_counter)
             grids[name] = []
-            grid_paths[name] = path
-            screenshots[path] = b""  # holds its place in capture order
+            grid_names[name] = captured
+            screenshots[captured] = b""  # holds its place in capture order
         tiles = grids[name]
         if len(tiles) >= _GRID_MAX_TILES:
             return None, (
@@ -600,23 +600,23 @@ async def _drive(
             )
         png = await _screenshot(page)
         tiles.append((str(label) if label is not None else str(len(tiles) + 1), png))
-        return grid_paths[name], ""
+        return grid_names[name], ""
 
     async def _compose_grids() -> None:
-        """Each grid's frames as one image, at the path its frames were
-        promised. A grid that cannot be tiled fails the actions that fed
+        """Each grid's frames as one image, under the name its frames
+        were promised. A grid that cannot be tiled fails the actions that fed
         it, rather than leaving them pointing at an image that is not
         there."""
         width = spec.width or 1280
         height = spec.height or 800
         for name, tiles in grids.items():
-            path = grid_paths[name]
+            captured = grid_names[name]
             try:
-                screenshots[path] = await _tile_grid(browser, tiles, width, height)
+                screenshots[captured] = await _tile_grid(browser, tiles, width, height)
             except Exception as e:
-                screenshots.pop(path, None)
+                screenshots.pop(captured, None)
                 for j, outcome in enumerate(outcomes):
-                    if outcome.value == path:
+                    if outcome.value == captured:
                         outcomes[j] = ActionOutcome(
                             outcome.index,
                             ok=False,

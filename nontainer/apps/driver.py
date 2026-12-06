@@ -1,8 +1,8 @@
 """The seam an app is verified across: spec in, report out.
 
 Verification has two halves. One is neutral — what the actions mean,
-which frame of a stack is the agent's, how a refusal reads, where a
-screenshot is written. The other drives a browser. This module names
+which frame of a stack is the agent's, how a refusal reads, how a
+capture is told. The other drives a browser. This module names
 the line between them so a second driver can be written without moving
 the first half anywhere.
 
@@ -104,18 +104,9 @@ class DriveSpec:
     whose page fetches nothing pays nothing for it."""
 
     max_screenshots: int = 0
-    screenshot_dir: str = ""
-    """Where captured pages are NAMED (the caller writes the bytes):
-    a screenshot comes back keyed by :func:`capture_path`, which is also
-    the path an action result quotes."""
-
-    screenshot_run: str = ""
-    """This run's tag in its captures' names
-    (``<screenshot_dir>/<screenshot_run>-<label>-<n>.png``; the runtime
-    gives ``<UTC time to the ms>-<4 hex digits>``), so a later
-    run never takes an earlier one's paths: a path names one capture,
-    and a transcript or an observation quoting it keeps meaning that
-    capture. Empty, captures are ``<label>-<n>.png``."""
+    """How many pages a run may capture. A capture comes back keyed by
+    :func:`capture_name`, which is also the name an action result or a
+    failure quotes it by."""
 
     console_limit: int = 100
     """Cap on DISTINCT console lines. Repeats are free — they collapse
@@ -185,7 +176,7 @@ class DriveSpec:
 class ActionOutcome:
     """One action's raw result. ``value`` is whatever the action
     produced, undescribed: text for a read, the evaluated value for an
-    eval, a path for a screenshot.
+    eval, a capture's name for a screenshot.
 
     ``error`` on a successful action is a NOTE — the page never went
     quiet, a cap was reached — not a failure."""
@@ -243,23 +234,17 @@ class DriveReport:
     """In the order they happened, de-duplicated."""
 
     screenshots: Mapping[str, bytes] = field(default_factory=dict)
-    """PNG bytes keyed by the path :attr:`DriveSpec.screenshot_dir`
-    implies, in capture order. The caller writes them."""
+    """PNG bytes keyed by :func:`capture_name`, in capture order."""
 
     duration: float = 0.0
 
 
-def capture_path(spec: DriveSpec, label: str, n: int) -> str:
-    """The path a driver keys the ``n``th capture of a run by (from 1),
-    ``label`` saying what it is (``shot``, ``failure``, ``grid-<name>``):
-    under :attr:`DriveSpec.screenshot_dir`, named with the run's tag
-    when it has one."""
-    stem = (
-        f"{label}-{n}"
-        if not spec.screenshot_run
-        else f"{spec.screenshot_run}-{label}-{n}"
-    )
-    return f"{spec.screenshot_dir}/{stem}.png"
+def capture_name(label: str, n: int) -> str:
+    """The name a driver keys the ``n``th capture of a run by (from 1),
+    ``label`` saying what it is (``shot``, ``failure``, ``grid-<name>``).
+    An action result or a failure that quotes a capture quotes this
+    name, and the caller tells the agent about it its own way."""
+    return f"{label}-{n}.png"
 
 
 @runtime_checkable

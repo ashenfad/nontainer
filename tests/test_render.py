@@ -185,10 +185,11 @@ def test_terminal_description_includes_apps_contract():
         "HttpError",
         "ws-curl $APP_ORIGIN/api/scores",
         "RELATIVE urls",
-        "/workspace/app/logs/api.log",
+        "traceback and\nprints come back on stderr",
         "READ-ONLY",
     ):
         assert marker in with_apps, marker
+    assert "api.log" not in with_apps
     ws.close()
 
 
@@ -416,20 +417,31 @@ def test_test_app_description_names_every_action_the_driver_runs():
 
 
 def test_test_app_description_spells_paths_from_the_workspace_root():
-    """The screenshots and the log are files the agent tails in the
-    terminal, so test_app spells them the way the terminal's own notes
-    do — `/app/logs/api.log` is not a path that exists."""
+    """The app's path is one the agent types into the terminal, so
+    test_app spells it the way the terminal's own notes do — `/app` is
+    not a path that exists."""
     from nontainer.adapters.render import test_app_description
 
     desc = test_app_description(root="/workspace")
-    assert "/workspace/app/screenshots/" in desc
-    assert "/workspace/app/logs/api.log" in desc
-    assert "to /app/screenshots/" not in desc
+    assert "under /workspace/app in a headless browser" in desc
     assert "under /app " not in desc
 
     ws = make_ws(root="/work")
-    assert "/work/app/logs/api.log" in test_app_description(ws)
+    assert "under /work/app in a headless browser" in test_app_description(ws)
     ws.close()
+
+
+def test_test_app_description_says_what_comes_back():
+    """Nothing is saved, so the description says where the captures and
+    errors are instead: in the result, with the whole log behind
+    `log: true`."""
+    from nontainer.adapters.render import test_app_description
+
+    desc = test_app_description(root="/workspace")
+    assert "nothing is saved to the workspace" in desc
+    assert "listed with its handler's error" in desc
+    assert '"log": true' in desc
+    assert "api.log" not in desc and "screenshots/" not in desc
 
 
 def test_handler_example_is_the_embedders_where_the_store_differs():

@@ -7,17 +7,19 @@ which driver a run picks. If any of this needed Chromium, the seam
 would not be real.
 """
 
+import logging
+
 import pytest
 
 from nontainer import Workspace
-from nontainer.apps import AppsConfig, dispatch, enable_apps, render_test_app, testapp
+from nontainer.apps import AppsConfig, Capture, enable_apps, render_test_app
 from nontainer.apps.driver import (
     ActionOutcome,
     DriveReport,
     DriveSpec,
     PageError,
     Refusal,
-    capture_path,
+    capture_name,
     pick_driver,
 )
 from nontainer.providers import KvgitProvider
@@ -36,6 +38,12 @@ APP_JS = b"""function boom() {
 HANDLER = b"""
 def get(req):
     return {"scores": ["alice"]}
+"""
+
+BOOM = b"""
+def get(req):
+    print('looking up scores')
+    raise RuntimeError('no scores table')
 """
 
 
@@ -59,45 +67,12 @@ def make_ws(session, build=None, **cfg):
     ws.files.fs.write("/workspace/app/index.html", INDEX)
     ws.files.fs.write("/workspace/app/app.js", APP_JS)
     ws.files.fs.write("/workspace/app/api/scores.py", HANDLER)
+    ws.files.fs.write("/workspace/app/api/boom.py", BOOM)
     ws.commit()
     return ws, rt, driver
 
 
 # -- what the spec carries --------------------------------------------------
-
-
-def test_each_run_names_its_captures_for_itself(monkeypatch):
-    """A path names one capture: each run's spec carries a tag of its
-    own, later than the last, even when two runs start in the same
-    millisecond, and a driver names its captures with it. Another
-    runtime on the same workspace, starting then too, gets its own."""
-    tags = []
-
-    def build(spec):
-        tags.append(spec.screenshot_run)
-        return DriveReport(loaded=True)
-
-    ws, rt, _ = make_ws("spec-run-tag", build)
-    try:
-        monkeypatch.setattr(dispatch.time, "time", lambda: 1_796_000_000.123)
-        rt.test_app([])
-        rt.test_app([])
-        assert [t[:19] for t in tags] == ["20261130-005320-123", "20261130-005320-124"]
-        assert all(dispatch._RUN_TAGGED.match(f"{t}-shot-1.png") for t in tags)
-        again = dispatch.AppRuntime(ws, AppsConfig(driver=FakeDriver(build)))
-        again.test_app([])
-        assert tags[2][:19] == tags[0][:19] and tags[2] != tags[0]
-    finally:
-        ws.close()
-    spec = DriveSpec(serve=lambda *a: None, base_url="http://x/", screenshot_dir="/w/s")
-    assert capture_path(spec, "shot", 2) == "/w/s/shot-2.png"
-    tagged = DriveSpec(
-        serve=lambda *a: None,
-        base_url="http://x/",
-        screenshot_dir="/w/s",
-        screenshot_run=tags[0],
-    )
-    assert capture_path(tagged, "grid-states", 1) == f"/w/s/{tags[0]}-grid-states-1.png"
 
 
 def test_the_spec_serves_the_app_without_a_browser():
@@ -138,7 +113,6 @@ def test_the_spec_resolves_what_the_driver_should_not_decide():
         assert (spec.width, spec.height) == (390, 844)
         assert spec.actions == ({"read": "#out"},)
         assert spec.max_screenshots == 2
-        assert spec.screenshot_dir == "/workspace/app/screenshots"
         assert "esm.sh" in spec.script_hosts
         assert "absolute path" in spec.off_base_body
     finally:
@@ -163,26 +137,35 @@ def test_a_custom_policy_joins_the_script_hosts_the_driver_gets():
 # -- what the report becomes ------------------------------------------------
 
 
-def test_screenshots_are_written_from_the_report():
-    """Bytes come back from the drive and land in the workspace, so they
-    version, fork and check out with the session."""
+def test_captures_come_back_in_the_result_and_nothing_is_written():
+    """Bytes come back from the drive and ride in the result, where the
+    agent sees them as images beside the text. A run keeps nothing of
+    its own in the workspace, not the capture and not a failed handler's
+    traceback, so a committed workspace that ran a read-only page is
+    still committed: the next POST keeps its rollback, and a forked call
+    can land over it."""
     png = b"\x89PNG\r\n\x1a\nfake"
 
     def build(spec):
-        path = f"{spec.screenshot_dir}/shot-1.png"
+        spec.serve("GET", "/api/scores", b"", {})
+        spec.serve("GET", "/api/boom", b"", {})
+        shot = capture_name("shot", 1)
         return DriveReport(
             loaded=True,
-            actions=(ActionOutcome(0, ok=True, value=path),),
-            screenshots={path: png},
+            actions=(ActionOutcome(0, ok=True, value=shot),),
+            screenshots={shot: png},
         )
 
     ws, rt, driver = make_ws("shots", build)
     try:
         result = rt.test_app([{"screenshot": True}])
         assert result.ok, render_test_app(result)
-        assert result.screenshots == ("/workspace/app/screenshots/shot-1.png",)
-        assert ws.files.fs.read(result.screenshots[0]) == png
-        assert result.screenshots[0] in render_test_app(result)
+        assert result.captures == (Capture("shot-1.png", png),)
+        assert result.results[0].value == "capture 1"
+        assert "captures: capture 1 (one image)" in render_test_app(result)
+        assert not ws.uncommitted
+        assert not ws.files.fs.exists("/workspace/app/screenshots")
+        assert not ws.files.fs.exists("/workspace/app/logs")
     finally:
         ws.close()
 
@@ -334,220 +317,147 @@ def test_a_report_that_did_not_load_is_a_load_failure():
         ws.close()
 
 
-def test_a_screenshot_that_cannot_be_saved_fails_its_action(monkeypatch):
-    """The driver captured it, the workspace could not keep it: that is
-    the screenshot action's failure, and the rest of the run stands."""
-    png = b"\x89PNG\r\n\x1a\nfake"
+# -- captures -----------------------------------------------------------------
+
+
+def test_captures_come_back_in_capture_order_told_by_number():
+    """The agent knows a capture by its place: the images travel beside
+    the text in the order the driver took them, and every quote of one
+    (a screenshot's value, a grid's frames, the page at a failure) reads
+    as its number, never as a name the agent has nothing to open by."""
+    shot = capture_name("shot", 1)
+    grid = capture_name("grid-states", 2)
+    failure = capture_name("failure", 3)
 
     def build(spec):
-        path = f"{spec.screenshot_dir}/shot-1.png"
         return DriveReport(
             loaded=True,
             actions=(
-                ActionOutcome(0, ok=True, value=path),
-                ActionOutcome(1, ok=True, value="42"),
+                ActionOutcome(0, ok=True, value=shot),
+                ActionOutcome(1, ok=True, value=grid),
+                ActionOutcome(2, ok=True, value=grid),
+                ActionOutcome(
+                    3, ok=False, error=f"timed out\n  page at failure: {failure}"
+                ),
             ),
-            screenshots={path: png},
+            screenshots={
+                shot: b"\x89PNG one",
+                grid: b"\x89PNG grid",
+                failure: b"\x89PNG failure",
+            },
         )
 
-    ws, rt, driver = make_ws("unsaved", build)
+    ws, rt, driver = make_ws("capture-order", build)
     try:
-
-        def refuse(runtime, path, png):
-            raise OSError("disk full")
-
-        monkeypatch.setattr(testapp, "_save_screenshot", refuse)
-        result = rt.test_app([{"screenshot": True}, {"read": "#out"}])
-        assert not result.ok
-        assert result.screenshots == ()
-        assert result.results[0].ok is False
-        assert "screenshot not saved: disk full" == result.results[0].error
-        assert result.results[1].ok and result.results[1].value == "42"
-    finally:
-        ws.close()
-
-
-# -- the screenshot sink (#303) ---------------------------------------------
-
-
-def _two_shots(spec):
-    first = f"{spec.screenshot_dir}/shot-1.png"
-    second = f"{spec.screenshot_dir}/shot-2.png"
-    return DriveReport(
-        loaded=True,
-        actions=(
-            ActionOutcome(0, ok=True, value=first),
-            ActionOutcome(1, ok=True, value=second),
-        ),
-        screenshots={first: b"\x89PNG one", second: b"\x89PNG two"},
-    )
-
-
-def _sunk_runtime(session, sink, **cfg):
-    """A runtime over a workspace with an app, whose captures go to
-    ``sink`` (and whose log lines go to a list)."""
-    from nontainer.apps.dispatch import AppRuntime
-
-    ws, _, driver = make_ws(session, _two_shots, **cfg)
-    runtime = AppRuntime(
-        ws, AppsConfig(driver=driver), log_sink=lambda line: None, screenshot_sink=sink
-    )
-    return ws, runtime
-
-
-def test_a_screenshot_sink_takes_the_captures_in_order_and_nothing_is_written():
-    got = []
-    ws, rt = _sunk_runtime("sink-order", lambda path, png: got.append((path, png)))
-    try:
-        result = rt.test_app([{"screenshot": "a"}, {"screenshot": "b"}])
-        assert result.ok
-        shots = (
-            "/workspace/app/screenshots/shot-1.png",
-            "/workspace/app/screenshots/shot-2.png",
+        result = rt.test_app(
+            [
+                {"screenshot": "first"},
+                {"screenshot": True, "grid": "states", "label": "empty"},
+                {"screenshot": True, "grid": "states", "label": "full"},
+                {"click": "#missing"},
+            ]
         )
-        assert result.screenshots == shots  # the paths a direct run writes
-        assert got == [(shots[0], b"\x89PNG one"), (shots[1], b"\x89PNG two")]
-        assert not ws.files.exists("/workspace/app/screenshots")
-    finally:
-        ws.close()
-
-
-def test_a_sink_that_raises_fails_that_screenshots_action_alone():
-    def sink(path, png):
-        if path.endswith("shot-1.png"):
-            raise RuntimeError("bucket unreachable")
-
-    ws, rt = _sunk_runtime("sink-raises", sink)
-    try:
-        result = rt.test_app([{"screenshot": "a"}, {"screenshot": "b"}])
         assert not result.ok
-        assert result.results[0].error == "screenshot not saved: bucket unreachable"
-        assert result.results[1].ok
-        assert result.screenshots == ("/workspace/app/screenshots/shot-2.png",)
+        assert [(c.name, c.png) for c in result.captures] == [
+            ("shot-1.png", b"\x89PNG one"),
+            ("grid-states-2.png", b"\x89PNG grid"),
+            ("failure-3.png", b"\x89PNG failure"),
+        ]
+        values = [r.value for r in result.results[:3]]
+        assert values == ["capture 1", "capture 2", "capture 2"]
+        assert result.results[3].error == "timed out\n  page at failure: capture 3"
+        text = render_test_app(result)
+        assert "captures: capture 1 to capture 3 (3 images, in this order)" in text
+        assert ".png" not in text
     finally:
         ws.close()
 
 
-@pytest.mark.parametrize(
-    "path",
-    [
-        "/workspace/app/index.html",
-        "/workspace/app/screenshots/../index.html",
-        "/workspace/app/screenshots/nested/shot-1.png",
-    ],
-)
-@pytest.mark.parametrize("sunk", [False, True], ids=["written", "sunk"])
-def test_a_capture_path_that_is_not_a_captures_is_refused_either_way(path, sunk):
-    """A capture sits directly in the screenshot directory, spelled as
-    it is. Anything else a driver names fails that action, written or
-    sunk alike, so a worker's run and a direct one agree, and the file
-    it named is left alone."""
+# -- what the requests said ---------------------------------------------------
+
+
+def test_a_failed_request_carries_its_handlers_diagnostics(caplog):
+    """The browser's console says only that a request failed, and the
+    agent fixes a handler from its traceback, so a failed request comes
+    back with what its handler printed and raised indented beneath it,
+    once with a count when repeated. The run tells the agent all of it,
+    so none of it goes to the host's logger as well."""
+    caplog.set_level(logging.DEBUG, logger="nontainer.apps")
 
     def build(spec):
-        return DriveReport(
-            loaded=True,
-            actions=(ActionOutcome(0, ok=True, value=path),),
-            screenshots={path: b"\x89PNG"},
-        )
-
-    got = []
-    ws, rt, driver = make_ws("refused-path", build)
-    if sunk:
-        from nontainer.apps.dispatch import AppRuntime
-
-        rt = AppRuntime(
-            ws,
-            AppsConfig(driver=driver),
-            log_sink=lambda line: None,
-            screenshot_sink=lambda p, png: got.append(p),
-        )
-    try:
-        result = rt.test_app([{"screenshot": True}])
-        assert not result.ok
-        assert "not a screenshot path" in result.results[0].error
-        assert result.screenshots == ()
-        assert got == []
-        assert ws.files.read("/workspace/app/index.html") == INDEX
-    finally:
-        ws.close()
-
-
-def test_the_screenshot_directory_keeps_the_newest_captures(monkeypatch):
-    """Saving past the cap lets the oldest go: names from before run
-    tags first, then by run. A capture just written always stays."""
-    monkeypatch.setattr(dispatch, "KEPT_SCREENSHOTS", 3)
-    shots = "/workspace/app/screenshots"
-    ws, rt, _ = make_ws("kept-shots", _two_shots)
-    try:
-        rt.save_screenshots({f"{shots}/shot-1.png": b"\x89PNG legacy"})
-        for run in ("20261129-100000-000-aaaa", "20261129-110000-000-bbbb"):
-            rt.save_screenshots(
-                {
-                    f"{shots}/{run}-shot-1.png": b"\x89PNG",
-                    f"{shots}/{run}-shot-2.png": b"\x89PNG",
-                }
-            )
-        assert sorted(ws.files.fs.list(shots)) == [
-            "20261129-100000-000-aaaa-shot-2.png",
-            "20261129-110000-000-bbbb-shot-1.png",
-            "20261129-110000-000-bbbb-shot-2.png",
-        ]
-        # a run whose tag sorts first (another runtime's clock) keeps what
-        # it wrote, and the next oldest goes in its place
-        early = f"{shots}/20261101-000000-000-cccc-shot-1.png"
-        rt.save_screenshots({early: b"\x89PNG early"})
-        assert sorted(ws.files.fs.list(shots)) == [
-            "20261101-000000-000-cccc-shot-1.png",
-            "20261129-110000-000-bbbb-shot-1.png",
-            "20261129-110000-000-bbbb-shot-2.png",
-        ]
-    finally:
-        ws.close()
-
-
-def test_a_run_takes_no_more_captures_than_the_directory_keeps(monkeypatch):
-    """So a run's own captures are never the ones the directory lets go."""
-    monkeypatch.setattr(dispatch, "KEPT_SCREENSHOTS", 3)
-    caps = []
-
-    def build(spec):
-        caps.append(spec.max_screenshots)
+        spec.serve("GET", "/api/scores", b"", {})
+        spec.serve("GET", "/api/boom", b"", {})
+        spec.serve("GET", "/api/boom", b"", {})
         return DriveReport(loaded=True)
 
-    ws, rt, _ = make_ws("capped-shots", build)
+    ws, rt, driver = make_ws("failed-request", build)
     try:
-        rt.test_app([], max_screenshots=10)
-        rt.test_app([], max_screenshots=2)
-        assert caps == [3, 2]
+        result = rt.test_app([])
+        assert result.ok, render_test_app(result)  # a failed fetch alone
+        (failure,) = result.failed_requests
+        head, *rows = failure.splitlines()
+        assert head == "GET api/boom -> 500 (x2)"
+        assert all(row.startswith("  ") for row in rows)
+        assert "  [boom:get] stdout:" in rows
+        assert "  looking up scores" in rows
+        assert "  [boom:get] ERROR:" in rows
+        assert rows[-1] == "  RuntimeError: no scores table"
+        assert failure in render_test_app(result)
+        assert result.log is None  # the run did not ask for its log
+        assert not [r for r in caplog.records if r.name == "nontainer.apps"]
     finally:
         ws.close()
 
 
-def test_save_screenshots_puts_a_workers_captures_where_a_direct_run_would():
-    ws, rt, _ = make_ws("save-shots", _two_shots)
+def test_a_long_diagnostic_is_cut_to_its_end_and_the_log_keeps_it_whole():
+    """The end of a diagnostic is where the error and the agent's own
+    frames are, so a failed request keeps that and says how much it
+    left out. ``log=True`` is the whole story of the run's API: each
+    request's line after everything its handler said, in the order they
+    were answered, pages and assets left out because they would bury
+    the handler lines."""
+    chatty = b"""
+def get(req):
+    for n in range(1, 41):
+        print(f'row {n}')
+    raise RuntimeError('too chatty')
+"""
+
+    def build(spec):
+        spec.serve("GET", "/", b"", {})
+        spec.serve("GET", "/api/scores?top=1", b"", {})
+        spec.serve("GET", "/api/chatty", b"", {})
+        return DriveReport(loaded=True)
+
+    ws, rt, driver = make_ws("long-diagnostic", build)
+    ws.files.fs.write("/workspace/app/api/chatty.py", chatty)
+    ws.commit()
     try:
-        shots = {"/workspace/app/screenshots/shot-1.png": b"\x89PNG one"}
-        assert rt.save_screenshots(shots) == tuple(shots)
-        assert ws.files.read("/workspace/app/screenshots/shot-1.png") == b"\x89PNG one"
-        for bad in (
-            "/workspace/app/index.html",
-            "/workspace/app/screenshots/../index.html",
-            "/workspace/app/screenshots/",
-        ):
-            # Checked before anything is written, so a good capture
-            # beside a bad one lands neither.
-            with pytest.raises(ValueError, match="not a screenshot path"):
-                rt.save_screenshots(
-                    {"/workspace/app/screenshots/ok.png": b"\x89PNG", bad: b"<p>no</p>"}
-                )
-        assert ws.files.read("/workspace/app/index.html") == INDEX
-        assert not ws.files.exists("/workspace/app/screenshots/ok.png")
+        result = rt.test_app([], log=True)
+        (failure,) = result.failed_requests
+        rows = failure.splitlines()
+        assert rows[:2] == ["GET api/chatty -> 500", "  [chatty:get] stdout:"]
+        assert rows[2].startswith("  … ") and rows[2].endswith(" lines …")
+        assert "  row 40" in rows
+        assert "  row 1" not in rows
+        assert rows[-1] == "  RuntimeError: too chatty"
+
+        log = result.log
+        assert log[0] == "GET api/scores?top=1 -> 200"
+        stdout, error, line = log[1:]
+        assert stdout.splitlines() == ["[chatty:get] stdout:"] + [
+            f"row {n}" for n in range(1, 41)
+        ]
+        assert error.startswith("[chatty:get] ERROR:")
+        assert error.endswith("RuntimeError: too chatty")
+        assert line == "GET api/chatty -> 500"
+        assert "GET api/scores?top=1 -> 200" in render_test_app(result)
     finally:
         ws.close()
 
 
 def test_the_request_is_test_apps_own_arguments():
-    """Plain data in, all of it reaching the spec: what a worker is
+    """Plain data in, all of it reaching the run: what a worker is
     sent and passes back in as ``runtime.test_app(**request)``."""
     import json
 
@@ -557,23 +467,28 @@ def test_the_request_is_test_apps_own_arguments():
             "actions": [{"read": "#out"}],
             "viewport": {"width": 640, "height": 480},
             "max_screenshots": 2,
+            "log": True,
             "load_timeout_ms": 4_000,
             "action_timeout_ms": 3_000,
             "assert_timeout_ms": 1_000,
             "settle_cap": 1.5,
         }
-        rt.test_app(**json.loads(json.dumps(request)))
+        result = rt.test_app(**json.loads(json.dumps(request)))
         (spec,) = driver.specs
         assert spec.actions == ({"read": "#out"},)
         assert (spec.width, spec.height) == (640, 480)
         assert spec.max_screenshots == 2
         assert (spec.load_timeout_ms, spec.action_timeout_ms) == (4_000, 3_000)
         assert (spec.assert_timeout_ms, spec.settle_cap_ms) == (1_000, 1_500)
+        assert result.log == ()  # asked for, and no request reached the api
     finally:
         ws.close()
 
 
 def test_a_result_round_trips_through_json():
+    """What a worker answers with is one JSON payload: the captures'
+    bytes travel in it, and the owner decodes a result equal to the
+    worker's, which renders the same."""
     import json
 
     from nontainer.apps import ActionResult, TestAppResult
@@ -582,18 +497,24 @@ def test_a_result_round_trips_through_json():
         ok=False,
         results=(
             ActionResult(0, {"click": "#go"}, ok=True),
-            ActionResult(1, {"assert": "x"}, ok=False, value="False", error="no"),
+            ActionResult(1, {"screenshot": True}, ok=True, value="capture 1"),
+            ActionResult(2, {"assert": "x"}, ok=False, value="False", error="no"),
         ),
         console=("[error] boom (x2)",),
         page_errors=("Error: boom",),
-        screenshots=("/workspace/app/screenshots/shot-1.png",),
+        captures=(
+            Capture("shot-1.png", b"\x89PNG\r\n\x1a\none"),
+            Capture("failure-2.png", b"\x89PNG\x00\xff"),
+        ),
         rejected=("/api/x -> 404: absolute path",),
         load_error=None,
         bound=(("db", "testdb"),),
-        failed_requests=("GET api/x -> 500",),
+        failed_requests=("GET api/x -> 500\n  [x:get] ERROR:\n  KeyError: 'x'",),
+        log=("[x:get] ERROR:\nKeyError: 'x'", "GET api/x -> 500"),
     )
     back = TestAppResult.from_dict(json.loads(json.dumps(result.to_dict())))
     assert back == result
+    assert back.captures[1].png == b"\x89PNG\x00\xff"
     assert render_test_app(back) == render_test_app(result)
     # A key a newer release adds is ignored; a missing one defaults.
     assert TestAppResult.from_dict({"ok": True, "later": 1}) == TestAppResult(ok=True)
@@ -612,16 +533,24 @@ def test_a_driver_that_raises_is_a_load_error_not_a_raise():
         ws.close()
 
 
-def test_the_request_log_is_flushed_whatever_the_driver_did():
+def test_the_requests_are_reported_whatever_the_driver_did():
+    """A driver that dies mid-run still made its requests, and what they
+    said is how the agent finds out what the app did: the failed one
+    and the run's log come back beside the load error."""
+
     def build(spec):
         spec.serve("GET", "/api/scores", b"", {})
+        spec.serve("GET", "/api/boom", b"", {})
         raise RuntimeError("and then it died")
 
-    ws, rt, driver = make_ws("flush", build)
+    ws, rt, driver = make_ws("driver-died", build)
     try:
-        rt.test_app([])
-        log = ws.files.fs.read("/workspace/app/logs/api.log").decode()
-        assert "GET /api/scores -> 200" in log
+        result = rt.test_app([], log=True)
+        assert result.load_error == "FakeDriver failed: and then it died"
+        (failure,) = result.failed_requests
+        assert failure.startswith("GET api/boom -> 500\n  [boom:get] stdout:")
+        assert result.log[0] == "GET api/scores -> 200"
+        assert result.log[-1] == "GET api/boom -> 500"
     finally:
         ws.close()
 

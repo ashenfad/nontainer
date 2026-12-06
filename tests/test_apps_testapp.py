@@ -1,7 +1,5 @@
 """test_app: headless app verification via Playwright, plus its action DSL."""
 
-import re
-
 import pytest
 
 from nontainer import Workspace
@@ -99,10 +97,9 @@ def test_readonly_handlers_refuse_the_pages_writes_and_keep_the_runs_own(
     chromium_available,
 ):
     """Under AppsConfig.readonly_handlers the page's POST is refused
-    like any request's: the run names the failed request, the cache is
-    untouched, and api.log says why. The run's own output is the
-    runtime's, not a handler's, so its screenshot and request log are
-    still written."""
+    like any request's: the run names the failed request with the
+    handler's log saying why, and the cache is untouched. The run's own
+    capture is data, not a write, so it comes back as ever."""
     from nontainer.apps import AppsConfig
 
     ws = Workspace(KvgitProvider.open(None, session="s1"))
@@ -116,26 +113,85 @@ def test_readonly_handlers_refuse_the_pages_writes_and_keep_the_runs_own(
         result = rt.test_app(
             [{"type": ["#name", "carol"]}, {"click": "#add"}, {"screenshot": True}]
         )
-        assert "POST api/scores -> 500" in result.failed_requests
+        (failed,) = result.failed_requests
+        assert failed.startswith("POST api/scores -> 500\n")
+        assert "whatever the verb" in failed
         assert ws.cache["scores"] == ["alice", "bob"]
-        assert len(result.screenshots) == 1
-        assert ws.files.fs.exists(result.screenshots[0])
-        log = ws.files.fs.read("/workspace/app/logs/api.log").decode()
-        assert "POST /api/scores -> 500" in log
-        assert "whatever the verb" in log
+        assert len(result.captures) == 1
     finally:
         ws.close()
 
 
-def test_run_flushes_the_request_log(app_ws):
-    """Read-only request lines buffer so a page's GET can't cost the
-    next POST its rollback; the end of a run is where they go out,
-    because reading the log is the agent's next move."""
+def test_a_run_writes_nothing_to_the_workspace(app_ws):
+    """Captures and the log come back in the result, so a committed
+    session stays clean after a run that calls the api and takes a
+    screenshot: nothing for a forked call to land over, nothing in
+    history."""
     ws, rt = app_ws
-    result = rt.test_app([{"read": "#status"}])
+    result = rt.test_app([{"read": "#status"}, {"screenshot": True}], log=True)
     assert result.ok, render_test_app(result)
-    log = ws.files.fs.read("/workspace/app/logs/api.log").decode()
-    assert "GET /api/scores -> 200" in log
+    assert not ws.uncommitted
+    assert not ws.files.fs.exists("/workspace/app/screenshots")
+    assert not ws.files.fs.exists("/workspace/app/logs")
+
+
+def test_a_failed_request_carries_its_handlers_log(app_ws):
+    """The traceback is what the agent would go looking for, so it rides
+    under the failed request, prints and all."""
+    ws, rt = app_ws
+    ws.files.fs.write(
+        "/workspace/app/api/bad.py",
+        b"def get(req):\n    print('checking')\n    return [][0]\n",
+    )
+    result = rt.test_app([{"eval": "fetch('api/bad').then(r => r.status)"}])
+    (failed,) = result.failed_requests
+    lines = failed.splitlines()
+    assert lines[0] == "GET api/bad -> 500"
+    assert all(line.startswith("  ") for line in lines[1:])
+    assert "  checking" in lines and "  IndexError: list index out of range" in lines
+    assert result.log is None
+    assert "[run log]" not in render_test_app(result)
+
+
+def test_a_repeated_failure_is_listed_once_with_its_count(app_ws):
+    """A page that keeps calling a broken endpoint gets one entry, not
+    a traceback per call: each traceback names its own execution, so
+    the request line is what makes a repeat."""
+    ws, rt = app_ws
+    ws.files.fs.write("/workspace/app/api/bad.py", b"def get(req):\n    return [][0]\n")
+    poll = "Promise.all([1, 2, 3].map(() => fetch('api/bad'))).then(() => 1)"
+    result = rt.test_app([{"eval": poll}])
+    (failed,) = result.failed_requests
+    assert failed.startswith("GET api/bad -> 500 (x3)\n")
+    assert failed.count("IndexError") == 1
+
+
+def test_a_long_diagnostic_keeps_its_end(app_ws):
+    """A deep traceback is cut to its first line and its last rows,
+    where the error and the app's own frames are."""
+    from nontainer.apps.testapp import _failure
+
+    said = ("\n".join(f"row {i}" for i in range(40)),)
+    lines = _failure("GET api/x -> 500", said).splitlines()
+    assert lines[:3] == ["GET api/x -> 500", "  row 0", "  … 26 lines …"]
+    assert lines[-1] == "  row 39" and len(lines) == 16
+
+
+def test_log_true_returns_the_runs_whole_log(app_ws):
+    """Every api request the page made, in order, after what its handler
+    said: what tells the agent whether a fetch reached the backend."""
+    ws, rt = app_ws
+    result = rt.test_app(
+        [{"type": ["#name", "carol"]}, {"click": "#add"}, {"read": "#status"}],
+        log=True,
+    )
+    assert result.ok, render_test_app(result)
+    assert result.log == (
+        "GET api/scores -> 200",
+        "POST api/scores -> 200",
+        "GET api/scores -> 200",
+    )
+    assert "[run log]\nGET api/scores -> 200" in render_test_app(result)
 
 
 def test_assert_failure_fails_run(app_ws):
@@ -145,15 +201,16 @@ def test_assert_failure_fails_run(app_ws):
     assert result.results[0].error == "assertion is falsy"
 
 
-def test_screenshot_written_to_workspace(app_ws):
+def test_a_screenshot_comes_back_in_the_result(app_ws):
     ws, rt = app_ws
     result = rt.test_app([{"screenshot": True}])
     assert result.ok, render_test_app(result)
-    path = result.screenshots[0]
-    png = ws.files.fs.read(path)
-    assert png[:8] == b"\x89PNG\r\n\x1a\n"
+    (capture,) = result.captures
+    assert capture.png[:8] == b"\x89PNG\r\n\x1a\n"
+    assert result.results[0].value == "capture 1"
     rendered = render_test_app(result)
-    assert path in rendered  # paths in observations, never bytes
+    assert "captures: capture 1 (one image)" in rendered
+    assert capture.name not in rendered  # numbers in observations, never bytes
 
 
 def test_screenshot_cap_soft_skips(app_ws):
@@ -165,7 +222,7 @@ def test_screenshot_cap_soft_skips(app_ws):
         max_screenshots=1,
     )
     assert result.ok, render_test_app(result)
-    assert len(result.screenshots) == 1
+    assert len(result.captures) == 1
     skipped = result.results[1]
     assert skipped.ok and "cap" in (skipped.error or "")
     assert result.results[2].value == "Scores"  # ran despite the cap
@@ -179,9 +236,9 @@ def _png_size(png: bytes) -> tuple[int, int]:
 
 
 def test_screenshots_in_a_grid_come_back_as_one_image(app_ws):
-    """Frames sharing a grid are tiled into one captioned image at one
-    path, as wide as the viewport; a plain screenshot beside them is
-    its own image as before."""
+    """Frames sharing a grid are tiled into one captioned image, as wide
+    as the viewport, which each of its frames' actions names; a plain
+    screenshot beside them is its own image."""
     ws, rt = app_ws
     result = rt.test_app(
         [
@@ -192,14 +249,14 @@ def test_screenshots_in_a_grid_come_back_as_one_image(app_ws):
         ]
     )
     assert result.ok, render_test_app(result)
-    grid, plain = result.screenshots
-    assert re.search(r"/\d{8}-\d{6}-\d{3}-[0-9a-f]{4}-grid-states-1\.png$", grid)
-    assert result.results[0].value == result.results[2].value == grid
-    assert result.results[3].value == plain
+    grid, plain = result.captures
+    assert (grid.name, plain.name) == ("grid-states-1.png", "shot-2.png")
+    assert result.results[0].value == result.results[2].value == "capture 1"
+    assert result.results[3].value == "capture 2"
     # two frames: two columns of (1280 - 4) // 2 = 638px, 399px tall at
     # the viewport's 1280x800 proportions, plus a 30px caption
-    assert _png_size(ws.files.fs.read(grid)) == (1280, 399 + 30)
-    assert _png_size(ws.files.fs.read(plain)) == (1280, 800)
+    assert _png_size(grid.png) == (1280, 399 + 30)
+    assert _png_size(plain.png) == (1280, 800)
 
 
 def test_a_grid_takes_one_slot_of_the_cap(app_ws):
@@ -209,7 +266,7 @@ def test_a_grid_takes_one_slot_of_the_cap(app_ws):
         max_screenshots=1,
     )
     assert result.ok, render_test_app(result)
-    assert len(result.screenshots) == 1  # the grid, holding three frames
+    assert len(result.captures) == 1  # the grid, holding three frames
     assert all(r.error is None for r in result.results[:3])
     assert "cap (1) reached" in (result.results[3].error or "")
 
@@ -222,7 +279,7 @@ def test_a_grid_holds_twelve_frames_and_skips_the_rest(app_ws):
     assert result.results[12].ok
     assert "already holds 12 frames" in result.results[12].error
     # twelve frames tile four columns wide and three rows deep
-    width, height = _png_size(ws.files.fs.read(result.screenshots[0]))
+    width, height = _png_size(result.captures[0].png)
     tile_h = round((1280 - 3 * 4) // 4 * 800 / 1280)
     assert (width, height) == (1280, 3 * (tile_h + 30) + 2 * 4)
 
@@ -238,9 +295,9 @@ def test_a_run_that_fails_still_returns_its_grid(app_ws):
         assert_timeout_ms=200,
     )
     assert not result.ok
-    grid = result.results[0].value
-    assert grid in result.screenshots
-    assert _png_size(ws.files.fs.read(grid)) == (1280, 800 + 30)
+    assert result.results[0].value == "capture 1"
+    (grid,) = result.captures
+    assert _png_size(grid.png) == (1280, 800 + 30)
 
 
 def test_a_grid_is_tiled_after_its_runs_context_closes(app_ws, monkeypatch):
@@ -623,29 +680,32 @@ def test_agno_test_app_tool_returns_images(app_ws):
     )
     assert "PASS" in out.content
     assert out.images and out.images[0].content[:8] == b"\x89PNG\r\n\x1a\n"
-    # and the file artifact persists in the workspace too, named for its run
-    names = ws.files.fs.list("/workspace/app/screenshots")
-    assert [n for n in names if n.endswith("-shot-1.png")]
+    assert not ws.files.fs.exists("/workspace/app/screenshots")
 
 
-def test_a_later_run_keeps_an_earlier_runs_capture(app_ws):
-    """Each run names its captures for itself: a second run no longer
-    writes over the first's ``shot-1.png``, so a path an earlier
-    observation (or a transcript) quotes still shows that capture."""
+def test_the_toolset_returns_the_captures_as_images_in_order(app_ws):
+    """The text numbers the captures and the images come in the same
+    order, whatever the model's vision: a host shows them either way."""
+    from nontainer.adapters.tools import Toolset
+
     ws, rt = app_ws
-    first = rt.test_app([{"screenshot": True}])
-    second = rt.test_app([{"screenshot": True}])
-    (a,), (b,) = first.screenshots, second.screenshots
-    assert a != b
-    assert a.endswith("-shot-1.png") and b.endswith("-shot-1.png")
-    assert ws.files.exists(a) and ws.files.exists(b)
+    for vision in (True, False):
+        out = Toolset(ws, apps=rt, vision=vision).test_app(
+            [{"screenshot": True}, {"read": "#title"}, {"screenshot": True}],
+            log="true",
+        )
+        assert not out.is_error, out.text
+        assert [i.format for i in out.images] == ["png", "png"]
+        assert all(i.data.startswith(b"\x89PNG") for i in out.images)
+        assert "captures: capture 1 to capture 2" in out.text
+        assert "[run log]" in out.text
 
 
-def test_agno_vision_false_keeps_screenshots_path_only(app_ws):
+def test_agno_vision_false_keeps_the_captures_from_the_model(app_ws):
     """A text-only model must not receive image media (providers 400
     the NEXT call: 'no endpoints support image input' — the glm-5.2
     lesson). vision=False drops the attachment and the view_image tool;
-    screenshots still land in the workspace."""
+    the text still says what was captured."""
     pytest.importorskip("agno")
     from nontainer.adapters.agno import WorkspaceTools
 
@@ -656,9 +716,8 @@ def test_agno_vision_false_keeps_screenshots_path_only(app_ws):
     out = tk.functions["test_app"].entrypoint(actions=[{"screenshot": True}])
     assert "PASS" in out.content
     assert not out.images
-    assert "/workspace/app/screenshots/" in out.content  # the path still rides the text
-    names = ws.files.fs.list("/workspace/app/screenshots")
-    assert [n for n in names if n.endswith("-shot-1.png")]
+    assert "captures: capture 1 (one image)" in out.content
+    assert "the image in the next message" not in out.content
 
 
 def test_agno_test_app_tool_sizes_the_viewport_and_refuses_a_bad_one(app_ws):
@@ -1225,8 +1284,8 @@ def test_a_failed_action_captures_the_page(chromium_available):
             [{"click": "#nope"}, {"screenshot": True}], action_timeout_ms=MISS_MS
         )
         assert not result.ok
-        assert result.screenshots, "no screenshot at the moment of failure"
-        assert "page at failure:" in result.results[0].error
+        assert result.captures, "no screenshot at the moment of failure"
+        assert "page at failure: capture 1" in result.results[0].error
     finally:
         ws.close()
 

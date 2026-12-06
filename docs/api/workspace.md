@@ -48,9 +48,9 @@ root.
 work: scratch under `/tmp`, a library's cache, whatever a session writes
 elsewhere in the filesystem. No ws-git status lists it, no commit or
 merge takes it, no diff (and so no delegate's answer) names it; it is
-still written and kept for the session to read back. The app runtime's
-authoring output (`<root>/app/logs`, `<root>/app/screenshots`) is
-treated the same way, and so is whatever `ignore` names: the
+still written and kept for the session to read back. The authoring
+output older versions of the app runtime wrote (`<root>/app/logs`,
+`<root>/app/screenshots`) is treated the same way, and so is whatever `ignore` names: the
 embedder's `.gitignore`, a subset of its syntax matched against paths
 relative to the root:
 

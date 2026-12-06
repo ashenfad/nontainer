@@ -1,8 +1,8 @@
 """Paths that are never work.
 
 Three kinds: anything outside the workspace root (scratch under /tmp, a
-library's cache), the authoring output the app runtime writes beside an
-app (handler logs, test_app captures), and whatever the embedder's
+library's cache), the authoring output older app runtimes wrote beside
+an app (handler logs, test_app captures), and whatever the embedder's
 ``ignore=`` patterns name. They stay on their own branch, and nothing
 that decides what a session's work IS sees them: ws-git status and
 commits, the uncommitted check, diffs, merges, cherry-picks and
