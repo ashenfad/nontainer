@@ -163,19 +163,41 @@ class KvDocument(Generic[S, B]):
         raws = {keys[k]: raw for k, raw in found.items() if raw is not None}
         if self._blobs is None:
             return {i: self._load(raw) for i, raw in raws.items()}
-        wanted = {
-            i: self._blob_keys(i, self._blobs.count(raw)) for i, raw in raws.items()
-        }
-        blob_keys = [k for ks in wanted.values() for k in ks]
-        blobs = self._kv.get_many(blob_keys) if blob_keys else {}
+        return self._with_blobs(raws)
+
+    def _with_blobs(self, raws: dict[str, bytes]) -> dict[str, B]:
+        """The bodies read as ``raws``, each with its blobs, or left out
+        once gone. A body is read again after its blobs, in calls of
+        their own so the reads come in that order, and its blobs are
+        kept only when the body is still the bytes read before them: a
+        body forgotten and replaced under the same id in between would
+        otherwise lend its text to the new body's blobs. A replaced body
+        is read again with its own blobs, up to :data:`CHANGE_ATTEMPTS`
+        times."""
+        assert self._blobs is not None
         out: dict[str, B] = {}
-        for body_id, raw in raws.items():
-            held = [blobs.get(k) for k in wanted[body_id]]
-            # Blobs are written and removed with their body, so one
-            # missing means the body went between the two reads.
-            if any(blob is None for blob in held):
-                continue
-            out[body_id] = self._blobs.attach(self._load(raw), held)  # type: ignore[arg-type]
+        for _ in range(CHANGE_ATTEMPTS):
+            wanted = {
+                i: self._blob_keys(i, self._blobs.count(raw)) for i, raw in raws.items()
+            }
+            blob_keys = [k for ks in wanted.values() for k in ks]
+            blobs = self._kv.get_many(blob_keys) if blob_keys else {}
+            again = self._kv.get_many([self._body_key(i) for i in raws])
+            changed: dict[str, bytes] = {}
+            for body_id, raw in raws.items():
+                now = again.get(self._body_key(body_id))
+                if now is None:
+                    continue  # removed since it was read
+                if now != raw:
+                    changed[body_id] = now
+                    continue
+                held = [blobs.get(k) for k in wanted[body_id]]
+                if any(blob is None for blob in held):
+                    continue
+                out[body_id] = self._blobs.attach(self._load(raw), held)  # type: ignore[arg-type]
+            if not changed:
+                break
+            raws = changed
         return out
 
     def change(self, decide: Decide) -> Any:
