@@ -2168,6 +2168,34 @@ def test_on_answer_may_be_set_later_and_hears_a_failure_too(parent, store):
     assert heard == ["failed"]
 
 
+def test_ask_with_wait_returns_once_on_answer_has_returned(parent, store, monkeypatch):
+    """The answer is recorded before ``on_answer`` hears it, and a wait
+    that polls the ledger sees it then; the wait still ends only with
+    the run, so the hook has run by the time ``ask`` returns."""
+    monkeypatch.setattr("nontainer.sessions.POLL", 0.01)
+    entered, release = threading.Event(), threading.Event()
+
+    def on_answer(name, answer):
+        entered.set()
+        release.wait(10)
+
+    got = []
+    with Sessions(parent, Echo(), on_answer=on_answer) as sessions:
+        asker = threading.Thread(
+            target=lambda: got.append(sessions.ask("go", wait=True)), daemon=True
+        )
+        asker.start()
+        try:
+            assert entered.wait(10)
+            asker.join(0.3)
+            held = asker.is_alive()
+        finally:
+            release.set()
+        asker.join(10)
+        assert [str(a) for a in got] == ["answering go"]
+        assert held, "ask returned while on_answer was still running"
+
+
 def test_on_answer_is_not_called_for_a_cancelled_job(parent, store):
     """A cancelled job's answer is discarded, so it is not news."""
     release = threading.Event()

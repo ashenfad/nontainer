@@ -69,7 +69,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from functools import partial
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, get_args
 
 from .errors import (
     BranchExpired,
@@ -92,6 +92,7 @@ from .ledger import (
 from .protocol import (
     SESSION_ID_RE,
     Answer,
+    AnswerStatus,
     Ask,
     AsyncSessionRunner,
     Job,
@@ -115,6 +116,11 @@ SEPARATOR = "."
 #: How many names to try before giving up. Each miss appends a numeric
 #: suffix, so this bounds the suffix too.
 _MINT_TRIES = 8
+
+#: The job statuses a run's own landing writes: what its answer came to.
+#: Not ``cancelled`` or ``orphaned``, which are written over a run that
+#: may still be going, nor ``expired``.
+_LANDED = frozenset(get_args(AnswerStatus))
 
 #: The helpers open over each workspace, oldest first, so a host
 #: object built for a world can find the one it delegates through
@@ -2060,18 +2066,48 @@ class Sessions:
             "once it has stopped (sessions list shows when)"
         )
 
+    def _ending(self, name: str, row: JobRow | None) -> Future | None:
+        """The future of this helper's run whose answer ``row`` shows
+        landed, while that run has yet to end; ``None`` when there is
+        none to wait for.
+
+        A run records its answer and then still tells ``on_answer`` and
+        gives up its branch. A wait that ended at the record would hand
+        back an answer whose run is still in flight, which a close on
+        the loop then refuses. Never for a cancelled or orphaned job: a
+        sync runner cannot be stopped, and a wait on one must end with
+        the cancel rather than with the runner. Never on a thread of
+        this helper's either (``on_answer`` itself, say), which may be
+        the very run it would wait on."""
+        if row is None or row.job.status not in _LANDED:
+            return None
+        if getattr(self._worker, "active", False):
+            return None
+        with self._lock:
+            future = self._futures.get(name)
+            token = self._future_tokens.get(name)
+        if future is None or future.done() or token is None:
+            return None
+        return future if self._run_id(token) == row.run else None
+
     def _wait_job(self, name: str) -> Answer:
         """Block until job ``name`` stops running, through every run that
         goes on with it, and return its answer. The ledger is brought up
         to date on every look: a run in another process whose lease
         lapses is reported orphaned only by a reconcile, and nothing
-        else may come along to make one."""
+        else may come along to make one. An answer this helper's own run
+        landed is returned once that run has ended, ``on_answer``
+        included."""
         while True:
             self._reconcile()
             rows = self._ledger.rows()
             row = rows.get(name)
             if row is None or row.job.status != "running":
-                return self.result(name)
+                ending = self._ending(name, row)
+                if ending is None:
+                    return self.result(name)
+                concurrent.futures.wait([ending])
+                continue  # a resume from on_answer goes on with the job
             with self._lock:
                 future = self._futures.get(name)
             if future is not None and not future.done():
@@ -2093,7 +2129,12 @@ class Sessions:
             self._reconcile()
             row = self._ledger.rows().get(name)
             if row is None or row.job.status != "running":
-                return self.result(name)
+                ending = self._ending(name, row)
+                if ending is None:
+                    return self.result(name)
+                # asyncio.wait, so a cancel of this wait leaves the run be
+                await asyncio.wait({asyncio.wrap_future(ending)})
+                continue  # a resume from on_answer goes on with the job
             with self._lock:
                 future = self._futures.get(name)
             if future is not None and not future.done():
