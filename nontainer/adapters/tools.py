@@ -463,7 +463,10 @@ def _cwd_note(ended: str | None, cwd: str | None, root: str) -> str:
     started = posixpath.normpath(posixpath.join(root, cwd or root))
     if ended == started:
         return ""
-    return f"\n[cwd isn't kept between calls: the next one starts at {root}]"
+    return (
+        f"\n[cwd isn't kept between calls: the next one starts at {root}"
+        " unless it passes `cwd`]"
+    )
 
 
 def _object(properties: dict[str, Any], required: list[str]) -> dict[str, Any]:

@@ -168,7 +168,8 @@ def test_a_tool_call_that_ends_elsewhere_says_the_cwd_is_not_kept(ws):
     toolset = Toolset(ws, calls="fork", tools="split")
     moved = toolset.terminal("cd app && ls")
     assert (
-        "cwd isn't kept between calls: the next one starts at /workspace" in moved.text
+        "[cwd isn't kept between calls: the next one starts at /workspace"
+        " unless it passes `cwd`]" in moved.text
     )
     assert not moved.is_error
     stayed = toolset.terminal("ls", cwd="app")

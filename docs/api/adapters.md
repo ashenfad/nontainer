@@ -92,7 +92,8 @@ learns the same from `text`.
 **Every `terminal` and `run_python` call starts at the workspace root**,
 or in the directory its `cwd` argument names, and a `cd` in it lasts for
 that call only (`ws.terminal(cwd=)`). A call that ends somewhere else
-says so in its result: the next one starts at the root again.
+says so in its result: the next one starts at the root again unless it
+passes `cwd`.
 
 `run_python`'s description here does not teach the `ui = {...}`
 convention, because that note promises the artifacts display beside the
