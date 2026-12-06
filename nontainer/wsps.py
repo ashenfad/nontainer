@@ -211,6 +211,8 @@ def _out(table: CallTable, args: list[str]) -> tuple[str, int]:
 
 
 def _state(call: Call) -> str:
+    if call.running and call.landing:
+        return "landing"
     if call.running and call.kill_requested:
         return "stopping"
     if call.state == "done" and call.error:

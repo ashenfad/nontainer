@@ -154,7 +154,11 @@ ws-ps out ID                 the result read for a call
   (`beat_every`); a call whose lease lapsed (`orphan_after`) is marked
   `lost`, and the session's agent is told in a note in its shared inbox
   that names the scratch session holding the call's work. A forked call
-  found lost lands nothing when it ends, and keeps its scratch session.
+  claims its landing in the same compare-and-swap that checks it still
+  holds its lease: one found lost before the claim lands nothing and
+  keeps its scratch session, and a loss found after it says the change
+  may have landed, and gives way to the owner's own record of the end.
+  A kill is too late once the landing is claimed.
   Each change is a compare-and-swap on one key: about 1 ms a call in
   place on a disk store, 2 to 4 ms forked.
 - The newest `keep` (100) finished calls are kept, and every call whose

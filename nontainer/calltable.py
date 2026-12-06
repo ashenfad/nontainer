@@ -136,13 +136,18 @@ class Call:
     :meth:`CallTable.sweep` deletes it."""
 
     owner: str = ""
-    """The table running it, while it runs."""
+    """The table that runs it, or ran it."""
 
     beat: float = 0.0
     """When its owner last renewed its lease, unix epoch seconds."""
 
     kill_requested: bool = False
     """Whether a kill was asked for while it ran."""
+
+    landing: bool = False
+    """Whether its owner claimed the landing of its change (a forked call
+    at its end): from then on a kill is too late, and a loss found
+    afterwards can't say whether the change landed."""
 
     noted: bool = False
     """For a ``lost`` call: whether the session's agent was told."""
@@ -526,9 +531,12 @@ class CallTable:
 
         def end(rows: CallRows, read: Any) -> Any:
             row = rows.calls.get(live.id)
-            if row is None or row.owner != self._owner or not row.running:
-                # Marked lost by another table (or forgotten): what it
-                # says stands.
+            claimed = row is not None and row.state == "lost" and row.landing
+            if row is None or row.owner != self._owner or not (row.running or claimed):
+                # Marked lost by another table before its landing was
+                # claimed (or forgotten): what it says stands. A loss
+                # found after the claim couldn't say how the call ended,
+                # so the owner's word on that replaces it.
                 return None, {}, set()
             rows.calls[live.id] = replace(
                 row,
@@ -537,7 +545,6 @@ class CallTable:
                 error=error,
                 commit=commit,
                 fork=kept if state == "kept" else None,
-                owner="",
             )
             trimmed = self._trim(rows)
             # A row trimmed as it finishes (keep=0) takes no output with
@@ -561,12 +568,24 @@ class CallTable:
         self._records.change(move)
 
     def _verdict(self, call_id: str) -> Verdict:
+        """Whether a forked call's change lands. On a shared table the
+        landing is claimed in the same compare-and-swap that checks the
+        row is still running and this table's, so a loss and a kill are
+        decided either before it (and the change does not land) or after
+        it (and they know the change may have)."""
         if not self.shared:
             return "land"
-        row = self._records.rows().calls.get(call_id)
-        if row is None or row.owner != self._owner or not row.running:
-            return "keep"
-        return "drop" if row.kill_requested else "land"
+
+        def claim(rows: CallRows, read: Any) -> Any:
+            row = rows.calls.get(call_id)
+            if row is None or row.owner != self._owner or not row.running:
+                return "keep", {}, set()
+            if row.kill_requested:
+                return "drop", {}, set()
+            rows.calls[call_id] = replace(row, landing=True)
+            return "land", {}, set()
+
+        return self._records.change(claim)
 
     def _trim(self, rows: CallRows) -> set[str]:
         """Forget the oldest finished calls past :attr:`keep`; the ids
@@ -629,7 +648,7 @@ class CallTable:
             row = rows.calls.get(call_id)
             if row is None:
                 raise KeyError(_unknown(call_id))
-            if not row.running:
+            if not row.running or row.landing:
                 return False, {}, set()
             if not row.kill_requested:
                 rows.calls[call_id] = replace(row, kill_requested=True)
@@ -721,7 +740,7 @@ class CallTable:
         for call_id, call in rows.calls.items():
             if self._lapsed(call, now):
                 rows.calls[call_id] = replace(
-                    call, state="lost", finished=now, owner="", error=True
+                    call, state="lost", finished=now, error=True
                 )
         return any(c.state == "lost" and not c.noted for c in rows.calls.values())
 
@@ -796,7 +815,8 @@ class CallTable:
             self._beaten = time.time()
             self._watcher = threading.Thread(
                 target=_watch_while_running,
-                args=(weakref.ref(self), self._poll_every),
+                # Often enough to renew leases on time, too.
+                args=(weakref.ref(self), min(self._poll_every, self._beat_every)),
                 name="nontainer-calls",
                 daemon=True,
             )
@@ -846,12 +866,19 @@ def _unknown(call_id: str) -> str:
 
 
 def _lost_text(call: Call) -> str:
-    where = (
-        f" Nothing it did was applied to the workspace; anything it did is on "
-        f"session {call.fork} (ws-git diff {call.fork} shows it)."
-        if call.fork
-        else " Whatever it wrote before then may be partly in the workspace."
-    )
+    if call.landing:
+        where = (
+            " It was landing its change by then, so the change may already be "
+            "in the workspace (ws-git log shows it); if it is not, it is on "
+            f"session {call.fork}."
+        )
+    elif call.fork:
+        where = (
+            " Nothing it did was applied to the workspace; anything it did is on "
+            f"session {call.fork} (ws-git diff {call.fork} shows it)."
+        )
+    else:
+        where = " Whatever it wrote before then may be partly in the workspace."
     return (
         f"Call {call.id} ({call.tool}: {call.summary}) was lost: the process "
         "running it ended, or stopped renewing its hold on the call, before it "
