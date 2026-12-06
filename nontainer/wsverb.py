@@ -115,13 +115,25 @@ def spec_of(cmd: Any) -> FerrySpec | None:
 
 #: The guest shell function, one per registered verb, prepended to
 #: every dud exec. Calls home over ``dud-hostcall`` with the verb name
-#: and the guest cwd first; a tiny python3 split (present in every
-#: guest — stdlib can't be withheld) writes any captured files,
-#: separates the triple onto the real streams, and exits with the
-#: verb's code. ``type ws-git`` shows a function (fine); sudo/env -i
-#: drop it (acceptable — the rung, not the verb).
+#: and the guest cwd first, and holds the answer until the call has
+#: returned. The shell then re-enters its working directory
+#: (:data:`REENTER`), and only after that does a tiny python3 split
+#: (present in every guest — stdlib can't be withheld) write any
+#: captured files, separate the triple onto the real streams, and exit
+#: with the verb's code. Started alongside the hostcall as a pipe
+#: stage, python3 raced the harvest that replaces the workspace mount
+#: and could start in a directory that no longer exists. When
+#: ``dud-hostcall`` itself fails, its own message is already on
+#: stderr and the function returns its exit code. ``type ws-git``
+#: shows a function (fine); sudo/env -i drop it (acceptable — the
+#: rung, not the verb).
 SHELL_TEMPLATE = """{verb}() {{
-  dud-hostcall {object} run {verb} "$PWD" "$@" | python3 -c '
+  __nt_ws_reenter
+  local __nt_answer __nt_rc=0
+  __nt_answer=$(dud-hostcall {object} run {verb} "$PWD" "$@") || __nt_rc=$?
+  __nt_ws_reenter
+  [ "$__nt_rc" -eq 0 ] || return "$__nt_rc"
+  printf '%s' "$__nt_answer" | python3 -c '
 import base64, json, os, sys
 t = json.loads(sys.stdin.read())
 for p, b in t.get("files", {{}}).items():
@@ -137,10 +149,37 @@ sys.exit(t["exit_code"])
 }}
 """
 
+#: The guest helper every verb function calls before and after its
+#: hostcall: re-enter the working directory by name.
+#:
+#: A verb's hostcall harvests the guest tree before the verb runs, and
+#: on the VM rungs that harvest folds the overlay and mounts a fresh
+#: one over the workspace. A process whose cwd was inside the
+#: workspace is left on the old, detached mount: every relative path
+#: there fails with ENOENT, and python3 (``dud-hostcall`` included)
+#: cannot start, because its startup needs ``getcwd``. ``$PWD`` still
+#: names the right directory, so a ``cd`` to it lands on the live
+#: mount. ``[ . -ef "$PWD" ]`` makes the helper a no-op when nothing
+#: moved, and OLDPWD is put back, so ``cd -`` keeps the meaning the
+#: script gave it.
+#:
+#: A function can only move the shell it runs in. A verb run as a
+#: pipeline stage or in a subshell heals that subshell, and the shell
+#: that started it stays on the old mount until it runs a verb itself
+#: or changes directory.
+REENTER = """__nt_ws_reenter() {
+  [ . -ef "$PWD" ] && return 0
+  local __nt_old=${OLDPWD-} __nt_had=${OLDPWD+1}
+  builtin cd -- "$PWD" 2>/dev/null || return 0
+  if [ -n "$__nt_had" ]; then OLDPWD=$__nt_old; else unset OLDPWD; fi
+}
+"""
+
 
 def shell_functions(commands: Mapping[str, Any]) -> str:
     """The guest shell functions for every framework ``ws-*`` verb in a
-    live command registry, in name order.
+    live command registry, in name order, behind the :data:`REENTER`
+    helper they share (absent too when no verb is registered).
 
     Read per exec, so a registration made after the executor opened
     (``enable_apps`` on a live workspace, a fork's rebind) takes effect
@@ -152,7 +191,7 @@ def shell_functions(commands: Mapping[str, Any]) -> str:
     for name in sorted(commands):
         if spec_of(commands[name]) is not None:
             out.append(SHELL_TEMPLATE.format(verb=name, object=DUD_OBJECT))
-    return "".join(out)
+    return REENTER + "".join(out) if out else ""
 
 
 def _guest_ctx(args: list[str], cwd: str, captured: dict[str, bytes]) -> Any:
