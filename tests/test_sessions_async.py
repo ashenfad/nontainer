@@ -96,6 +96,36 @@ def test_an_async_runner_runs_on_the_loop_and_aask_awaits_its_answer(parent, sto
     asyncio.run(main())
 
 
+def test_aask_returns_once_its_run_is_over_and_a_close_on_the_loop_finds_none(
+    parent, store, monkeypatch
+):
+    """A run records its answer and then still has to end: tell
+    ``on_answer`` and give up its branch. An awaited ask that returned
+    in that gap left the run in flight, and leaving a ``with`` block on
+    the loop (a plain close) then refused. Here ``on_answer`` holds the
+    gap open while the waiter polls the ledger many times."""
+    monkeypatch.setattr("nontainer.sessions.POLL", 0.01)
+    entered, release = threading.Event(), threading.Event()
+
+    def on_answer(name, answer):
+        entered.set()
+        release.wait(10)
+
+    async def main():
+        with Sessions(parent, Writing(store), on_answer=on_answer) as sessions:
+            ask = asyncio.ensure_future(sessions.aask("api.py", wait=True))
+            try:
+                assert await asyncio.to_thread(entered.wait, 10)
+                done, _ = await asyncio.wait({ask}, timeout=0.3)
+                held = not done
+            finally:
+                release.set()
+            assert (await ask).text == "did api.py"
+            assert held, "the ask returned while its run was still ending"
+
+    asyncio.run(main())
+
+
 def test_max_workers_bounds_the_runs_in_flight(parent, store):
     async def main():
         gate = asyncio.Event()
