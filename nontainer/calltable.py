@@ -301,6 +301,7 @@ class LiveCall:
         self._runtime: Runtime | None = None
         self._killed = False
         self._landing = False
+        self._released = False
         self._done = threading.Event()
         self._lock = threading.Lock()
 
@@ -318,24 +319,41 @@ class LiveCall:
         kill that came first interrupts it at once."""
         with self._lock:
             self._runtime = runtime
-            killed = self._killed
-        if killed:
-            runtime.interrupt()
+            if self._killed:
+                runtime.interrupt()
+
+    def release(self) -> None:
+        """The call's work has returned on a runtime other calls run on
+        (a call run in place): nothing interrupts that runtime for this
+        call from now on, since the next call may already be running
+        there, and a kill comes too late. Called before the next call
+        can start."""
+        with self._lock:
+            self._released = True
+            self._runtime = None
 
     def kill(self) -> bool:
         """Stop the call: interrupt it, and see that a forked one lands
-        nothing. False once it has ended or begun to land."""
+        nothing. False once it has ended, begun to land, or let go of a
+        runtime it shared."""
         with self._lock:
-            if self._landing or self._done.is_set():
+            if self._landing or self._released or self._done.is_set():
                 return False
             self._killed = True
-            runtime = self._runtime
-        if runtime is not None:
-            runtime.interrupt()
+            # Under the lock, so a release can't hand the runtime to the
+            # next call between this check and the interrupt.
+            if self._runtime is not None:
+                self._runtime.interrupt()
         # A call not yet in its sandbox is not touched by an interrupt:
         # the table keeps interrupting until the call ends.
         self.table._watch()
         return True
+
+    def _interrupt_again(self) -> None:
+        """Interrupt a killed call that is still bound to its runtime."""
+        with self._lock:
+            if self._killed and not self._done.is_set() and self._runtime is not None:
+                self._runtime.interrupt()
 
     def decide(self) -> Verdict:
         """At the end of a forked call: ``"land"`` its change, ``"drop"``
@@ -521,7 +539,11 @@ class CallTable:
                 fork=kept if state == "kept" else None,
                 owner="",
             )
-            return None, {live.id: text}, self._trim(rows)
+            trimmed = self._trim(rows)
+            # A row trimmed as it finishes (keep=0) takes no output with
+            # it: an output no row names would never be removed.
+            added = {} if live.id in trimmed else {live.id: text}
+            return None, added, trimmed
 
         self._records.change(end)
 
@@ -798,8 +820,7 @@ class CallTable:
                 self._renew(now)
                 self._beaten = now
         for call in live:
-            if call.killed and not call.done and call._runtime is not None:
-                call._runtime.interrupt()
+            call._interrupt_again()
         return True
 
 
