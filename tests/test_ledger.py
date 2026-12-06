@@ -367,12 +367,21 @@ def test_a_slow_run_whose_lease_lapsed_lands_nothing(helpers, store, caplog):
 
 
 def test_a_heartbeat_keeps_a_long_run_alive(helpers, store):
+    """The run outlives the second helper's lease window twice over, so
+    only renewals that go on through the run keep it from being
+    orphaned. The window is twenty beats wide: on a loaded CI runner a
+    disk write or a thread switch can hold a beat back for a few
+    hundred milliseconds."""
     slow = Gated(store, "on time", gated=True)
     first = helpers(slow, beat_every=0.05, orphan_after=10)
     job = first.ask("slow")
     assert slow.started.wait(10)
-    second = helpers(orphan_after=0.3, beat_every=0.1)
-    time.sleep(0.8)
+    leased = time.time()  # the lease's first beat is no later than this
+    window = 1.0
+    second = helpers(orphan_after=window, beat_every=0.1)
+    # Two windows after the lease was taken, the run reads as running
+    # only if a renewal landed a whole window after the lease.
+    time.sleep(max(0.0, leased + 2 * window - time.time()))
     assert status(second, job.name) == "running"
     slow.go.set()
     landed(second, job.name)
