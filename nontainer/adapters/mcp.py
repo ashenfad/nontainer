@@ -30,7 +30,7 @@ from mcp.types import CallToolResult, TextContent
 
 from ..workspace import Workspace
 from .render import ToolsMode
-from .tools import ToolOutput, Toolset
+from .tools import Calls, ToolOutput, Toolset
 
 
 async def _off_loop(work: "Callable[[], Any]") -> Any:
@@ -138,6 +138,7 @@ def build_server(
     name: str = "nontainer",
     terminal_primer: str | None = None,
     python_primer: str | None = None,
+    calls: Calls = "in_place",
 ) -> FastMCP:
     """Build a FastMCP server over an existing Workspace.
 
@@ -153,7 +154,11 @@ def build_server(
     it yourself.
 
     ``terminal_primer``/``python_primer`` append host guidance to the
-    respective tool descriptions."""
+    respective tool descriptions.
+
+    ``calls="fork"`` runs each ``terminal`` and ``run_python`` call on a
+    fork of the workspace, landed when the call ends (see
+    :class:`~nontainer.adapters.tools.Toolset`)."""
     server = FastMCP(name)
     toolset = Toolset(
         workspace,
@@ -162,6 +167,7 @@ def build_server(
         sessions=sessions,
         terminal_primer=terminal_primer,
         python_primer=python_primer,
+        calls=calls,
     )
     lock = toolset.lock
     split = toolset.split

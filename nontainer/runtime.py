@@ -33,6 +33,7 @@ import re
 import threading
 import warnings
 from collections.abc import Callable, Collection, Iterator, Mapping, MutableMapping
+from contextlib import contextmanager
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Literal, overload
 
@@ -152,6 +153,9 @@ class Runtime:
         self._closed = False
         self._interrupts = 0
         self._interrupts_lock = threading.Lock()
+        # Runtimes running calls on this workspace's behalf (a forked
+        # call's scratch session): interrupt() reaches them too.
+        self._linked: set[Runtime] = set()
         if python is not None:
             self._python_config = python
         else:
@@ -241,7 +245,7 @@ class Runtime:
                 python_config=self._python_config,
                 cache_enabled=self._cache_enabled,
                 max_observation=self._max_observation,
-                head=_state_identity(ws._provider),
+                head=_state_identity(ws._provider, ws),
                 root=ws.root,
                 frozen=ws.frozen,
                 workspace=ws,
@@ -781,13 +785,37 @@ class Runtime:
         A call that runs no sandboxed code can't be reached that way, and
         watches :attr:`interrupts` instead. The agent's ``test_app`` does:
         its browser run stops once this is called after the call began.
+
+        A call running on a fork of this workspace on its behalf (the
+        toolset's forked calls, ``Toolset(calls="fork")``) is interrupted
+        too: True when either stopped something.
         """
         if self._closed:
             return False
         with self._interrupts_lock:
             self._interrupts += 1
+            linked = list(self._linked)
         interrupt = getattr(self._executor, "interrupt", None)
-        return bool(interrupt()) if interrupt is not None else False
+        stopped = bool(interrupt()) if interrupt is not None else False
+        # A call this workspace runs on a fork (``Toolset(calls="fork")``)
+        # executes in the fork's runtime, and stopping the turn means
+        # stopping it there.
+        for runtime in linked:
+            stopped = runtime.interrupt() or stopped
+        return stopped
+
+    @contextmanager
+    def _linking(self, runtime: "Runtime") -> Iterator[None]:
+        """While the block runs, :meth:`interrupt` here also interrupts
+        ``runtime``: the runtime of a fork running a call for this
+        workspace."""
+        with self._interrupts_lock:
+            self._linked.add(runtime)
+        try:
+            yield
+        finally:
+            with self._interrupts_lock:
+                self._linked.discard(runtime)
 
     def drain(self, timeout: float = 10.0) -> DrainResult:
         """Close this runtime, then wait up to ``timeout`` seconds for

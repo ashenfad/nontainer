@@ -1,0 +1,291 @@
+"""Forked calls: a tool call run on a scratch session at the session's
+head, its change landed when the call ends (``Toolset(calls="fork")``)."""
+
+import threading
+import time
+
+import pytest
+
+from nontainer import Store, Workspace
+from nontainer.adapters.tools import Toolset
+from nontainer.calls import Landing, names_ws_git, run_forked, unforkable
+from nontainer.executor import LocalExecutor
+from nontainer.wsgit import register_wsgit
+
+
+@pytest.fixture
+def store():
+    s = Store(memory=True)
+    yield s
+    s.close()
+
+
+@pytest.fixture
+def ws(store):
+    workspace = store.open("s")
+    yield workspace
+    workspace.close()
+
+
+def _calls(store):
+    return [n for n in store.sessions() if ".call-" in n]
+
+
+def _settled(ws):
+    for thread in list(ws._settling):
+        thread.join(timeout=10)
+
+
+# -- what a forked call does ---------------------------------------------------
+
+
+def test_a_forked_terminal_call_lands_its_files_and_cwd(ws, store):
+    toolset = Toolset(ws, calls="fork")
+    out = toolset.terminal("mkdir -p d && cd d && echo hi > a.txt && pwd")
+    assert not out.is_error
+    assert ws.files.read("/workspace/d/a.txt") == b"hi\n"
+    assert ws.terminal("pwd").stdout.strip() == "/workspace/d"
+    entry = ws.log(limit=1)[0]
+    assert entry.info["tool"] == "terminal"
+    assert entry.info["landed"][0].split("@")[0].startswith("s.call-")
+    _settled(ws)
+    assert _calls(store) == []
+
+
+def test_a_forked_python_call_lands_its_cache_and_ui(ws):
+    toolset = Toolset(ws, calls="fork", tools="split")
+    out = toolset.run_python(
+        "cache['n'] = 41 + 1\nui = {'stats': [{'label': 'n', 'value': 42}]}\nprint('ok')"
+    )
+    assert not out.is_error, out.text
+    assert "ok" in out.text and "[ui note" not in out.text
+    assert ws.cache["n"] == 42
+    assert ws.log(limit=1)[0].info["tool"] == "run_python"
+    # the artifact the call saved is on the session
+    assert any(name.startswith("stats") for name in ws.files.fs.list("/workspace/ui"))
+
+
+def test_a_call_that_changes_nothing_lands_nothing(ws):
+    before = ws.head
+    out = Toolset(ws, calls="fork").terminal("echo hello")
+    assert out.text.strip() == "hello"
+    assert ws.head == before
+
+
+def test_uncommitted_writes_are_committed_first_and_seen_by_the_call(ws):
+    ws.files.fs.write("/workspace/raw.txt", b"raw\n")
+    assert ws.uncommitted
+    out = Toolset(ws, calls="fork").terminal("cat /workspace/raw.txt")
+    assert out.text.strip() == "raw"
+    assert not ws.uncommitted
+
+
+def test_the_session_lock_is_free_while_a_forked_call_runs(ws):
+    toolset = Toolset(ws, calls="fork", tools="split")
+    started = threading.Event()
+    box = {}
+
+    def slow():
+        started.set()
+        box["out"] = toolset.run_python(
+            "import time\ntime.sleep(0.6)\nopen('/workspace/slow.txt', 'w').write('x')"
+        )
+
+    t = threading.Thread(target=slow)
+    t.start()
+    started.wait()
+    time.sleep(0.1)
+    t0 = time.perf_counter()
+    ws.files.write("/workspace/other.txt", "meanwhile")  # takes the session lock
+    waited = time.perf_counter() - t0
+    t.join()
+    assert waited < 0.3
+    assert not box["out"].is_error
+    assert ws.files.read("/workspace/slow.txt") == b"x"
+    assert ws.files.read("/workspace/other.txt") == b"meanwhile"
+
+
+def test_a_change_that_no_longer_applies_is_kept_not_landed(ws, store):
+    ws.files.write("/workspace/a.txt", "base\n")
+    toolset = Toolset(ws, calls="fork", tools="split")
+    started = threading.Event()
+    box = {}
+
+    def call():
+        started.set()
+        box["out"] = toolset.run_python(
+            "import time\ntime.sleep(0.4)\nopen('/workspace/a.txt', 'w').write('call\\n')"
+        )
+
+    t = threading.Thread(target=call)
+    t.start()
+    started.wait()
+    time.sleep(0.1)
+    ws.files.write("/workspace/a.txt", "session\n")
+    t.join()
+    out = box["out"]
+    assert out.is_error
+    assert "NOT applied" in out.text and "/workspace/a.txt" in out.text
+    assert ws.files.read("/workspace/a.txt") == b"session\n"
+    kept = out.text.rsplit("kept on session ", 1)[1].rstrip(".]\n")
+    _settled(ws)
+    assert kept in store.sessions()
+    with store.open(kept) as orphan:
+        assert orphan.files.read("/workspace/a.txt") == b"call\n"
+
+
+def test_a_session_that_moved_elsewhere_still_takes_the_change(ws):
+    toolset = Toolset(ws, calls="fork", tools="split")
+    started = threading.Event()
+    box = {}
+
+    def call():
+        started.set()
+        box["out"] = toolset.run_python(
+            "import time\ntime.sleep(0.4)\nopen('/workspace/mine.txt', 'w').write('m')"
+        )
+
+    t = threading.Thread(target=call)
+    t.start()
+    started.wait()
+    time.sleep(0.1)
+    ws.files.write("/workspace/theirs.txt", "t")
+    t.join()
+    assert not box["out"].is_error
+    assert ws.files.read("/workspace/mine.txt") == b"m"
+    assert ws.files.read("/workspace/theirs.txt") == b"t"
+
+
+# -- what runs in place ----------------------------------------------------------
+
+
+def test_a_command_naming_ws_git_runs_in_place(ws):
+    register_wsgit(ws)
+    toolset = Toolset(ws, calls="fork")
+    out = toolset.terminal(
+        "echo a > a.txt && ws-git add a.txt && ws-git commit -m first"
+    )
+    assert not out.is_error, out.text
+    assert [c.info.get("message") for c in ws.log(kind="agent")] == ["first"]
+    assert "landed" not in ws.log(limit=1, kind="all")[0].info
+
+
+def test_ws_git_reached_inside_a_forked_call_refuses(ws):
+    register_wsgit(ws)
+    result, landing = run_forked(ws, "terminal", lambda f: f.terminal("ws-git status"))
+    assert result.exit_code == 1
+    assert "Run ws-git as a terminal command of its own" in result.stderr
+    assert landing == Landing()
+
+
+@pytest.mark.parametrize(
+    "command,named",
+    [
+        ("ws-git status", True),
+        ("echo x && ws-git commit -m y", True),
+        ("cmd=ws-git", True),
+        ("echo ws-github", False),
+        ("my-ws-git status", False),
+        ("ls", False),
+    ],
+)
+def test_names_ws_git(command, named):
+    assert names_ws_git(command) is named
+
+
+def test_turn_granularity_calls_run_in_place(ws, store):
+    ws.autocommit = False
+    assert "autocommit" in unforkable(ws)
+    Toolset(ws, calls="fork").terminal("echo x > x.txt")
+    assert _calls(store) == []
+    assert ws.uncommitted
+    with pytest.raises(ValueError, match="autocommit"):
+        run_forked(ws, "terminal", lambda f: f.terminal("true"))
+
+
+def test_a_workspace_without_a_store_runs_in_place(ws):
+    bare = Workspace(ws.provider.fork("bare"))
+    try:
+        assert "Store" in unforkable(bare)
+        out = Toolset(bare, calls="fork").terminal("echo y > y.txt")
+        assert not out.is_error
+        assert bare.files.read("y.txt") == b"y\n"
+    finally:
+        bare.close()
+
+
+def test_calls_must_be_in_place_or_fork(ws):
+    with pytest.raises(ValueError, match="in_place"):
+        Toolset(ws, calls="background")
+
+
+# -- stopping, machines, failures --------------------------------------------------
+
+
+def test_interrupting_the_session_stops_a_forked_call(ws):
+    toolset = Toolset(ws, calls="fork", tools="split")
+    box = {}
+    t = threading.Thread(
+        target=lambda: box.setdefault(
+            "out", toolset.run_python("while True:\n    pass")
+        )
+    )
+    t.start()
+    deadline = time.monotonic() + 10
+    while not ws.runtime.interrupt():
+        assert time.monotonic() < deadline, "the forked call was never interrupted"
+        time.sleep(0.05)
+    t.join(timeout=10)
+    assert not t.is_alive()
+    assert box["out"].is_error
+
+
+class _Recording(LocalExecutor):
+    """Records the state identity its context names when it closes,
+    which is the tag a pooled machine would park under."""
+
+    parked: list = []
+
+    def open(self, context):
+        self._context = context
+        super().open(context)
+
+    def close(self):
+        _Recording.parked.append(self._context.head())
+        super().close()
+
+
+def test_a_landed_call_parks_its_machine_under_the_landed_commit(store):
+    _Recording.parked = []
+    ws = store.open("s", executor_factory=_Recording)
+    try:
+        toolset = Toolset(ws, calls="fork")
+        toolset.terminal("echo one > one.txt")
+        _settled(ws)
+        assert _Recording.parked[-1] == ws.head
+        toolset.terminal("echo nothing")
+        _settled(ws)
+        assert _Recording.parked[-1] == ws.head
+    finally:
+        ws.close()
+
+
+def test_a_call_that_raises_lands_nothing_and_leaves_no_session(ws, store):
+    before = ws.head
+
+    def boom(fork):
+        fork.terminal("echo x > x.txt")
+        raise RuntimeError("boom")
+
+    with pytest.raises(RuntimeError, match="boom"):
+        run_forked(ws, "terminal", boom)
+    _settled(ws)
+    assert ws.head == before
+    assert _calls(store) == []
+
+
+def test_closing_the_session_waits_for_scratch_sessions_to_settle(store):
+    ws = store.open("s")
+    Toolset(ws, calls="fork").terminal("echo z > z.txt")
+    ws.close()
+    assert _calls(store) == []

@@ -18,6 +18,8 @@ Toolset(
     vision: bool = True,                # False: no view_image, test_app screenshots as paths
     inbox: Inbox | None = None,         # where a helper built from a runner
                                         # puts its answers
+    calls: "in_place" | "fork" = "in_place",  # fork: terminal and run_python
+                                        # run on a fork, landed when they end
 )
 toolset.tools() -> list[Tool]           # the set, in a stable order
 toolset.description(name) -> str
@@ -67,6 +69,46 @@ reply, which only a host that renders them can keep. The agno toolkit
 appends `PYTHON_UI_NOTE`; a host that renders artifacts should too. The
 result reports the artifacts a call saved either way.
 
+**Forked calls** (`calls="fork"`, `nontainer.calls`). Each `terminal`
+and `run_python` call runs in a scratch session at the workspace's head
+(`Store.scratch`: files, cache, cwd, the agent's ws-git state and a
+narrowed view as the commit holds them), and its change lands on the
+workspace as one commit under the call's own tool (`ws.land`). The log,
+`ws-git status` and the result read as they would had the call run in
+place, but the workspace's lock is held only to start and to land the
+call, so a turn's end, a delegate's land or a host-side write is not
+waited out behind it. The scratch session is closed and deleted off the
+call's path; the next forked call and `ws.close()` wait for it.
+
+- A change that no longer applies when the call ends (the workspace
+  changed the same file or cache key meanwhile) is not applied: the
+  result says so and names the scratch session that keeps it, and is
+  marked `is_error`. A change to other paths lands onto the moved head.
+- `ws.runtime.interrupt()` reaches the forked call. The workspace's lock
+  is not held while it runs, so a host must not take a free lock to mean
+  no call is in flight.
+- On `DudExecutor` each scratch session takes a VM from dud's pool. When
+  the call lands onto a workspace still where the call started, the
+  machine parks under the landed commit, so the next call resumes it
+  without pushing the tree.
+- Runs in place instead: a workspace that can't land a fork's change
+  (unversioned, no `caps.land`, not opened through a `Store`, frozen),
+  one whose calls don't commit (`autocommit` off, agno's
+  `commit="turn"`), and a terminal command that names `ws-git`, whose
+  index and graph live in the workspace's own bookkeeping, which a land
+  leaves where it is. A `ws-git` reached another way inside a forked
+  call refuses and says to run it as a command of its own.
+
+```python
+from nontainer.calls import run_forked, unforkable, Landing, names_ws_git
+
+unforkable(ws) -> str | None            # why calls can't fork here, or None
+run_forked(ws, tool, call) -> (result, Landing)
+                                        # call(scratch_ws) on a scratch session at
+                                        # ws's head, landed under {"tool": tool}
+Landing(commit, kept, reason, conflicts)  # .landed: on the workspace, or no change
+```
+
 `render.toolkit_instructions(ws, *, split, turn_commits)` is the
 standing guidance for a harness that keeps one system prompt: the
 one-call-per-turn convention, how the session commits, and the skills
@@ -89,6 +131,7 @@ WorkspaceTools(
     python_primer: str | None = None,   # host guidance → run_python tool
     vision: bool = True,                # False: no view_image; test_app
                                         # screenshots come back as paths
+    calls: "in_place" | "fork" = "in_place",  # see the toolset's forked calls
     **toolkit_kwargs,
 )
 # commit="turn": one commit per agent turn (the agex model) — wire
@@ -537,7 +580,7 @@ fails) are in [compaction.md](../compaction.md).
 ```python
 build_server(workspace, *, tools="auto", apps=None, sessions=None,
              name="nontainer", terminal_primer=None,
-             python_primer=None) -> FastMCP
+             python_primer=None, calls="in_place") -> FastMCP
 ```
 
 CLI: `python -m nontainer.adapters.mcp --session S [--store DIR]

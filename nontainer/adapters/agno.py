@@ -66,7 +66,7 @@ from ..turns import RunStatus, Turn
 from ..workspace import Workspace
 from . import _agno_calls
 from .render import PYTHON_UI_NOTE, ToolsMode, toolkit_instructions
-from .tools import ToolOutput, Toolset
+from .tools import Calls, ToolOutput, Toolset
 
 _logger = logging.getLogger("nontainer.adapters.agno")
 
@@ -820,6 +820,7 @@ class WorkspaceTools(Toolkit):
         terminal_primer: str | None = None,
         python_primer: str | None = None,
         vision: bool = True,
+        calls: Calls = "in_place",
         **kwargs,
     ) -> None:
         """``apps``: an ``AppRuntime`` (from ``nontainer.apps.
@@ -856,6 +857,12 @@ class WorkspaceTools(Toolkit):
 
         Turn mode defers commits to the hook, so a crash mid-turn can
         lose that turn's staged work (kvgit staging is in-memory).
+
+        ``calls="fork"`` runs each ``terminal`` and ``run_python`` call
+        on a fork of the workspace, landed when the call ends, so the
+        workspace's lock is not held while it runs (see
+        :class:`~nontainer.adapters.tools.Toolset`). Turn mode's calls
+        don't commit, so they run in place either way.
 
         ``session_db``: a ``nontainer.adapters.agno_db.KvgitSessionDb``
         over the SAME workspace, or a ``KvgitStoreDb`` whose ``open``
@@ -909,6 +916,7 @@ class WorkspaceTools(Toolkit):
             python_primer=python_primer,
             vision=vision,
             inbox=self.inbox,
+            calls=calls,
         )
         self._toolset = toolset
         # The toolset's fence is the toolkit's: end_turn commits under

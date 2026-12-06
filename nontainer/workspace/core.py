@@ -137,11 +137,19 @@ def _refuse_agent_tool(info: Mapping[str, Any] | None) -> None:
         )
 
 
-def _state_identity(provider: Any) -> "Callable[[], str | None] | None":
+def _state_identity(provider: Any, ws: Any = None) -> "Callable[[], str | None] | None":
     """``ExecutionContext.head``: names the commit the fs currently
     equals — the provider head, guarded to None while staging is dirty
     (a dirty view names no committed state, and a reusable-substrate
     executor must never tag a tree with a state it doesn't hold).
+
+    A workspace may name another commit with the same files and cwd as
+    its head (``Workspace._state_alias``, a pair of that commit and the
+    head it stands for), which is then the answer for as long as the
+    head is still that one. A forked call sets it once its change has
+    landed: the landed commit on the session holds exactly what the
+    call's guest holds, so the machine parks under the commit the next
+    call starts from.
 
     Fully lazy and shape-agnostic: ``head``/``dirty`` may be properties
     that RAISE on unversioned providers (AgentFSProvider), and ``head`` is a
@@ -156,7 +164,11 @@ def _state_identity(provider: Any) -> "Callable[[], str | None] | None":
             if provider.dirty:
                 return None
             head = provider.head
-            return head() if callable(head) else head
+            head = head() if callable(head) else head
+            alias = getattr(ws, "_state_alias", None)
+            if alias is not None and alias[1] == head:
+                return alias[0]
+            return head
         except Exception:
             return None
 
@@ -405,6 +417,12 @@ class Workspace:
         # handed ONE filesystem object when it opens, so a tree
         # attached later has to reach it through that same object.
         self._attached: dict[str, _Attachment] = {}
+        # Another commit naming this head's files and cwd, with the head
+        # it stands for (see _state_identity), and the background work
+        # close() waits for: forked calls' scratch sessions settling
+        # (nontainer.calls).
+        self._state_alias: tuple[str, str] | None = None
+        self._settling: list[threading.Thread] = []
         # Where the cwd lives. Where the filesystem owns the cwd key
         # (kvgit's VirtualFS) it is that key, and a mount or attachment
         # composition keeps its cwd under the same key through
@@ -2941,6 +2959,11 @@ class Workspace:
     # ------------------------------------------------------------------
 
     def close(self) -> None:
+        # Forked calls' scratch sessions still closing and being deleted
+        # go first: they go through this workspace's store, which may be
+        # closed below.
+        for settling in list(getattr(self, "_settling", ())):
+            settling.join(timeout=60)
         with self._lock:  # don't close the provider mid-call
             if not self._closed:
                 self._closed = True
