@@ -1954,22 +1954,48 @@ def test_the_distribution_map_is_read_once_per_process(monkeypatch):
     assert calls == [1]
 
 
-def test_a_module_missing_from_the_map_rebuilds_it_once(monkeypatch):
-    """A module installed after the map was built is found on a rebuild;
-    one with no distribution at all is still refused."""
+def _install(site, dist, module_file):
+    """Write a minimal installed distribution that ships one module file."""
+    path = site / module_file
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("")
+    info = site / f"{dist.replace('-', '_')}-1.0.dist-info"
+    info.mkdir()
+    (info / "METADATA").write_text(
+        f"Metadata-Version: 2.1\nName: {dist}\nVersion: 1.0\n"
+    )
+    (info / "RECORD").write_text(f"{module_file},,\n")
+    return path
+
+
+def test_an_install_into_a_known_namespace_rebuilds_the_map(monkeypatch, tmp_path):
+    """A distribution installed after the map was built is found, even
+    when it joins a namespace the map already lists: the install changes
+    a directory on the import path, which rebuilds the map."""
+    import os
+    import time
     import types
 
-    from nontainer import executor_dud
-    from nontainer.errors import NotSupportedError
+    from nontainer.executor_dud import _packages_from_grants
 
     calls = _count_distribution_scans(monkeypatch)
-    monkeypatch.setattr(executor_dud, "_dists_by_module_cache", {})
-    packages = executor_dud._packages_from_grants([pytest])
-    assert packages and packages[0].startswith("pytest==")
+    site = tmp_path / "site"
+    site.mkdir()
+    monkeypatch.syspath_prepend(str(site))
+
+    other = types.ModuleType("nsx.other")
+    other.__file__ = str(_install(site, "nsx-other", "nsx/other/__init__.py"))
+    # An old time, so the next install changes it even on a filesystem
+    # with coarse timestamps.
+    old = time.time() - 100
+    os.utime(site, (old, old))
+    assert _packages_from_grants([other]) == ["nsx-other==1.0"]
+    assert _packages_from_grants([other]) == ["nsx-other==1.0"]
     assert calls == [1]
 
-    with pytest.raises(NotSupportedError, match="local_helper"):
-        executor_dud._packages_from_grants([types.ModuleType("local_helper")])
+    storage = types.ModuleType("nsx.storage")
+    storage.__file__ = str(_install(site, "nsx-storage", "nsx/storage/__init__.py"))
+    assert _packages_from_grants([storage]) == ["nsx-storage==1.0"]
     assert calls == [1, 1]
 
 

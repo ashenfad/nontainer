@@ -701,24 +701,39 @@ def _owning_distributions(module: Any, candidates: list[str]) -> list[str]:
 
 
 # Top-level module name -> the installed distributions that provide it,
-# built on first need and kept for the process (see _dists_by_module).
-_dists_by_module_cache: Mapping[str, list[str]] | None = None
+# with the import-path stamp it was built under (see _dists_by_module).
+_dists_by_module_cache: tuple[tuple[Any, ...], Mapping[str, list[str]]] | None = None
 
 
-def _dists_by_module(refresh: bool = False) -> Mapping[str, list[str]]:
+def _import_path_stamp() -> tuple[Any, ...]:
+    """Each import-path entry with its modification time. Installing,
+    upgrading or removing a distribution adds or removes a
+    ``.dist-info`` entry in one of these directories, which changes
+    that directory's time; so does a change to ``sys.path`` itself."""
+    stamp = []
+    for entry in sys.path:
+        try:
+            stamp.append((entry, os.stat(entry or ".").st_mtime_ns))
+        except OSError:
+            stamp.append((entry, None))
+    return tuple(stamp)
+
+
+def _dists_by_module() -> Mapping[str, list[str]]:
     """Which installed distributions provide each top-level module.
 
-    Kept for the process: ``packages_distributions()`` reads every
-    installed distribution's file list, which takes hundreds of
-    milliseconds in a large environment, and every executor open with a
-    package grant would pay it again. ``refresh`` rebuilds the map, for
-    a module installed after it was built."""
+    Rebuilt only when the import path changes: ``packages_distributions()``
+    reads every installed distribution's file list, which takes hundreds
+    of milliseconds in a large environment, and every executor open with
+    a package grant would otherwise pay it."""
     global _dists_by_module_cache
-    if refresh or _dists_by_module_cache is None:
+    stamp = _import_path_stamp()
+    cached = _dists_by_module_cache
+    if cached is None or cached[0] != stamp:
         from importlib import metadata
 
-        _dists_by_module_cache = metadata.packages_distributions()
-    return _dists_by_module_cache
+        cached = _dists_by_module_cache = (stamp, metadata.packages_distributions())
+    return cached[1]
 
 
 def _packages_from_grants(grants: Any) -> list[str]:
@@ -737,10 +752,6 @@ def _packages_from_grants(grants: Any) -> list[str]:
         if not top or top in stdlib or top in sys.builtin_module_names:
             continue
         candidates = list(_dists_by_module().get(top) or [])
-        if not candidates:
-            # The map may predate the install: rebuild it once before
-            # refusing the grant.
-            candidates = list(_dists_by_module(refresh=True).get(top) or [])
         if not candidates:
             raise NotSupportedError(
                 f"Granted module {top!r} has no installed distribution to layer "

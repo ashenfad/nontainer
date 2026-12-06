@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## Unreleased
 
 ### Fixed
-- **A dud executor no longer scans every installed distribution on each open**: the module-to-distribution map is read only for a package grant, once per process.
+- **A dud executor no longer scans every installed distribution on each open**: the module-to-distribution map is read only for a package grant, and again only after an install changes the import path.
 
 ## 0.19.0 - 2026-12-04
 
