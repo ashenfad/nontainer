@@ -106,6 +106,39 @@ def test_a_call_that_raises_is_recorded_failed(ws, monkeypatch):
     assert toolset.call_table.output(call.id) == "RuntimeError: boom"
 
 
+def test_a_verdict_that_raises_settles_the_scratch_session(ws, store, monkeypatch):
+    toolset = Toolset(ws, calls="fork")
+    before = ws.head
+
+    def unreadable(call_id):
+        raise OSError("the call table can't be read")
+
+    monkeypatch.setattr(toolset.call_table, "_verdict", unreadable)
+    with pytest.raises(OSError, match="can't be read"):
+        toolset.terminal("echo x > x.txt")
+    _settled(ws)
+    assert not ws.runtime._linked
+    assert _scratch(store) == []
+    assert ws.head == before
+    (call,) = toolset.call_table.calls()
+    assert call.state == "failed" and call.fork is None
+
+
+def test_a_failure_that_cant_be_recorded_still_raises_the_calls_error(ws, monkeypatch):
+    toolset = Toolset(ws)
+
+    def boom(command):
+        raise RuntimeError("boom")
+
+    def unwritable(*args, **kwargs):
+        raise OSError("the call table can't be written")
+
+    monkeypatch.setattr(ws, "terminal", boom)
+    monkeypatch.setattr(toolset.call_table, "_finish", unwritable)
+    with pytest.raises(RuntimeError, match="boom"):
+        toolset.terminal("echo x")
+
+
 def test_a_change_that_no_longer_applies_is_recorded_kept(ws, store):
     ws.files.write("/workspace/a.txt", "base\n")
     toolset = Toolset(ws, calls="fork", tools="split")

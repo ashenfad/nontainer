@@ -151,9 +151,11 @@ def run_forked(
     ``call`` gets the scratch session's workspace and must do its work
     there. Interrupting ``ws``'s runtime interrupts the call, and
     draining it drains the call's runtime too; ``ws.close()`` waits for
-    the call to land. If ``call`` raises, nothing lands and the scratch
-    session is deleted. Refuses with :class:`ValueError` a workspace
-    :func:`unforkable` names a reason for.
+    the call to land. If ``call`` raises, or deciding what becomes of
+    its change does (a call table that can't be read), nothing lands,
+    the scratch session is deleted, and the error propagates. Refuses
+    with :class:`ValueError` a workspace :func:`unforkable` names a
+    reason for.
 
     ``live`` is the call's row in a call table
     (:meth:`~nontainer.calltable.CallTable.start`): the scratch session
@@ -231,27 +233,37 @@ def _run_forked(
         if live is not None:
             live.bind(scratch.runtime)
         result = call(scratch)
+        # Inside the cleanup too: a call table that can't be read for the
+        # verdict, or a land that fails outright, must still settle the
+        # scratch session and let go of its runtime.
+        landing = _conclude(ws, scratch, base, tool, live)
     except BaseException:
         _settle(ws, scratch, delete=True)
         raise
+    _settle(ws, scratch, delete=landing.kept is None)
+    return result, landing
+
+
+def _conclude(
+    ws: Workspace, scratch: Workspace, base: str, tool: str, live: LiveCall | None
+) -> Landing:
+    """Decide what becomes of a finished call's change, and land it on
+    ``ws`` when it is to land."""
     head = scratch.head
     verdict = live.decide() if live is not None else "land"
     if verdict == "drop":
-        landing = Landing(killed=True)
-    elif head == base:
-        landing = Landing()
-    elif verdict == "keep":
-        landing = Landing(
+        return Landing(killed=True)
+    if head == base:
+        return Landing()
+    if verdict == "keep":
+        return Landing(
             kept=scratch.session,
             reason=(
                 "the call outlived its hold on the session: its call table "
                 "marked it lost before it ended"
             ),
         )
-    else:
-        landing = _land(ws, scratch, base, head, tool)
-    _settle(ws, scratch, delete=landing.kept is None)
-    return result, landing
+    return _land(ws, scratch, base, head, tool)
 
 
 def _land(
