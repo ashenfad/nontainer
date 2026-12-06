@@ -64,9 +64,17 @@ from typing import TYPE_CHECKING, Any, TypeVar
 from .errors import HeadMoved, LandConflict, WorkspaceError
 
 if TYPE_CHECKING:
+    from .calltable import LiveCall
     from .workspace import Workspace
 
-__all__ = ["Landing", "names_ws_git", "run_forked", "unforkable"]
+__all__ = [
+    "Landing",
+    "names_ws_git",
+    "run_forked",
+    "run_in_place",
+    "scratch_name",
+    "unforkable",
+]
 
 T = TypeVar("T")
 
@@ -88,18 +96,21 @@ class Landing:
     change did not land. ``kept`` names the scratch session holding the
     change when it did not land, and ``reason`` says why: the paths and
     cache keys the session changed differently since the call started
-    (``conflicts``), or the error the land raised.
+    (``conflicts``), or the error the land raised. ``killed`` says the
+    call was stopped (:meth:`~nontainer.calltable.CallTable.kill`) and
+    its change dropped with its scratch session.
     """
 
     commit: str | None = None
     kept: str | None = None
     reason: str | None = None
     conflicts: tuple[str, ...] = ()
+    killed: bool = False
 
     @property
     def landed(self) -> bool:
         """The change is on the session, or there was none."""
-        return self.kept is None
+        return self.kept is None and not self.killed
 
 
 def names_ws_git(command: str) -> bool:
@@ -127,7 +138,11 @@ def unforkable(ws: Workspace) -> str | None:
 
 
 def run_forked(
-    ws: Workspace, tool: str, call: Callable[[Workspace], T]
+    ws: Workspace,
+    tool: str,
+    call: Callable[[Workspace], T],
+    *,
+    live: LiveCall | None = None,
 ) -> tuple[T, Landing]:
     """Run ``call`` on a scratch session at ``ws``'s head, land its
     change on ``ws`` under ``{"tool": tool}``, and return what ``call``
@@ -139,6 +154,13 @@ def run_forked(
     the call to land. If ``call`` raises, nothing lands and the scratch
     session is deleted. Refuses with :class:`ValueError` a workspace
     :func:`unforkable` names a reason for.
+
+    ``live`` is the call's row in a call table
+    (:meth:`~nontainer.calltable.CallTable.start`): the scratch session
+    takes the name it was started with, its runtime is what a kill
+    interrupts, and the change lands only if the table says so (a killed
+    call's is dropped, a call found lost keeps its scratch session). The
+    caller still records how the call ended.
     """
     why = unforkable(ws)
     if why is not None:
@@ -146,15 +168,39 @@ def run_forked(
     with ws._calls_idle:
         ws._calls_running += 1
     try:
-        return _run_forked(ws, tool, call)
+        return _run_forked(ws, tool, call, live)
     finally:
         with ws._calls_idle:
             ws._calls_running -= 1
             ws._calls_idle.notify_all()
 
 
+def run_in_place(
+    ws: Workspace, call: Callable[[Workspace], T], *, live: LiveCall | None = None
+) -> T:
+    """Run ``call`` on ``ws`` itself, as a call recorded in a call table
+    when ``live`` is its row: ``ws``'s runtime is what a kill
+    interrupts, and ``ws-ps`` run by the call knows it for its own."""
+    if live is None:
+        return call(ws)
+    live.bind(ws.runtime)
+    ws._call_id = live.id
+    try:
+        return call(ws)
+    finally:
+        ws._call_id = None
+
+
+def scratch_name(ws: Workspace) -> str:
+    """A name for a scratch session running a call for ``ws``."""
+    return f"{ws.session}.call-{secrets.token_hex(3)}"
+
+
 def _run_forked(
-    ws: Workspace, tool: str, call: Callable[[Workspace], T]
+    ws: Workspace,
+    tool: str,
+    call: Callable[[Workspace], T],
+    live: LiveCall | None,
 ) -> tuple[T, Landing]:
     _wait_settled(ws)
     store = ws.store
@@ -167,22 +213,41 @@ def _run_forked(
             ws.commit({"tool": "fork", "call": tool})
         base = ws.head
     assert base is not None  # a versioned workspace has a head
-    scratch = _open_scratch(ws, f"{ws.session}@{base}")
+    scratch = _open_scratch(
+        ws, f"{ws.session}@{base}", name=live.fork if live is not None else None
+    )
     try:
+        if live is not None:
+            if scratch.session != live.fork:
+                live.moved(scratch.session)
+            scratch._call_id = live.id
         # Linked until the scratch session settles with its processes
         # gone: interrupting or draining ws reaches the call, and a
         # drain after the call returns still waits for what it started.
         ws.runtime._link(scratch.runtime)
+        if live is not None:
+            live.bind(scratch.runtime)
         result = call(scratch)
     except BaseException:
         _settle(ws, scratch, delete=True)
         raise
     head = scratch.head
-    if head == base:
+    verdict = live.decide() if live is not None else "land"
+    if verdict == "drop":
+        landing = Landing(killed=True)
+    elif head == base:
         landing = Landing()
+    elif verdict == "keep":
+        landing = Landing(
+            kept=scratch.session,
+            reason=(
+                "the call outlived its hold on the session: its call table "
+                "marked it lost before it ended"
+            ),
+        )
     else:
         landing = _land(ws, scratch, base, head, tool)
-    _settle(ws, scratch, delete=landing.landed)
+    _settle(ws, scratch, delete=landing.kept is None)
     return result, landing
 
 
@@ -213,13 +278,14 @@ def _land(
         return Landing(kept=name, reason=str(e))
 
 
-def _open_scratch(ws: Workspace, at: str) -> Workspace:
+def _open_scratch(ws: Workspace, at: str, *, name: str | None = None) -> Workspace:
     """A scratch session at ``at`` with ``ws``'s settings, commands and
-    shell environment, its ws-* verbs bound to itself."""
+    shell environment, its ws-* verbs bound to itself, named ``name``
+    when that is free. Its ``ws-ps`` reads ``ws``'s call table."""
     store = ws.store
     assert store is not None
     for _ in range(5):
-        name = f"{ws.session}.call-{secrets.token_hex(3)}"
+        name = name or scratch_name(ws)
         try:
             scratch = store.scratch(
                 at,
@@ -232,10 +298,12 @@ def _open_scratch(ws: Workspace, at: str) -> Workspace:
         except WorkspaceError:
             if not store.exists(name):
                 raise
+            name = None
     else:
         raise WorkspaceError(f"no free scratch session name for {ws.session!r}")
     try:
         scratch.runtime.env.update(ws.runtime.env)
+        scratch._call_table = ws._call_table
         ws._adopt_commands(scratch)
         if "ws-git" in scratch.runtime.commands:
             scratch.runtime.commands["ws-git"] = _refuse_ws_git

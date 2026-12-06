@@ -427,6 +427,12 @@ class Workspace:
         # they end: close() waits until there are none.
         self._calls_running = 0
         self._calls_idle = threading.Condition()
+        # The call table this session's toolset records into, which its
+        # ws-ps verb reads (nontainer.calltable), and the id of the call
+        # running on this workspace now, which ws-ps won't wait on or
+        # kill from inside itself.
+        self._call_table: Any = None
+        self._call_id: str | None = None
         # Where the cwd lives. Where the filesystem owns the cwd key
         # (kvgit's VirtualFS) it is that key, and a mount or attachment
         # composition keeps its cwd under the same key through

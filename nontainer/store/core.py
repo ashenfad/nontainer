@@ -59,6 +59,7 @@ from .publications import _Publishing
 from .refs import Ref, StoreTags
 
 if TYPE_CHECKING:
+    from ..calltable import CallTable
     from ..inbox import Inbox
     from ..ledger import KvLedgerStore
     from ..migrate import LayoutMigration
@@ -464,11 +465,13 @@ class Store(_Publishing, _Changes):
             repo = self._kvgit_repo()
             if repo is not None:
                 KvgitProvider.delete_in(repo, names, min_age=min_age)
+                from ..calltable import drop_shared as drop_calls
                 from ..inbox import drop_shared as drop_inboxes
                 from ..ledger import drop_shared as drop_ledgers
 
                 drop_inboxes(repo.store, names)
                 drop_ledgers(repo.store, names)
+                drop_calls(repo.store, names)
         elif self._backend == "agentfs":
             from ..providers.agentfs import AgentFSProvider
 
@@ -528,6 +531,38 @@ class Store(_Publishing, _Changes):
             "the helper's in-memory one (no ledger=)",
         )
         return KvLedgerStore(kv, session)
+
+    def calls(self, session: str, **settings: Any) -> "CallTable":
+        """The session's shared call table: the terminal and python
+        calls its tools run, as every process and host on this store
+        sees them, outliving them all.
+
+        Pass it to the toolset that runs the session's calls,
+        ``Toolset(ws, call_table=store.calls(ws.session))`` (and
+        ``WorkspaceTools``, ``build_server``): another process lists
+        the calls, waits for one, reads its output, and asks a running
+        one to stop, and a call whose process died is marked lost, with
+        a note in the session's shared inbox (see
+        :mod:`nontainer.calltable`). Kept beside the store's branches
+        and outside every one, like :meth:`inbox`; deleting the session
+        deletes its calls. ``settings`` are
+        :class:`~nontainer.calltable.CallTable`'s (``keep``,
+        ``beat_every``, ``orphan_after``, ``poll_every``). Each call
+        returns a new table on the same calls, with an owner of its own.
+
+        Needs the kvgit backend and the store's own layout, as
+        :meth:`inbox` does; elsewhere it raises
+        :class:`~nontainer.NotSupportedError`, and the toolset's default
+        in-memory table is the one to use.
+        """
+        from ..calltable import CallTable, KvCallStore
+
+        kv = self._shared_kv(
+            "calls", session, "shared call table", "an in-memory CallTable()"
+        )
+        return CallTable(
+            KvCallStore(kv, session), store=self, inbox=self.inbox(session), **settings
+        )
 
     def _shared_kv(self, verb: str, session: str, what: str, instead: str) -> Any:
         """The kvgit key-value store a session's shared state lives in,

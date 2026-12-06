@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - **`Toolset(calls="fork")` runs `terminal` and `run_python` on a fork and lands each call when it ends**, so the workspace's lock isn't held while a call runs; also on `WorkspaceTools` and `build_server`, with `nontainer.calls.run_forked` beneath.
+- **Every `terminal` and `run_python` call the toolset runs is recorded in a call table** (`nontainer.calltable`, `Toolset(call_table=)`): in memory by default, or `store.calls(session)` for one every process sees, which marks a call lost when its process dies and tells the agent.
+- **`ws-ps` lists, waits for, reads back and stops a session's calls**, and `CallTable.kill` is the host's stop button; a killed call on a fork lands nothing.
 - **`ws.runtime.interrupt()` and `drain()` reach a call running on a fork for the workspace**, and `drain()` a finished one whose processes are still ending; `ws.close()` waits for a running one to land.
 
 ### Fixed

@@ -20,6 +20,8 @@ Toolset(
                                         # puts its answers
     calls: "in_place" | "fork" = "in_place",  # fork: terminal and run_python
                                         # run on a fork, landed when they end
+    call_table: CallTable | None = None,  # where terminal and run_python calls
+                                        # are recorded (in memory unless given)
 )
 toolset.tools() -> list[Tool]           # the set, in a stable order
 toolset.description(name) -> str
@@ -30,6 +32,7 @@ toolset.test_app(actions, viewport="desktop", bind=None, *, cancelled=None)
                                         # the model's; an interrupt of ws.runtime stops it too
 toolset.lock                            # the fence every call takes (not sessions)
 toolset.split, toolset.sessions         # run_python on its own? the delegation helper
+toolset.call_table                      # the calls it ran (ws-ps reads it)
 
 @dataclass(frozen=True)
 class Tool:
@@ -109,10 +112,84 @@ call's path; the next forked call and `ws.close()` wait for it.
 from nontainer.calls import run_forked, unforkable, Landing, names_ws_git
 
 unforkable(ws) -> str | None            # why calls can't fork here, or None
-run_forked(ws, tool, call) -> (result, Landing)
+run_forked(ws, tool, call, *, live=None) -> (result, Landing)
                                         # call(scratch_ws) on a scratch session at
                                         # ws's head, landed under {"tool": tool}
-Landing(commit, kept, reason, conflicts)  # .landed: on the workspace, or no change
+run_in_place(ws, call, *, live=None) -> result   # the same call on ws itself
+Landing(commit, kept, reason, conflicts, killed)
+                                        # .landed: on the workspace, or no change
+```
+
+**The call table and `ws-ps`** (`nontainer.calltable`). Every
+`terminal` and `run_python` call the toolset runs is a row in its
+`call_table`: `t1`, `t2` and on, the tool, the first line of the
+command, when it started and ended, what became of it, and the result
+the agent read. The workspace's `ws-ps` verb reads it, and a host's stop
+button calls it:
+
+```
+ws-ps [-a | -n N]            the last 20 calls, the last N, or all kept
+ws-ps kill ID...             stop running calls
+ws-ps wait ID [--timeout S]  wait for a call to end (default 60 s)
+ws-ps out ID                 the result read for a call
+```
+
+- A killed call is interrupted, and interrupted again until it ends (an
+  interrupt touches only code already running). One running on a fork
+  lands nothing, so nothing it wrote reaches the workspace; one running
+  in place stops as an interrupted call does. Its result says it was
+  stopped. A kill is too late once a forked call's change has begun to
+  land.
+- `ws-ps` needs no workspace lock, and a forked call's `ws-ps` reads the
+  table of the workspace it runs for. It won't wait for or kill the call
+  running it. The toolset's fence still runs an agent's calls one at a
+  time, so from the agent's own terminal `ws-ps` lists and reads back;
+  stopping is for the host, or another process.
+- In memory by default, the table lasts as long as the toolset.
+  `store.calls(session)` builds one on the store's shared state that
+  every process opening the session sees and that outlives them:
+  another process lists the calls, waits for one, reads its output, and
+  its `kill` is a request the process running the call carries out
+  within `poll_every`. A running call holds a lease its table renews
+  (`beat_every`); a call whose lease lapsed (`orphan_after`) is marked
+  `lost`, and the session's agent is told in a note in its shared inbox
+  that names the scratch session holding the call's work. A forked call
+  found lost lands nothing when it ends, and keeps its scratch session.
+  Each change is a compare-and-swap on one key: about 1 ms a call in
+  place on a disk store, 2 to 4 ms forked.
+- The newest `keep` (100) finished calls are kept, and every call whose
+  work is on a scratch session (`kept`, `lost`) until `sweep` deletes
+  that session.
+
+```python
+from nontainer.calltable import CallTable, Call
+
+CallTable(records=None, *, store=None, inbox=None, keep=100,
+          beat_every=30.0, orphan_after=300.0, poll_every=0.5)
+store.calls(session, **settings) -> CallTable   # shared, outlives the process
+table.calls() -> list[Call]             # oldest first
+table.get(id) -> Call                   # KeyError: not kept
+table.output(id) -> str | None          # the result the agent read, once it ended
+table.kill(id) -> bool                  # stop it (a request, for another table's call)
+table.wait(id, timeout=None) -> Call    # still .running if it did not end in time
+table.sweep(*, older_than=3600.0) -> list[str]   # delete kept and lost calls' sessions
+table.attach(ws)                        # the table ws's ws-ps reads (the toolset does this)
+table.start(tool, command, *, fork=None) -> LiveCall   # record a call your own
+                                        # loop runs: live.bind(runtime), live.finish(state, ...)
+
+@dataclass(frozen=True)
+class Call:
+    id: str                             # t1, t2 and on
+    tool: str                           # terminal, run_python
+    summary: str                        # the command's first line, cut short
+    state: "running" | "done" | "kept" | "killed" | "failed" | "lost"
+    started: float
+    finished: float | None
+    error: bool                         # the result was an error
+    commit: str | None                  # a landed forked call's commit
+    fork: str | None                    # its scratch session; for kept and lost,
+                                        # the one holding its work
+    kill_requested: bool
 ```
 
 `render.toolkit_instructions(ws, *, split, turn_commits)` is the

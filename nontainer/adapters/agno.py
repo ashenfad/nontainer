@@ -821,6 +821,7 @@ class WorkspaceTools(Toolkit):
         python_primer: str | None = None,
         vision: bool = True,
         calls: Calls = "in_place",
+        call_table: Any = None,
         **kwargs,
     ) -> None:
         """``apps``: an ``AppRuntime`` (from ``nontainer.apps.
@@ -863,6 +864,12 @@ class WorkspaceTools(Toolkit):
         workspace's lock is not held while it runs (see
         :class:`~nontainer.adapters.tools.Toolset`). Turn mode's calls
         don't commit, so they run in place either way.
+
+        ``call_table``: where the toolkit records its ``terminal`` and
+        ``run_python`` calls, for ``ws-ps`` and a host's stop button
+        (:mod:`nontainer.calltable`): in memory unless given,
+        ``store.calls(session)`` for one every process sees. The
+        toolkit's :attr:`call_table`.
 
         ``session_db``: a ``nontainer.adapters.agno_db.KvgitSessionDb``
         over the SAME workspace, or a ``KvgitStoreDb`` whose ``open``
@@ -917,8 +924,10 @@ class WorkspaceTools(Toolkit):
             vision=vision,
             inbox=self.inbox,
             calls=calls,
+            call_table=call_table,
         )
         self._toolset = toolset
+        self.call_table = toolset.call_table
         # The toolset's fence is the toolkit's: end_turn commits under
         # the same lock the tools work under.
         self._lock = toolset.lock
