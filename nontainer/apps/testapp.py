@@ -63,6 +63,7 @@ from .csp import (
 )
 from .dispatch import check_bind  # noqa: F401 - re-exported for callers
 from .driver import (
+    LAST_LOOK,
     ActionOutcome,
     DriveReport,
     DriveSpec,
@@ -835,26 +836,20 @@ def _action_value(action: dict[str, Any], outcome: ActionOutcome) -> str | None:
 def _action_result(
     action: dict[str, Any], outcome: ActionOutcome, told: Mapping[str, str]
 ) -> ActionResult:
-    """One action's result as the agent reads it, a capture it quotes
-    (a screenshot's own, the page at a failure) told by its number."""
+    """One action's result as the agent reads it, a capture the driver
+    quotes told by its number (``capture 2``): a screenshot's own value,
+    and the page at a failure (:data:`~nontainer.apps.driver.LAST_LOOK`).
+    Nothing else is rewritten: a read, an eval or an error can quote the
+    page, whatever it says."""
     value = _action_value(action, outcome)
-    return ActionResult(
-        outcome.index,
-        action,
-        ok=outcome.ok,
-        value=_tell_captures(value, told),
-        error=_tell_captures(outcome.error, told),
-    )
-
-
-def _tell_captures(text: str | None, told: Mapping[str, str]) -> str | None:
-    """``text`` with each capture name the driver quoted in it replaced
-    by the capture's number (``capture 2``)."""
-    if not text:
-        return text
-    for name, number in told.items():
-        text = text.replace(name, number)
-    return text
+    if "screenshot" in action and value in told:
+        value = told[value]
+    error = outcome.error
+    if error:
+        head, sep, name = error.rpartition(LAST_LOOK)
+        if sep and name in told:
+            error = f"{head}{sep}{told[name]}"
+    return ActionResult(outcome.index, action, ok=outcome.ok, value=value, error=error)
 
 
 #: How many lines of one diagnostic a failed request carries in the

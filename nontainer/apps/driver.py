@@ -239,6 +239,13 @@ class DriveReport:
     duration: float = 0.0
 
 
+#: How a driver tells the agent about the page it captured when an action
+#: failed: this, then the capture's name (:func:`capture_name`), as the
+#: last line of the failed action's error. The rest of an error can quote
+#: the page, so this suffix is the only capture name a caller rewrites.
+LAST_LOOK = "\n  page at failure: "
+
+
 def capture_name(label: str, n: int) -> str:
     """The name a driver keys the ``n``th capture of a run by (from 1),
     ``label`` saying what it is (``shot``, ``failure``, ``grid-<name>``).

@@ -213,6 +213,26 @@ def test_a_screenshot_comes_back_in_the_result(app_ws):
     assert capture.name not in rendered  # numbers in observations, never bytes
 
 
+def test_only_the_harness_capture_references_are_numbered(app_ws):
+    """A screenshot's value and the page at a failure are the harness's
+    names for its captures, told by number. What the page says is the
+    page's: an eval or an error quoting a capture's name is kept as it
+    is."""
+    ws, rt = app_ws
+    result = rt.test_app(
+        [{"eval": "'shot-1.png'"}, {"screenshot": True}, {"read": "#title"}]
+    )
+    assert result.ok, render_test_app(result)
+    assert result.results[0].value == "'shot-1.png'"
+    assert result.results[1].value == "capture 1"
+
+    failed = rt.test_app([{"eval": "(() => { throw new Error('failure-1.png') })()"}])
+    assert not failed.ok
+    error = failed.results[0].error
+    assert "failure-1.png" in error.rpartition("page at failure:")[0]
+    assert error.endswith("\n  page at failure: capture 1")
+
+
 def test_screenshot_cap_soft_skips(app_ws):
     """Hitting max_screenshots must not abort the test: the capped
     action is a noted no-op and later actions still run and count."""

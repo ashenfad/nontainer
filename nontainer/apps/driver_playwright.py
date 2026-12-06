@@ -36,6 +36,7 @@ from urllib.parse import urlsplit
 
 from .csp import csp_permits
 from .driver import (
+    LAST_LOOK,
     ActionOutcome,
     DriveReport,
     DriveSpec,
@@ -917,7 +918,7 @@ async def _drive(
                         # test just to add a screenshot and see the state.
                         shot = await _last_look(page)
                         if shot:
-                            detail += f"\n  page at failure: {shot}"
+                            detail += f"{LAST_LOOK}{shot}"
                         outcomes.append(
                             ActionOutcome(
                                 i, ok=False, error=detail, timed_out=timed_out
@@ -942,7 +943,7 @@ async def _drive(
                     # page closed, not a picture of it.
                     shot = await _last_look(page) if timed_out else None
                     if shot:
-                        detail += f"\n  page at failure: {shot}"
+                        detail += f"{LAST_LOOK}{shot}"
                     outcomes.append(
                         ActionOutcome(i, ok=False, error=detail, timed_out=timed_out)
                     )
