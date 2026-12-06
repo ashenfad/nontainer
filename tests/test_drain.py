@@ -4,6 +4,7 @@ gone, while sandtrap's broker stays warm for the next."""
 
 import multiprocessing.forkserver
 import os
+import re
 import signal
 import sys
 import threading
@@ -18,10 +19,12 @@ from nontainer import (
     NotSupportedError,
     PythonConfig,
     Runtime,
+    Store,
     ViewSpec,
     Workspace,
     WorkspaceError,
 )
+from nontainer.adapters.tools import Toolset
 from nontainer.providers.kvgit import KvgitProvider
 
 linux_only = pytest.mark.skipif(
@@ -276,6 +279,38 @@ def test_drain_after_close_still_confirms(helpers):
     helpers.append(_call(ws, "tree_state.spawn(60)"))
     ws.close()
     assert ws.runtime.drain().confirmed
+    assert not _running(helpers[0])
+
+
+@linux_only
+def test_a_forked_call_s_helpers_are_drained_after_it_returns(helpers):
+    """A call run on a fork (``Toolset(calls="fork")``) can return with
+    helpers still running; draining the session afterwards still answers
+    for them, though the fork's own runtime closed when the call ended."""
+    store = Store(memory=True)
+    ws = store.open(
+        "drain-fork",
+        python=PythonConfig(
+            isolation="process",
+            modules=[ModuleGrant(tree_state, host_fs=True)],
+            supervise_tree=True,
+            tree_grace=2.0,
+        ),
+    )
+    try:
+        out = Toolset(ws, calls="fork", tools="split").run_python(
+            "import tree_state\nprint(tree_state.spawn(60, ignore_term=True))"
+        )
+        assert not out.is_error, out.text
+        helpers.append(int(re.search(r"\d+", out.text).group()))
+        for settling in list(ws._settling):  # the fork's runtime is closed
+            settling.join(timeout=10)
+        result = ws.drain(timeout=30)
+    finally:
+        ws.close()
+        store.close()
+    assert result.confirmed, result
+    assert (result.helpers, result.killed) == (1, 1)
     assert not _running(helpers[0])
 
 
