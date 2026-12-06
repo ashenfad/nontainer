@@ -142,14 +142,13 @@ def test_terminal_pipeline(afs_ws):
     assert r.stdout.splitlines() == ["a", "b"]
 
 
-def test_cwd_stateful(afs_ws):
+def test_a_cd_lasts_for_the_call(afs_ws):
+    # Neither local dev nor CI installs the [agentfs] extra, so this
+    # runs only where it is installed by hand.
     afs_ws.terminal("mkdir -p deep/nest")
-    afs_ws.terminal("cd deep/nest")
-    # cwd starts at the workspace root (/workspace by default), so the
-    # relative cd lands under it. This assertion went stale when the
-    # root contract landed (0.2.0) — masked because neither local dev
-    # nor CI installs the [agentfs] extra.
-    assert afs_ws.terminal("pwd").stdout.strip() == "/workspace/deep/nest"
+    r = afs_ws.terminal("cd deep/nest && pwd")
+    assert r.stdout.strip() == "/workspace/deep/nest"
+    assert afs_ws.terminal("pwd").stdout.strip() == "/workspace"
 
 
 def test_terminal_failure(afs_ws):
