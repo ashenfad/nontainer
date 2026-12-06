@@ -39,17 +39,24 @@ def _settled(ws):
 # -- what a forked call does ---------------------------------------------------
 
 
-def test_a_forked_terminal_call_lands_its_files_and_cwd(ws, store):
+def test_a_forked_terminal_call_lands_its_files_and_not_its_cd(ws, store):
     toolset = Toolset(ws, calls="fork")
     out = toolset.terminal("mkdir -p d && cd d && echo hi > a.txt && pwd")
     assert not out.is_error
+    assert "/workspace/d" in out.text and "cwd isn't kept" in out.text
     assert ws.files.read("/workspace/d/a.txt") == b"hi\n"
-    assert ws.terminal("pwd").stdout.strip() == "/workspace/d"
+    assert ws.terminal("pwd").stdout.strip() == "/workspace"
     entry = ws.log(limit=1)[0]
     assert entry.info["tool"] == "terminal"
     assert entry.info["landed"][0].split("@")[0].startswith("s.call-")
     _settled(ws)
     assert _calls(store) == []
+
+
+def test_a_forked_call_that_moves_the_cwd_lands_it(ws):
+    ws.terminal("mkdir d")
+    run_forked(ws, "terminal", lambda fork: fork.terminal("cd d"))
+    assert ws.terminal("pwd").stdout.strip() == "/workspace/d"
 
 
 def test_a_forked_python_call_lands_its_cache_and_ui(ws):

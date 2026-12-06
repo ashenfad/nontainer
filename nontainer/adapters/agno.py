@@ -954,9 +954,13 @@ class WorkspaceTools(Toolkit):
             _agno_calls.note(workspace, fc, out.is_error)
             return out
 
-        def terminal(command: str, fc: FunctionCall = None) -> str:  # type: ignore[assignment]
+        def terminal(
+            command: str,
+            cwd: str = "",
+            fc: FunctionCall = None,  # type: ignore[assignment]
+        ) -> str:
             """Run a shell script in the persistent workspace."""
-            return noted(fc, toolset.terminal(command)).text
+            return noted(fc, toolset.terminal(command, cwd)).text
 
         terminal.__doc__ = toolset.description("terminal")
 
@@ -993,9 +997,13 @@ class WorkspaceTools(Toolkit):
 
         if split:
 
-            def run_python(code: str, fc: FunctionCall = None) -> str:  # type: ignore[assignment]
+            def run_python(
+                code: str,
+                cwd: str = "",
+                fc: FunctionCall = None,  # type: ignore[assignment]
+            ) -> str:
                 """Run Python in the sandboxed workspace environment."""
-                return noted(fc, toolset.run_python(code)).text
+                return noted(fc, toolset.run_python(code, cwd)).text
 
             # The ui note promises that artifacts display beside the
             # reply, which a host rendering this toolkit's conversation

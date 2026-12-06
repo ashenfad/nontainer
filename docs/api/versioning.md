@@ -14,7 +14,9 @@ reopen, a frozen read, a fork and `ws.land` all start from it, whether
 the session had mounts or attachments or not. A cwd inside a mount is
 stored as a path. A handle that can't reach the stored cwd starts at the
 workspace root and writes nothing until the agent changes directory,
-whether the mount is missing for it or the directory is gone.
+whether the mount is missing for it or the directory is gone. The
+agent's tools give every call a `cwd`, so the agent's own `cd` never
+moves the stored one.
 
 ```python
 ws.head: str | None      # current commit id; None if unversioned.

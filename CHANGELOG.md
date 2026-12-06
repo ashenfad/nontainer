@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Every `terminal` and `run_python` call the toolset runs is recorded in a call table** (`nontainer.calltable`, `Toolset(call_table=)`): in memory by default, or `store.calls(session)` for one every process sees, which marks a call lost when its process dies and tells the agent.
 - **`ws-ps` lists, waits for, reads back and stops a session's calls**, and `CallTable.kill` is the host's stop button; a killed call on a fork lands nothing.
 - **`ws.runtime.interrupt()` and `drain()` reach a call running on a fork for the workspace**, and `drain()` a finished one whose processes are still ending; `ws.close()` waits for a running one to land.
+- **`ws.terminal(cwd=)` and `ws.run_python(cwd=)` start a call in a directory of its own**: a `cd` inside lasts for the call, `result.cwd` says where it ended, and a call that only changed directory commits nothing.
+
+### Changed
+- **Breaking: the agent's `terminal` and `run_python` calls no longer carry a cwd between them**: each starts at the workspace root, or in the directory its new `cwd` argument names, so calls running side by side never race over one.
 
 ### Fixed
 - **A dud executor no longer scans every installed distribution on each open**: the module-to-distribution map is read only for a package grant, and again only after an install changes the import path.

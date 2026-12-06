@@ -30,6 +30,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
+import posixpath
 import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -191,6 +192,17 @@ def _finish(live: "LiveCall", landing: "Landing | None", out: ToolOutput) -> Too
     return out
 
 
+def _cwd_note(ended: str | None, cwd: str | None, root: str) -> str:
+    """A line for a call that ended in another directory than it
+    started in: the next call won't start there."""
+    if ended is None:
+        return ""
+    started = posixpath.normpath(posixpath.join(root, cwd or root))
+    if ended == started:
+        return ""
+    return f"\n[cwd isn't kept between calls: the next one starts at {root}]"
+
+
 def _object(properties: dict[str, Any], required: list[str]) -> dict[str, Any]:
     return {"type": "object", "properties": properties, "required": required}
 
@@ -199,7 +211,7 @@ _STRING = {"type": "string"}
 _OBJECT = {"type": "object", "additionalProperties": True}
 
 _PARAMETERS: dict[str, dict[str, Any]] = {
-    "terminal": _object({"command": _STRING}, ["command"]),
+    "terminal": _object({"command": _STRING, "cwd": _STRING}, ["command"]),
     "file_write": _object({"path": _STRING, "content": _STRING}, ["path", "content"]),
     "file_edit": _object(
         {
@@ -211,7 +223,7 @@ _PARAMETERS: dict[str, dict[str, Any]] = {
         ["path", "old_string", "new_string"],
     ),
     "view_image": _object({"path": _STRING}, ["path"]),
-    "run_python": _object({"code": _STRING}, ["code"]),
+    "run_python": _object({"code": _STRING, "cwd": _STRING}, ["code"]),
     # Lists and objects are also accepted as JSON strings: models send
     # them that way often enough that refusing one on the schema would
     # cost a turn the coercion below never needed to.
@@ -411,15 +423,18 @@ class Toolset:
                 )
             raise
 
-    def terminal(self, command: str) -> ToolOutput:
-        """Run a shell script in the persistent workspace."""
+    def terminal(self, command: str, cwd: str | None = None) -> ToolOutput:
+        """Run a shell script in the persistent workspace, starting at
+        ``cwd`` (default: the workspace root). A ``cd`` lasts for the
+        call only."""
         from ..calls import names_ws_git
 
+        root = self.workspace.root
         with self.lock:
             result, landing, live = self._on(
                 "terminal",
                 command,
-                lambda ws: ws.terminal(command),
+                lambda ws: ws.terminal(command, cwd=cwd or root),
                 in_place=names_ws_git(command),
             )
         note = _landing_note(landing, live)
@@ -427,7 +442,7 @@ class Toolset:
             live,
             landing,
             ToolOutput(
-                render_terminal(result) + note,
+                render_terminal(result) + _cwd_note(result.cwd, cwd, root) + note,
                 is_error=result.exit_code != 0 or bool(note),
             ),
         )
@@ -476,8 +491,10 @@ class Toolset:
             images=(ToolImage(data, fmt, source=path),),
         )
 
-    def run_python(self, code: str) -> ToolOutput:
-        """Run Python in the sandboxed workspace environment.
+    def run_python(self, code: str, cwd: str | None = None) -> ToolOutput:
+        """Run Python in the sandboxed workspace environment, starting at
+        ``cwd`` (default: the workspace root). An ``os.chdir`` lasts for
+        the call only.
 
         The result reports the ``ui = {...}`` artifacts the call saved,
         and files it wrote into the ui directory itself, which agents
@@ -495,7 +512,7 @@ class Toolset:
                 ui_before = set()
             # the agent sees the call's text and its ui; the rest of the
             # namespace is for host callers, and stays in the worker
-            result = ws.run_python(code, keep=("ui",))
+            result = ws.run_python(code, keep=("ui",), cwd=cwd or root)
             # run_python has already materialized ``ui``, so the value
             # here is an ArtifactPath and this pass adds only the names
             artifacts, problems = materialize_ui(ws, result.namespace.get("ui"))
@@ -510,12 +527,14 @@ class Toolset:
                     artifacts.append((fname, path))
             return result, artifacts, problems
 
+        root = self.workspace.root
         with self.lock:
             (result, artifacts, problems), landing, live = self._on(
                 "run_python", code, work
             )
         text = render_python(result)
         text += artifacts_note(artifacts)
+        text += _cwd_note(result.cwd, cwd, root)
         # Problems from both passes, each once: run_python's own (the
         # 8MB cap and its remediation) would otherwise vanish from the
         # result the agent reads.

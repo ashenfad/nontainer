@@ -559,6 +559,19 @@ class WorkspaceProvider(Protocol):
         """Drop uncommitted staged writes (requires ``caps.staging``)."""
         ...
 
+    def drop_unmoved_cwd(self) -> bool:
+        """Drop the staged writes when the only one is the cwd key put
+        back to the value the head holds, and say whether it did.
+
+        A filesystem that keeps the cwd in its kv writes the key on
+        every ``chdir``, so a call that changed directory and came back
+        (one given a ``cwd``, whose own is put back when it ends) would
+        otherwise commit a cwd that did not move. The workspace calls
+        this after a call that started with nothing staged. False, and
+        nothing dropped, for a provider without ``caps.staging`` or one
+        whose filesystem keeps the cwd elsewhere."""
+        ...
+
     # -- tags (gated by caps.tags) -------------------------------------
 
     def tag(

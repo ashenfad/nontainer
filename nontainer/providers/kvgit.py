@@ -945,6 +945,21 @@ class KvgitProvider:
             self._wt.discard()
         self._invalidate_fs()
 
+    def drop_unmoved_cwd(self) -> bool:
+        if self._wt is None:
+            return False
+        from monkeyfs import VirtualFS
+
+        key = VirtualFS.CWD_KEY
+        status = self._wt.status()
+        if status.removed or status.updated != {key}:
+            return False
+        if self._wt.get(key) != self.key_at(self._wt.head, key):
+            return False
+        self._wt.discard()
+        self._invalidate_fs()
+        return True
+
     # -- read views ------------------------------------------------------
 
     def files_at(self, commit: str) -> Mapping[str, Any]:

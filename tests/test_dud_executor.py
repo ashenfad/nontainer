@@ -17,6 +17,7 @@ zero-isolation default.
 """
 
 import json
+import os
 
 import pytest
 
@@ -80,6 +81,39 @@ def test_cwd_persists_across_calls(ws):
     assert r.stdout.strip().endswith("/sub")
     # host-side mirror caught up once the diff landed files under sub/
     assert ws.files.fs.read("/workspace/sub/here.txt").strip() == b"x"
+
+
+def test_a_call_given_a_cwd_starts_there_and_the_guest_follows_the_session_back(ws):
+    ws.terminal("mkdir -p a/b && echo x > a/b/f.txt")
+    r = ws.terminal("pwd && cd b && pwd", cwd="a")
+    first, second = r.stdout.split()
+    assert first.endswith("/a") and second.endswith("/a/b")
+    assert r.cwd == "/workspace/a/b"
+    assert ws.files.fs.getcwd() == "/workspace"
+    # the guest shell was left in a/b; a call given no cwd starts where
+    # the session is, and so does a python call, which starts wherever
+    # the guest shell stands
+    root = ws.terminal("pwd").stdout.strip()
+    assert not root.endswith(("/a", "/b"))
+    ws.terminal("cd b", cwd="a")
+    here = ws.run_python("import os\nprint(os.getcwd())").stdout.strip()
+    # python reports the resolved path (macOS: /var is /private/var)
+    assert os.path.realpath(here) == os.path.realpath(root)
+
+
+def test_python_given_a_cwd_starts_there_on_the_guest(ws):
+    # a file, so the directory reaches the host: an empty one made on the
+    # guest is not in the harvest
+    ws.terminal("mkdir -p a/b && echo x > a/b/f.txt")
+    r = ws.run_python("import os\nprint(os.getcwd())", cwd="a/b")
+    assert r, r.error
+    assert r.stdout.strip().endswith("/a/b")
+    assert ws.files.fs.getcwd() == "/workspace"
+
+
+def test_a_cd_into_a_new_empty_directory_still_holds_for_the_next_call(ws):
+    ws.terminal("mkdir e && cd e")
+    assert ws.terminal("pwd").stdout.strip().endswith("/e")
 
 
 # -- python ------------------------------------------------------------------

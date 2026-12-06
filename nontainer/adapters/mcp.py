@@ -201,8 +201,8 @@ def build_server(
     @server.tool(
         name="terminal", description=toolset.description("terminal") + resource_note
     )
-    async def terminal(command: str) -> _TextResult:
-        return _text(await _off_loop(lambda: toolset.terminal(command)))
+    async def terminal(command: str, cwd: str = "") -> _TextResult:
+        return _text(await _off_loop(lambda: toolset.terminal(command, cwd)))
 
     @server.tool(
         name="file_write",
@@ -327,8 +327,8 @@ def build_server(
             name="run_python",
             description=toolset.description("run_python") + resource_note,
         )
-        async def run_python(code: str) -> _TextResult:
-            return _text(await _off_loop(lambda: toolset.run_python(code)))
+        async def run_python(code: str, cwd: str = "") -> _TextResult:
+            return _text(await _off_loop(lambda: toolset.run_python(code, cwd)))
 
     if toolset.sessions is not None:
         # One tool with an action argument, the shape test_app has, and

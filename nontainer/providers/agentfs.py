@@ -643,6 +643,9 @@ class AgentFSProvider:
     def discard(self) -> None:
         raise self._unsupported("discard")
 
+    def drop_unmoved_cwd(self) -> bool:
+        return False  # no staging, and the filesystem keeps its cwd itself
+
     # -- tags: unsupported ---------------------------------------------
 
     def tag(
