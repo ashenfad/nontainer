@@ -998,7 +998,7 @@ requires-dist = [
     { name = "pytest-xdist", marker = "extra == 'dev'" },
     { name = "reprobate", specifier = ">=0.1.6" },
     { name = "ruff", marker = "extra == 'dev'" },
-    { name = "sandtrap", extras = ["render"], specifier = ">=0.5.7" },
+    { name = "sandtrap", extras = ["render"], specifier = ">=0.5.8" },
     { name = "sqlalchemy", marker = "extra == 'dev'" },
     { name = "starlette", marker = "extra == 'apps'", specifier = ">=0.37" },
     { name = "termish", specifier = ">=0.2.4" },
@@ -2032,14 +2032,14 @@ wheels = [
 
 [[package]]
 name = "sandtrap"
-version = "0.5.7"
+version = "0.5.8"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "monkeyfs" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/d7/75/de5001209e16d39df6a10752b1ea7deae071672980f239e14a8b39c5d486/sandtrap-0.5.7.tar.gz", hash = "sha256:a860a08b86d8d5f2244c860011c6412caf27f64424e8c927a9fa4fbfe3418ea0", size = 247266, upload-time = "2026-12-06T07:25:27.607Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/8e/b3/1357cad60721618de14ebb922ffb9a7a1d62fbbdab91e51a0834c8bbeaa6/sandtrap-0.5.8.tar.gz", hash = "sha256:b88de5b11d34fe1866d8be2eac9bb4d277c0637265eb356087c4b9330fc1094e", size = 250988, upload-time = "2026-12-06T21:54:35.522Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/17/8a/10cb414963918a29017352ead947725c8b3f4cd0b090f6d53d16a0bce8ae/sandtrap-0.5.7-py3-none-any.whl", hash = "sha256:388a333db50ad4d4bb66b9c117d3a85f61ce1d0f3e4bccd04c198a0424a734be", size = 138724, upload-time = "2026-12-06T07:25:26.511Z" },
+    { url = "https://files.pythonhosted.org/packages/d8/cc/9ee877ae1e85495c5d86cd24bee9ddc410ba579e6b9ea9ef36d3d562c4b4/sandtrap-0.5.8-py3-none-any.whl", hash = "sha256:6aecf8b19b971aaa29e13ef4259c557708e4874e6fc6b12518a8901188ad5516", size = 140788, upload-time = "2026-12-06T21:54:34.427Z" },
 ]
 
 [package.optional-dependencies]

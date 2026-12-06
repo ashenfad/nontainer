@@ -286,6 +286,28 @@ def test_killing_a_forked_call_drops_its_change(ws, store):
     assert not toolset.call_table.kill(call_id)  # already ended
 
 
+def test_killing_a_call_ends_it_inside_a_long_sleep(ws):
+    toolset = Toolset(ws, tools="split")
+    started = time.monotonic()
+    thread, box = _in_background(
+        lambda: toolset.run_python("import time\ntime.sleep(60)")
+    )
+    call_id = _running(toolset.call_table)
+    time.sleep(0.2)
+    assert toolset.call_table.kill(call_id)
+    thread.join(timeout=10)
+    assert not thread.is_alive()
+    assert box["out"].is_error and f"call {call_id} was stopped" in box["out"].text
+    assert time.monotonic() - started < 10
+
+
+def test_a_timeout_ends_a_call_inside_a_long_sleep(store):
+    with store.open("slow", python=PythonConfig(timeout=1)) as slow:
+        started = time.monotonic()
+        result = slow.run_python("import time\ntime.sleep(60)")
+    assert result.error and time.monotonic() - started < 10
+
+
 def test_killing_a_call_running_in_place_interrupts_it(ws):
     toolset = Toolset(ws, tools="split")
     thread, box = _in_background(lambda: toolset.run_python(LOOP))
