@@ -248,6 +248,10 @@ def test_a_cancel_before_the_run_starts_frees_its_branch(parent, store):
             gate.set()
             answer = await resume_when_free(sessions, second.name, "c.py")
             assert answer.text == "did c.py"
+            # A run gives its slot back when its runner returns and lands
+            # its answer a moment later on a thread, so with one slot the
+            # c.py run can end before a.py's answer is recorded.
+            assert await sessions.await_ready(timeout=5) == [first.name]
             assert sessions.result(first.name).text == "did a.py"
         finally:
             await sessions.aclose()
