@@ -822,6 +822,7 @@ class WorkspaceTools(Toolkit):
         vision: bool = True,
         calls: Calls = "in_place",
         call_table: Any = None,
+        detach: bool | float = False,
         **kwargs,
     ) -> None:
         """``apps``: an ``AppRuntime`` (from ``nontainer.apps.
@@ -870,6 +871,17 @@ class WorkspaceTools(Toolkit):
         (:mod:`nontainer.calltable`): in memory unless given,
         ``store.calls(session)`` for one every process sees. The
         toolkit's :attr:`call_table`.
+
+        ``detach``: with ``calls="fork"``, a ``terminal`` or
+        ``run_python`` call comes back before it ends when a note from
+        the person the agent works for has waited in ``tk.inbox`` for a
+        grace window (``True``: ``DETACH_GRACE`` seconds; a number: that
+        many): its result is a stand-in saying the call still runs, and
+        :meth:`deliver` puts the note with it, so the agent answers at
+        once. The call runs on and lands when it ends, and its end
+        arrives as a note in ``tk.inbox``, delivered with a later tool
+        result or waking the agent (:mod:`nontainer.wake`). See
+        :class:`~nontainer.adapters.tools.Toolset`.
 
         ``session_db``: a ``nontainer.adapters.agno_db.KvgitSessionDb``
         over the SAME workspace, or a ``KvgitStoreDb`` whose ``open``
@@ -925,6 +937,7 @@ class WorkspaceTools(Toolkit):
             inbox=self.inbox,
             calls=calls,
             call_table=call_table,
+            detach=detach,
         )
         self._toolset = toolset
         self.call_table = toolset.call_table

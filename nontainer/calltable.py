@@ -769,6 +769,8 @@ class CallTable:
         crash repeats queues it once."""
         if self._inbox is None:
             return
+        from .inbox import CALLS_LABEL
+
         unnoted = [
             c
             for c in self._records.rows().calls.values()
@@ -779,7 +781,7 @@ class CallTable:
                 _lost_text(call),
                 id=f"call-{call.id}-lost",
                 kind="mechanism",
-                label="ws-ps",
+                label=CALLS_LABEL,
             )
 
         def noted(rows: CallRows, read: Any) -> Any:
