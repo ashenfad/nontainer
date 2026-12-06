@@ -352,6 +352,29 @@ def test_the_model_hook_moves_notes_and_calls_back_first():
     assert calls == [0, 1, 2, 3]
 
 
+def test_the_model_hook_moves_notes_passed_by_place():
+    from nontainer.adapters.agno import move_notes_apart
+
+    model = _Recording.make([])
+    move_notes_apart(model)
+    messages = _messages(
+        dict(role="user", content="go"),
+        dict(role="tool", content="hi" + _block("look"), tool_call_id="a"),
+    )
+    model.invoke(messages)
+    list(model.invoke_stream(messages))
+    asyncio.run(model.ainvoke(messages))
+
+    async def stream():
+        return [r async for r in model.ainvoke_stream(messages)]
+
+    asyncio.run(stream())
+    assert len(model.requests) == 4
+    for sent in model.requests:
+        assert [m.role for m in sent] == ["user", "tool", "user"]
+        assert sent[1].content == "hi" and sent[2].content.endswith("look")
+
+
 def _agent(tk, model):
     from agno.agent import Agent
 
