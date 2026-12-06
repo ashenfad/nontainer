@@ -357,28 +357,37 @@ def _apart_class(cls: type) -> type:
         if made is not None:
             return made
 
-        def request(model: Any, kwargs: dict[str, Any]) -> dict[str, Any]:
+        def request(
+            model: Any, args: tuple[Any, ...], kwargs: dict[str, Any]
+        ) -> tuple[tuple[Any, ...], dict[str, Any]]:
+            # every agno model takes the messages first, by name or by place
             readers = model.__dict__.get(_READERS)
             if readers is not None:
                 readers()
-            messages = kwargs.get("messages")
-            if messages is None:
-                return kwargs
-            return {**kwargs, "messages": notes_apart(list(messages))}
+            if kwargs.get("messages") is not None:
+                return args, {
+                    **kwargs,
+                    "messages": notes_apart(list(kwargs["messages"])),
+                }
+            if args and args[0] is not None:
+                return (notes_apart(list(args[0])), *args[1:]), kwargs
+            return args, kwargs
 
         def invoke(self: Any, *args: Any, **kwargs: Any) -> Any:
-            return cls.invoke(self, *args, **request(self, kwargs))  # type: ignore[attr-defined]
+            args, kwargs = request(self, args, kwargs)
+            return cls.invoke(self, *args, **kwargs)  # type: ignore[attr-defined]
 
         async def ainvoke(self: Any, *args: Any, **kwargs: Any) -> Any:
-            return await cls.ainvoke(self, *args, **request(self, kwargs))  # type: ignore[attr-defined]
+            args, kwargs = request(self, args, kwargs)
+            return await cls.ainvoke(self, *args, **kwargs)  # type: ignore[attr-defined]
 
         def invoke_stream(self: Any, *args: Any, **kwargs: Any) -> Any:
-            yield from cls.invoke_stream(self, *args, **request(self, kwargs))  # type: ignore[attr-defined]
+            args, kwargs = request(self, args, kwargs)
+            yield from cls.invoke_stream(self, *args, **kwargs)  # type: ignore[attr-defined]
 
         async def ainvoke_stream(self: Any, *args: Any, **kwargs: Any) -> Any:
-            async for response in cls.ainvoke_stream(  # type: ignore[attr-defined]
-                self, *args, **request(self, kwargs)
-            ):
+            args, kwargs = request(self, args, kwargs)
+            async for response in cls.ainvoke_stream(self, *args, **kwargs):  # type: ignore[attr-defined]
                 yield response
 
         made = type(
