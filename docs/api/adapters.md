@@ -15,7 +15,8 @@ Toolset(
     sessions: SessionRunner | Sessions | None = None,  # adds sessions
     terminal_primer: str | None = None,
     python_primer: str | None = None,
-    vision: bool = True,                # False: no view_image, test_app screenshots as paths
+    vision: bool = True,                # False: no view_image (test_app's output
+                                        # still carries its captures, for the host)
     inbox: Inbox | None = None,         # where a helper built from a runner
                                         # puts its answers, and what a
                                         # detachable call listens to
@@ -33,7 +34,9 @@ toolset.terminal(command, cwd=None) -> ToolOutput
                                         # and file_write, file_edit, view_image,
                                         # run_python(code, cwd=None), test_app,
                                         # sessions_action
-toolset.test_app(actions, viewport="desktop", bind=None, *, cancelled=None)
+toolset.test_app(actions, viewport="desktop", bind=None, log=False, *, cancelled=None)
+                                        # images: the run's captures, in order;
+                                        # log: the run's whole log in the text;
                                         # cancelled: the harness's stop check, never
                                         # the model's; an interrupt of ws.runtime stops it too
 toolset.lock                            # the fence every call takes (not sessions)
@@ -52,7 +55,7 @@ class Tool:
 @dataclass(frozen=True)
 class ToolOutput:
     text: str                           # what the model reads
-    images: tuple[ToolImage, ...] = ()  # ToolImage(data, format, source)
+    images: tuple[ToolImage, ...] = ()  # ToolImage(data, format, source=None)
     written: str | None = None          # the path file_write wrote
     is_error: bool = False              # the call did not do what it was asked
 ```
@@ -278,7 +281,7 @@ WorkspaceTools(
     terminal_primer: str | None = None, # host guidance → terminal tool
     python_primer: str | None = None,   # host guidance → run_python tool
     vision: bool = True,                # False: no view_image; test_app
-                                        # screenshots come back as paths
+                                        # returns its text alone
     calls: "in_place" | "fork" = "in_place",  # see the toolset's forked calls
     call_table: CallTable | None = None,
     detach: bool | float = False,       # see the toolset's detaching calls;
@@ -299,8 +302,9 @@ or `classes` → split `terminal` + `run_python`. Parallel tool calls
 serialize safely (agno `arun()` runs sync tools concurrently on
 threads; the workspace's internal lock enforces single-writer, and
 the adapter's own lock fences its surrounding work). With `apps=`, `test_app`
-returns `ToolResult(content=..., images=[...])` — screenshots as real
-images for vision models (paths only under `vision=False`).
+returns `ToolResult(content=..., images=[...])` — its captures as real
+images for vision models (the text alone under `vision=False`, which
+still numbers the captures).
 
 **Primers** append embedder guidance to a tool's description — the
 place to tell the agent about conventions the core can't infer (e.g.
@@ -738,7 +742,7 @@ CLI: `python -m nontainer.adapters.mcp --session S [--store DIR]
 [--backend kvgit] [--tools auto|terminal|split] [--no-cache]
 [--module NAME ...] [--apps] [--mount POINT=DIR[:rw] ...]` (stdio
 transport). `--apps` enables the apps loop — a `test_app` tool
-(screenshots return as MCP image content; needs the `[apps]` extra +
+(captures return as MCP image content; needs the `[apps]` extra +
 `playwright install chromium`, checked lazily at first `test_app`),
 plus the `ws-curl` terminal builtin on executors that support injected
 commands, or ferry `ws-*` verbs into guests (see `ws.runtime.supports_commands`

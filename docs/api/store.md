@@ -453,10 +453,10 @@ Deleting the session leaves every version of it exactly as it was.
 `paths` are workspace paths: relative entries are taken under `ws.root`
 (`"app/"` means `<root>/app`), absolute ones as given, trailing slash
 optional. `exclude` takes the same spelling and leaves those paths out
-from under `paths`. Its default leaves out what an app's authoring loop
-writes for the agent alone — `app/logs/` (the handler log, whose
-tracebacks and exception messages can carry secrets) and
-`app/screenshots/` (test_app's captures); pass `exclude=()` to publish
+from under `paths`. Its default leaves out where an app's authoring
+loop wrote for the agent alone in older versions — `app/logs/` (the
+handler log, whose tracebacks and exception messages can carry secrets)
+and `app/screenshots/` (test_app's captures); pass `exclude=()` to publish
 everything under `paths`, or the default's entries plus your own to
 leave out more. Publishing paths that hold no files, once `exclude` is
 left out, is refused rather than producing an empty version. `ws` must

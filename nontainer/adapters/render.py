@@ -308,8 +308,6 @@ __WS__/app/index.html          <- entry page (served at the app root)
 __WS__/app/api/<name>.py       <- backend endpoint at api/<name> (the URL has
                             NO .py: __WS__/app/api/scores.py serves api/scores)
 __WS__/app/api/_helpers.py     <- _-prefixed files: importable, not routable
-__WS__/app/logs/api.log        <- one line per request + handler errors and
-                            prints (tail it to debug)
 
 __HANDLER_EXAMPLE__
 Rules: ONLY verb functions (get/post/put/delete/patch) are routed — a
@@ -540,7 +538,8 @@ _CURL_NOTE = """Test endpoints instantly with ws-curl (no server):
 ws-curl $APP_ORIGIN/api/scores?limit=3. `-f` fails the call (exit 22)
 on 4xx/5xx — without it an error status reads as a response. Pipelines
 compose: ws-curl $APP_ORIGIN/api/scores | jq . Save a large or binary
-body with -o FILE rather than printing it.
+body with -o FILE rather than printing it. A handler's traceback and
+prints come back on stderr, in the same call.
 Test the logic below a request with `ws-pytest` (tests/test_<name>.py)
 and a frontend module with `ws-vitest` (tests/<name>.test.js) — both
 live in tests/, never under app/, which publishes them.
@@ -656,11 +655,12 @@ URLs (fetch('api/x'), never fetch('/api/x')). Prefer {"assert": ...}
 over read-and-check when you know the expected condition. When an
 assert fails, fix the APP, not the assert — weakening an assertion
 until it cannot fail (e.g. `x !== '0' || x === '0'`) verifies nothing.
-Screenshots are returned as images AND saved to
-__WS__/app/screenshots/.
-Backend errors land in __WS__/app/logs/api.log, which also records one
-line per request (METHOD path -> status) — so that file tells you
-whether your fetch even reached the backend. Tail it to debug."""
+Screenshots come back as images in the result, numbered in capture
+order (capture 1, capture 2, ...); nothing is saved to the workspace.
+A request that failed is listed with its handler's error under it.
+"log": true adds the run's whole log: one line per api request
+(METHOD path -> status) and what each handler printed — so it tells
+you whether your fetch even reached the backend."""
 
 
 def test_app_description(
@@ -670,10 +670,9 @@ def test_app_description(
     (``ws.root``, or ``root`` when there is no workspace to hand).
 
     The paths in it are paths the agent types into the terminal, so
-    they carry the root the terminal's own notes carry: a bare
-    ``/app/logs/api.log`` is a file that does not exist at a workspace
-    root of ``/workspace``, and an agent that tails it learns nothing
-    about its app."""
+    they carry the root the terminal's own notes carry: a bare ``/app``
+    is a directory that does not exist at a workspace root of
+    ``/workspace``, and an agent that looks there finds no app."""
     if root is None:
         root = ws.root if ws is not None else "/workspace"
     text = _TEST_APP_TEMPLATE + _BIND_NOTE

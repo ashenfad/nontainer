@@ -1,6 +1,7 @@
 """App handlers: request contract, dispatch, transactionality, curl."""
 
 import json
+import logging
 
 import pytest
 
@@ -19,6 +20,21 @@ from nontainer.providers import KvgitProvider
 def make_ws(**kwargs):
     ws = Workspace(KvgitProvider.open(None, session="s1"), **kwargs)
     return ws, enable_apps(ws)
+
+
+@pytest.fixture
+def applog(caplog):
+    """What the runtime logged to the ``nontainer.apps`` logger, where a
+    request that carries no log of its own and meets no ``log_sink``
+    sends its diagnostics: the lines so far, one per record."""
+    caplog.set_level(logging.DEBUG, logger="nontainer.apps")
+
+    def lines() -> str:
+        return "".join(
+            f"{r.getMessage()}\n" for r in caplog.records if r.name == "nontainer.apps"
+        )
+
+    return lines
 
 
 def write_handler(ws, name: str, source: str) -> None:
@@ -212,9 +228,9 @@ def test_404_py_suffix_gets_did_you_mean():
     ws.close()
 
 
-def test_handler_bare_expressions_do_not_echo():
+def test_handler_bare_expressions_do_not_echo(applog):
     """Handlers are scripts: run_python's notebook echo must not leak
-    module-level bare-expression reprs into api.log."""
+    module-level bare-expression reprs into the log."""
     ws, rt = make_ws()
     write_handler(
         ws,
@@ -223,14 +239,14 @@ def test_handler_bare_expressions_do_not_echo():
     )
     r = rt.dispatch(request("GET", "/api/quiet"))
     assert r.status == 200
-    log = ws.files.fs.read("/workspace/app/logs/api.log").decode()
+    log = applog()
     # The request line is expected; an echoed `2` from `1 + 1` is not.
     assert "] stdout:" not in log
     assert log.endswith("GET /api/quiet -> 200\n")
     ws.close()
 
 
-def test_handler_error_logs_traceback_and_request():
+def test_handler_error_logs_traceback_and_request(applog):
     """The two things the observed repair loops starved for: WHERE the
     handler broke (frames + line numbers, not a bare message) and WHICH
     request broke it (the query string in the tag — identical bare
@@ -243,21 +259,21 @@ def test_handler_error_logs_traceback_and_request():
     )
     r = rt.dispatch(request("GET", "/api/boom?source=filtered&makes=Tesla"))
     assert r.status == 500
-    log = ws.files.fs.read("/workspace/app/logs/api.log").decode()
+    log = applog()
     assert "[boom:get ?source=filtered&makes=Tesla] ERROR:" in log
     assert "Traceback (most recent call last)" in log
     assert "line 3" in log and "IndexError" in log
     ws.close()
 
 
-def test_blocked_import_in_handler_logs_hint():
-    """subprocess/requests inside a handler: the api.log entry (the
-    documented repair loop) redirects to the terminal's curl."""
+def test_blocked_import_in_handler_logs_hint(applog):
+    """subprocess/requests inside a handler: the log entry redirects to
+    the terminal's curl."""
     ws, rt = make_ws()
     write_handler(ws, "probe", "import requests\ndef get(req): return {}")
     r = rt.dispatch(request("GET", "/api/probe"))
     assert r.status == 500
-    log = ws.files.fs.read("/workspace/app/logs/api.log").decode()
+    log = applog()
     assert "[hint: " in log and "curl" in log
     ws.close()
 
@@ -307,23 +323,23 @@ def test_http_error_is_structured():
     ws.close()
 
 
-def test_crash_is_500_and_logged():
+def test_crash_is_500_and_logged(applog):
     ws, rt = make_ws()
     write_handler(ws, "boom", "def get(req):\n    return 1 / 0\n")
     resp = rt.dispatch(request("GET", "/api/boom"))
     assert resp.status == 500
-    log = ws.files.fs.read("/workspace/app/logs/api.log").decode()
+    log = applog()
     assert "ZeroDivisionError" in log
     ws.close()
 
 
-def test_handler_print_lands_in_log():
+def test_handler_print_lands_in_log(applog):
     ws, rt = make_ws()
     write_handler(
         ws, "chatty", "def get(req):\n    print('debugging')\n    return {}\n"
     )
     rt.dispatch(request("GET", "/api/chatty"))
-    assert "debugging" in ws.files.fs.read("/workspace/app/logs/api.log").decode()
+    assert "debugging" in applog()
     ws.close()
 
 
@@ -342,7 +358,7 @@ def test_handler_sees_cache_and_files():
     ws.close()
 
 
-def test_shared_code_takes_its_dependencies_as_arguments():
+def test_shared_code_takes_its_dependencies_as_arguments(applog):
     """A guard on behavior that already holds, not a fix: injected host
     objects are bound into the handler's exec namespace, never into the
     globals of a module it imports. So a helper taking db as a parameter
@@ -379,7 +395,7 @@ def test_shared_code_takes_its_dependencies_as_arguments():
 
     ambient = rt.dispatch(request("GET", "/api/ambient"))
     assert ambient.status == 500
-    log = ws.files.fs.read("/workspace/app/logs/api.log").decode()
+    log = applog()
     assert "NameError: name 'db' is not defined" in log
     ws.close()
 
@@ -430,14 +446,14 @@ def test_post_can_write():
     ws.close()
 
 
-def test_a_refused_write_says_why_in_the_log():
+def test_a_refused_write_says_why_in_the_log(applog):
     """The executor's refusal names no reason, since one read-only view
     serves a GET, a published app and the readonly_handlers policy, so
-    dispatch adds it to the handler's api.log entry."""
+    dispatch adds it to the handler's log entry."""
     ws, rt = make_ws()
     write_handler(ws, "sneaky", "def get(req):\n    cache['x'] = 1\n    return {}\n")
     assert rt.dispatch(request("GET", "/api/sneaky")).status == 500
-    log = ws.files.fs.read("/workspace/app/logs/api.log").decode()
+    log = applog()
     assert "cache is read-only in this handler" in log
     assert "[hint: a GET handler can't write files or the cache;" in log
     assert "in GET handlers" not in log
@@ -474,10 +490,10 @@ def _readonly_ws(isolation: str, **python):
 
 
 @pytest.mark.parametrize("isolation", ["none", "process"])
-def test_readonly_handlers_refuse_every_verbs_writes(isolation):
+def test_readonly_handlers_refuse_every_verbs_writes(isolation, applog):
     """Under the policy a handler of any verb runs against the read-only
     filesystem and cache: each kind of write raises where it happens,
-    the request answers 500, nothing lands, and api.log says why."""
+    the request answers 500, nothing lands, and the log says why."""
     ws, rt = _readonly_ws(isolation)
     try:
         for verb in ("get", "post", "put", "patch", "delete"):
@@ -491,7 +507,7 @@ def test_readonly_handlers_refuse_every_verbs_writes(isolation):
                 assert ws.files.read("seed.txt") == b"seed", (verb, kind)
                 assert "written" not in ws.cache, (verb, kind)
                 assert ws.cache["seed"] == 1, (verb, kind)
-        log = ws.files.fs.read("/workspace/app/logs/api.log").decode()
+        log = applog()
         assert "[post_cache_set:post] ERROR" in log
         assert "this app's handlers can't write files or the cache, whatever" in log
         assert "a GET handler can't" not in log
@@ -654,11 +670,7 @@ def test_error_responses_are_json():
 
     r = rt.dispatch(request("GET", "/api/boom"))  # handler crash
     assert r.status == 500 and r.content_type == "application/json"
-    body = json.loads(r.content)
-    assert (
-        body["error"] == "internal error"
-        and body["log"] == "/workspace/app/logs/api.log"
-    )
+    assert json.loads(r.content) == {"error": "internal error"}
 
     r = rt.dispatch(request("GET", "/api/teapot"))  # intentional HttpError
     assert r.status == 418
@@ -670,7 +682,7 @@ def test_error_responses_are_json():
     ws.close()
 
 
-def test_nonverb_functions_noted_in_log_once():
+def test_nonverb_functions_noted_in_log_once(applog):
     """`def query(req)` is never routed — the gemma lesson: the filter
     logic sat in a dead function while get() ignored the params. The
     log (the documented repair loop) names it, once per module version."""
@@ -684,7 +696,7 @@ def test_nonverb_functions_noted_in_log_once():
     )
     rt.dispatch(request("GET", "/api/stats"))
     rt.dispatch(request("GET", "/api/stats"))  # same version: no repeat
-    log = ws.files.fs.read("/workspace/app/logs/api.log").decode()
+    log = applog()
     assert log.count("query() defined but not an HTTP verb") == 1
     assert "_helper" not in log  # underscore-private: fine, unnoted
 
@@ -695,71 +707,133 @@ def test_nonverb_functions_noted_in_log_once():
         "def get(req):\n    return {'n': 1}\n\ndef search(req):\n    pass\n",
     )
     rt.dispatch(request("GET", "/api/stats"))
-    log = ws.files.fs.read("/workspace/app/logs/api.log").decode()
+    log = applog()
     assert "search() defined but not an HTTP verb" in log
+    ws.close()
+
+
+def test_a_nonverb_note_reaches_the_agent_whoever_saw_it_first(applog):
+    """The runtime's own log hears the note once per module version; a
+    request that carries its own log (ws-curl, test_app's page) hears it
+    every time, so a preview that hit the endpoint first can't use it up."""
+    ws, rt = make_ws()
+    write_handler(
+        ws, "stats", "def get(req):\n    return {}\n\ndef query(req):\n    pass\n"
+    )
+    rt.dispatch(request("GET", "/api/stats"))
+    rt.dispatch(request("GET", "/api/stats"))
+    assert applog().count("query() defined but not an HTTP verb") == 1
+    for _ in range(2):
+        said = []
+        rt.dispatch(request("GET", "/api/stats"), log=said.append)
+        assert "query() defined but not an HTTP verb" in "\n".join(said)
     ws.close()
 
 
 # -- the log as evidence -----------------------------------------------------------
 
 
-def test_log_opens_with_a_header():
-    """An empty log and a broken one read identically to an agent
-    tailing the file — both say "logging is broken" rather than
-    "nothing has errored yet". The header is the file's own evidence
-    that the mechanism works."""
-    ws, rt = make_ws()
-    write_handler(ws, "ok", "def get(req):\n    return {'ok': True}\n")
-    rt.dispatch(request("GET", "/api/ok"))
-    log = ws.files.fs.read("/workspace/app/logs/api.log").decode()
-    assert log.startswith("# api.log")
-    assert "NOT that logging is broken" in log
-    ws.close()
-
-
 def test_enable_apps_does_not_materialize_the_app_dir():
     """Embedders answer "has the agent built an app yet?" with
     isdir(<root>/app) — studio's preview probe does. Wiring the runtime
-    up must not answer yes on the agent's behalf, which is why the
-    header waits for the first log write instead of being pre-created.
-    """
+    up must not answer yes on the agent's behalf."""
     ws, _ = make_ws()
     assert not ws.files.fs.exists("/workspace/app")
     ws.close()
 
 
-def test_header_written_once_across_many_requests():
-    """Reopened and forked sessions keep their log history."""
+def test_the_log_goes_to_the_logger_request_lines_at_debug(applog, caplog):
+    """With no log of the request's own and no sink, a request line is
+    debug and a handler's error a warning, so a host's default logging
+    shows the errors without every request."""
     ws, rt = make_ws()
     write_handler(ws, "ok", "def get(req):\n    return {'ok': True}\n")
+    write_handler(ws, "boom", "def get(req):\n    return [][0]\n")
     rt.dispatch(request("GET", "/api/ok"))
-    rt.dispatch(request("GET", "/api/ok"))
-    # a second runtime over the same workspace: appends, never truncates
-    rt2 = AppRuntime(ws)
-    rt2.dispatch(request("GET", "/api/ok"))
-    log = ws.files.fs.read("/workspace/app/logs/api.log").decode()
-    assert log.count("# api.log") == 1
-    assert log.count("GET /api/ok -> 200") == 3
+    rt.dispatch(request("GET", "/api/boom"))
+    levels = {
+        r.getMessage().splitlines()[0]: r.levelno
+        for r in caplog.records
+        if r.name == "nontainer.apps"
+    }
+    assert levels["GET /api/ok -> 200"] == logging.DEBUG
+    assert levels["GET /api/boom -> 500"] == logging.DEBUG
+    errors = [line for line in levels if line.startswith("[boom:get] ERROR:")]
+    assert [levels[line] for line in errors] == [logging.WARNING]
     ws.close()
 
 
-def test_successful_requests_are_logged():
+def test_a_request_with_its_own_log_is_told_its_diagnostics_alone(applog):
+    """``dispatch(log=)`` is how ws-curl and test_app tell the agent:
+    the request's diagnostics go to the caller and nowhere else, and
+    its own request line is left out, since the caller made it."""
+    ws, rt = make_ws()
+    write_handler(ws, "boom", "def get(req):\n    print('before')\n    return [][0]\n")
+    said = []
+    assert rt.dispatch(request("GET", "/api/boom"), log=said.append).status == 500
+    told = "\n".join(said)
+    assert "[boom:get] ERROR:" in told and "IndexError" in told
+    assert "before" in told
+    assert "GET /api/boom -> 500" not in told
+    assert applog() == ""
+    ws.close()
+
+
+def test_log_sink_takes_what_a_request_without_a_log_says(applog):
+    ws = Workspace(KvgitProvider.open(None, session="s1"))
+    lines = []
+    rt = AppRuntime(ws, log_sink=lines.append)
+    write_handler(ws, "boom", "def get(req):\n    return [][0]\n")
+    rt.dispatch(request("GET", "/api/boom"))
+    assert any("[boom:get] ERROR:" in line for line in lines)
+    assert lines[-1] == "GET /api/boom -> 500"
+    assert applog() == ""
+    ws.close()
+
+
+def test_a_raising_log_sink_warns_once_and_dispatch_goes_on():
+    ws = Workspace(KvgitProvider.open(None, session="s1"))
+
+    def broken(line):
+        raise OSError("disk full")
+
+    rt = AppRuntime(ws, log_sink=broken)
+    write_handler(ws, "boom", "def get(req):\n    return [][0]\n")
+    with pytest.warns(RuntimeWarning, match="handler log write failed"):
+        assert rt.dispatch(request("GET", "/api/boom")).status == 500
+    assert rt.dispatch(request("GET", "/api/boom")).status == 500
+    ws.close()
+
+
+def test_a_handler_error_writes_nothing_to_the_workspace():
+    """The log is never a file: a failed request leaves the workspace as
+    it found it, so a forked call can land over it and the next POST
+    keeps its rollback."""
+    ws, rt = make_ws()
+    write_handler(ws, "boom", "def get(req):\n    print('hi')\n    return [][0]\n")
+    ws.commit()
+    assert rt.dispatch(request("GET", "/api/boom")).status == 500
+    assert not ws.uncommitted
+    assert not ws.files.fs.exists("/workspace/app/logs")
+    ws.close()
+
+
+def test_successful_requests_are_logged(applog):
     """The ambiguity this closes: a handler that never errors logged
     NOTHING, so an empty log sent the repair loop hunting a phantom
     logging bug instead of reading the (working) app."""
     ws, rt = make_ws()
     write_handler(ws, "ok", "def get(req):\n    return {'ok': True}\n")
     rt.dispatch(request("GET", "/api/ok?limit=5"))
-    rt.flush_log()
-    log = ws.files.fs.read("/workspace/app/logs/api.log").decode()
+    log = applog()
     assert "GET /api/ok?limit=5 -> 200" in log
     ws.close()
 
 
 def test_read_only_requests_leave_a_clean_workspace_clean():
-    """Per-request atomicity is gated on `not ws.uncommitted`, so a request
-    line written during a GET would silently disable handler rollback
-    for the next mutating request. Read-only lines buffer instead."""
+    """Per-request atomicity is gated on `not ws.uncommitted`, so a
+    request that wrote its log line to the workspace during a GET would
+    silently disable handler rollback for the next mutating request."""
     ws, rt = make_ws()
     write_handler(ws, "ok", "def get(req):\n    return {'ok': True}\n")
     ws.commit()
@@ -793,17 +867,17 @@ def test_a_prior_get_does_not_cost_the_next_post_its_rollback():
         ws.close()
 
 
-def test_buffered_lines_flush_in_order_when_a_handler_errors():
-    """A traceback must sit beneath the requests that preceded it —
-    an out-of-order log reads as a stale one."""
+def test_the_log_keeps_request_order(applog):
+    """A traceback sits beneath the requests that preceded it and above
+    its own request line — an out-of-order log reads as a stale one."""
     ws, rt = make_ws()
     write_handler(ws, "ok", "def get(req):\n    return {'ok': True}\n")
     write_handler(ws, "boom", "def get(req):\n    return [][0]\n")
     ws.commit()
     rt.dispatch(request("GET", "/api/ok?a=1"))
     rt.dispatch(request("GET", "/api/ok?a=2"))
-    rt.dispatch(request("GET", "/api/boom"))  # the error flushes the buffer
-    log = ws.files.fs.read("/workspace/app/logs/api.log").decode()
+    rt.dispatch(request("GET", "/api/boom"))
+    log = applog()
     order = [
         log.index("GET /api/ok?a=1 -> 200"),
         log.index("GET /api/ok?a=2 -> 200"),
@@ -864,54 +938,64 @@ def test_bare_curl_is_gone():
         ws.close()
 
 
-def test_curl_flushes_the_log_it_tells_the_agent_to_read():
-    """curl runs inside a tool call that commits anyway, and the
-    agent's next move is to tail the log."""
+def test_curl_prints_the_handlers_log_on_stderr(applog):
+    """The agent sees why an endpoint failed in the same call: the
+    handler's traceback and prints ride stderr (which the transcript
+    shows), the body stays clean for a pipeline, and -f puts the status
+    line first."""
     ws, rt = make_ws()
+    write_handler(ws, "boom", "def get(req):\n    print('looking')\n    return [][0]\n")
     write_handler(ws, "ok", "def get(req):\n    return {'ok': True}\n")
     ws.commit()
-    assert ws.terminal("ws-curl $APP_ORIGIN/api/ok").exit_code == 0
-    log = ws.files.fs.read("/workspace/app/logs/api.log").decode()
-    assert "GET /api/ok -> 200" in log
+    r = ws.terminal("ws-curl $APP_ORIGIN/api/boom | jq -r .error")
+    assert r.exit_code == 0
+    shown = r.stdout + r.stderr
+    assert "[boom:get] ERROR:" in shown and "IndexError" in shown
+    assert "looking" in shown
+    assert shown.endswith("internal error\n")  # jq read the body alone
+    r = ws.terminal("ws-curl -f $APP_ORIGIN/api/boom")
+    assert r.exit_code == 22
+    assert r.stderr.startswith("ws-curl: HTTP 500\n")
+    assert "IndexError" in r.stderr
+    clean = ws.terminal("ws-curl $APP_ORIGIN/api/ok")
+    assert clean.exit_code == 0
+    assert json.loads(clean.stdout) == {"ok": True} and clean.stderr == ""
+    assert applog() == ""  # told the agent, not the host
     ws.close()
 
 
-def test_missing_endpoint_is_logged_with_its_status():
+def test_missing_endpoint_is_logged_with_its_status(applog):
     """The frontend-typo case: the agent sees the request ARRIVED and
     404'd, rather than an empty log that implicates the backend."""
     ws, rt = make_ws()
     rt.dispatch(request("GET", "/api/ghost"))
-    # Direct dispatch buffers request lines while the workspace is clean;
-    # test_app normally flushes at the end of its run, the observation
-    # boundary this unit test invokes explicitly.
-    rt.flush_log()
-    log = ws.files.fs.read("/workspace/app/logs/api.log").decode()
+    log = applog()
     assert "GET /api/ghost -> 404" in log
     ws.close()
 
 
-def test_error_traceback_precedes_its_request_line():
+def test_error_traceback_precedes_its_request_line(applog):
     """Both records for one request, in order — the tagged traceback
     then the summary, so a 500 in the log is never orphaned."""
     ws, rt = make_ws()
     write_handler(ws, "boom", "def get(req):\n    return [][0]\n")
     rt.dispatch(request("GET", "/api/boom"))
-    log = ws.files.fs.read("/workspace/app/logs/api.log").decode()
+    log = applog()
     assert log.index("[boom:get] ERROR:") < log.index("GET /api/boom -> 500")
     ws.close()
 
 
-def test_static_requests_are_not_logged():
+def test_static_requests_are_not_logged(applog):
     """Static assets are high-volume and low-signal; logging them
-    would bury the tracebacks the file exists for."""
+    would bury the tracebacks the log exists for."""
     ws, rt = make_ws()
     ws.files.fs.write("/workspace/app/index.html", b"<h1>hi</h1>")
     write_handler(ws, "ok", "def get(req):\n    return {'ok': True}\n")
     assert rt.dispatch(request("GET", "/index.html")).status == 200
-    assert not ws.files.fs.exists("/workspace/app/logs/api.log")  # nothing to say
-    rt.dispatch(request("GET", "/api/ok"))  # now the log exists
+    rt.dispatch(request("GET", "/api/ok"))
     assert rt.dispatch(request("GET", "/index.html")).status == 200
-    log = ws.files.fs.read("/workspace/app/logs/api.log").decode()
+    log = applog()
+    assert "GET /api/ok -> 200" in log
     assert "index.html" not in log
     ws.close()
 
@@ -1022,10 +1106,7 @@ def test_follow_location_with_stub_runtime():
     class StubRt:
         config = AppsConfig()
 
-        def flush_log(self):
-            pass
-
-        def dispatch(self, req):
+        def dispatch(self, req, *, bind=None, log=None):
             seen.append(req.path)
             if req.path == "/api/old":
                 return WireResponse(302, b"moved", "text/plain", {"location": "nums"})
@@ -1086,10 +1167,7 @@ def test_inferred_post_becomes_get_on_redirect():
     class StubRt:
         config = AppsConfig()
 
-        def flush_log(self):
-            pass
-
-        def dispatch(self, req):
+        def dispatch(self, req, *, bind=None, log=None):
             seen.append((req.method, req.path, req.body))
             if req.path == "/api/new":
                 return WireResponse(200, b'{"ok": true}', "application/json", {})
@@ -1196,7 +1274,7 @@ def test_verb_in_comment_is_405():
     ws.close()
 
 
-def test_get_cache_pop_is_permission_error_not_attribute_error():
+def test_get_cache_pop_is_permission_error_not_attribute_error(applog):
     """PR#1 review: derived mutators must raise PermissionError."""
     ws, rt = make_ws()
     ws.cache["k"] = 1
@@ -1204,7 +1282,7 @@ def test_get_cache_pop_is_permission_error_not_attribute_error():
     write_handler(ws, "popper", "def get(req):\n    cache.pop('k')\n    return {}\n")
     resp = rt.dispatch(request("GET", "/api/popper"))
     assert resp.status == 500
-    log = ws.files.fs.read("/workspace/app/logs/api.log").decode()
+    log = applog()
     assert "PermissionError" in log and "AttributeError" not in log
     assert ws.cache["k"] == 1
     ws.close()

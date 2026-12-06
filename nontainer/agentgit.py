@@ -540,7 +540,7 @@ class AgentGit:
     def _visible(self, paths: set[str]) -> set[str]:
         """``paths`` less anything this session's view hides, and less
         authoring output (see :mod:`nontainer.ignore`): the logs and
-        captures the app runtime writes are never work, so no status
+        captures older app runtimes wrote are never work, so no status
         lists them and no commit takes them."""
         paths = self._ws._drop_ignored(paths)
         view = getattr(self._ws, "_view_fs", None)

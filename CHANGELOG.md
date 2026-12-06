@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking: a reopen, a fork, a frozen read and `ws.land` start at the workspace root**: `land` moves files and cache only, and `provider.land(cwd=)`, `StateChanges.cwd`, `store.changes(root=)` and `LayoutMigration.cwd` are gone.
 - **Requires `monkeyfs>=0.3.0` and `sandtrap>=0.5.7`.** A `VirtualFS` keeps its cwd in memory, so a `chdir` writes nothing to the store.
 - **Storage: commits no longer hold a cwd**: the `__vfs_cwd__` key an older commit holds is ignored, and `migrate_layout` deletes `__cwd__` rather than moving it.
+- **Breaking: `test_app` returns its captures and writes nothing to the workspace**: `TestAppResult.captures` holds the PNGs (base64 in `to_dict()`), each failed request carries its handler's log, and `log=True` adds the run's whole log; `screenshot_sink`, `save_screenshots` and the `app/screenshots/` directory are gone.
+- **Breaking: the app runtime no longer writes `app/logs/api.log`**: `ws-curl` prints a request's handler log on stderr, any other dispatch sends it to `log_sink` or the `nontainer.apps` logger, and `dispatch(log=)` takes one request's log for the caller; `flush_log` is gone.
 
 ### Fixed
 - **A dud executor no longer scans every installed distribution on each open**: the module-to-distribution map is read only for a package grant, and again only after an install changes the import path.

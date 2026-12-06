@@ -9,6 +9,7 @@ where it is encoded.
 """
 
 import json
+import logging
 import sys
 
 import pytest
@@ -34,7 +35,20 @@ from nontainer.providers import KvgitProvider
 pd = pytest.importorskip("pandas")
 np = pytest.importorskip("numpy")
 
-LOG = "/workspace/app/logs/api.log"
+
+@pytest.fixture
+def applog(caplog):
+    """What the runtime logged to the ``nontainer.apps`` logger, where a
+    request that carries no log of its own and meets no ``log_sink``
+    sends its diagnostics: the lines so far, one per record."""
+    caplog.set_level(logging.DEBUG, logger="nontainer.apps")
+
+    def lines() -> str:
+        return "".join(
+            f"{r.getMessage()}\n" for r in caplog.records if r.name == "nontainer.apps"
+        )
+
+    return lines
 
 
 def respond(value, accept=None, **limits):
@@ -474,7 +488,7 @@ def _table_ws(config=None, isolation="none"):
     return ws, enable_apps(ws, config)
 
 
-def test_dispatch_answers_406_and_logs_it(no_pyarrow):
+def test_dispatch_answers_406_and_logs_it(no_pyarrow, applog):
     # isolation="none" encodes in this interpreter, where pyarrow is
     # made unimportable.
     ws, rt = _table_ws()
@@ -482,7 +496,7 @@ def test_dispatch_answers_406_and_logs_it(no_pyarrow):
         r = rt.dispatch(request("GET", "/api/t", headers={"accept": ARROW_STREAM}))
         assert (r.status, r.headers) == (406, {"vary": "Accept"})
         assert json.loads(r.content) == {"error": ARROW_UNAVAILABLE}
-        log = ws.files.fs.read(LOG).decode()
+        log = applog()
         assert f"[t:get] NOT ACCEPTABLE: {ARROW_UNAVAILABLE}" in log
         assert "GET /api/t -> 406" in log
         r = rt.dispatch(request("GET", "/api/t"))
@@ -491,7 +505,7 @@ def test_dispatch_answers_406_and_logs_it(no_pyarrow):
         ws.close()
 
 
-def test_dispatch_falls_back_to_json_and_logs_it(no_pyarrow):
+def test_dispatch_falls_back_to_json_and_logs_it(no_pyarrow, applog):
     ws, rt = _table_ws()
     try:
         accept = f"{ARROW_STREAM}, application/json;q=0.5"
@@ -502,7 +516,7 @@ def test_dispatch_falls_back_to_json_and_logs_it(no_pyarrow):
             {"vary": "Accept"},
         )
         assert json.loads(r.content) == [{"a": 1}, {"a": 2}]
-        log = ws.files.fs.read(LOG).decode()
+        log = applog()
         assert f"[t:get ?x=1] NOTE: {ARROW_FELL_BACK}" in log
         assert "GET /api/t?x=1 -> 200" in log
     finally:
@@ -631,7 +645,7 @@ def _capped_ws(isolation="none"):
 
 
 @pytest.mark.parametrize("isolation", ["none", "process"])
-def test_dispatch_enforces_both_caps_and_logs(isolation):
+def test_dispatch_enforces_both_caps_and_logs(isolation, applog):
     ws, rt = _capped_ws(isolation)
     try:
         r = rt.dispatch(request("GET", "/api/big"))
@@ -653,7 +667,7 @@ def test_dispatch_enforces_both_caps_and_logs(isolation):
             "binary responses: filter or paginate on the server"
         )
         assert (r.status, json.loads(r.content)) == (500, {"error": forged_msg})
-        log = ws.files.fs.read(LOG).decode()
+        log = applog()
         assert f"[big:get] BAD RETURN: {text_msg}" in log
         assert f"[big:get ?kind=bin] BAD RETURN: {bin_msg}" in log
         assert f"[forged:get] BAD RETURN: {forged_msg}" in log

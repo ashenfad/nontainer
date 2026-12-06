@@ -332,7 +332,7 @@ class PythonConfig:
     prints nothing costs a wasted retry-with-print. Script surfaces
     (the terminal ``python`` builtin, app handlers) always run
     ``echo="none"`` regardless: their stdout feeds pipelines and
-    api.log, not a conversation."""
+    the request's log, not a conversation."""
 
     warm_view_workers: int = 1
     """How many ``exec_python(view=...)`` workers to keep **warm**, per

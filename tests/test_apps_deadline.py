@@ -2,6 +2,7 @@
 kept outside the handler's code, answered with a 504 (#344)."""
 
 import json
+import logging
 import math
 import threading
 import time
@@ -49,11 +50,22 @@ def _timed(rt, method, path, **kwargs):
     return resp, time.monotonic() - start
 
 
-def _log(ws):
-    return ws.files.fs.read("/workspace/app/logs/api.log").decode()
+@pytest.fixture
+def applog(caplog):
+    """What the runtime logged to the ``nontainer.apps`` logger, where a
+    request that carries no log of its own and meets no ``log_sink``
+    sends its diagnostics: the lines so far, one per record."""
+    caplog.set_level(logging.DEBUG, logger="nontainer.apps")
+
+    def lines() -> str:
+        return "".join(
+            f"{r.getMessage()}\n" for r in caplog.records if r.name == "nontainer.apps"
+        )
+
+    return lines
 
 
-def test_a_handler_blocked_past_the_deadline_answers_504():
+def test_a_handler_blocked_past_the_deadline_answers_504(applog):
     """The issue's case: ``request_timeout`` can't stop a handler blocked
     in a call, and it answered 200 late. The deadline answers 504."""
     ws = _ws()
@@ -63,10 +75,9 @@ def test_a_handler_blocked_past_the_deadline_answers_504():
         resp, took = _timed(rt, "GET", "/api/slow")
         assert resp.status == 504
         body = json.loads(resp.content)
-        assert body["error"] == "the handler did not answer within 1s"
-        assert body["log"] == "/workspace/app/logs/api.log"
+        assert body == {"error": "the handler did not answer within 1s"}
         assert took < 1.0 + SLACK
-        log = _log(ws)
+        log = applog()
         assert "[slow:get] DEADLINE: stopped at the 1s request deadline" in log
         assert "give that call a timeout of its own" in log
         assert "GET /api/slow -> 504" in log
@@ -100,7 +111,7 @@ def test_a_fast_handler_answers_normally_under_a_deadline():
         ws.close()
 
 
-def test_a_handler_that_computes_past_its_timeout_still_gets_the_500():
+def test_a_handler_that_computes_past_its_timeout_still_gets_the_500(applog):
     """Code that runs is stopped by ``request_timeout`` first, as before:
     a 500 with its traceback, not a 504."""
     ws = _ws()
@@ -109,7 +120,7 @@ def test_a_handler_that_computes_past_its_timeout_still_gets_the_500():
         _write(ws, "spin", "def get(req):\n    while True:\n        pass\n")
         resp = rt.dispatch(request("GET", "/api/spin"))
         assert resp.status == 500
-        log = _log(ws)
+        log = applog()
         assert "[spin:get] ERROR" in log
         assert "DEADLINE" not in log
     finally:

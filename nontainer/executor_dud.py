@@ -597,7 +597,7 @@ def _view_program(
     # The handler's own source is what follows, at line 1 of ``code``
     # — so the guest's line numbers run ahead of the file's by the
     # whole of this prefix, and the result puts them back. That is
-    # the number the api.log traceback shows an agent reading its
+    # the number the logged traceback shows an agent reading its
     # own handler.
     # A view's bindings (ViewSpec.bind) rebind the guest global before
     # the host prelude builds the module from the globals, so the
@@ -1447,7 +1447,7 @@ class DudExecutor:
                 # it happens on a rung that executes against that
                 # filesystem, so a handler writing into one raises
                 # inside itself in-process and dispatch turns that into
-                # a 500 with the message in api.log. Here the write
+                # a 500 with the message in its log. Here the write
                 # succeeded in the guest and arrives in the harvest, so
                 # the workspace's split is asked for the same verdict:
                 # the refused paths are dropped, the handler's writes
@@ -1474,7 +1474,7 @@ class DudExecutor:
         # again afterwards for a reason of its own. That later error is
         # kept, on its own line under the refusal, because it happened
         # — but it goes second, so the response, the first line, and
-        # the api.log entry say what the other rung says.
+        # the log entry say what the other rung says.
         if refusal is not None:
             message = f"PermissionError: {refusal}"
             if out.error is not None:

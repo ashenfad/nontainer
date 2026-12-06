@@ -238,10 +238,10 @@ def test_a_get_handler_sees_the_read_only_cache_through_the_module():
             "/workspace/app/api/w.py",
             b"import host\n\n\ndef get(req):\n    host.cache['x'] = 1\n    return {}\n",
         )
-        refused = rt.dispatch(request("GET", "/api/w"))
+        said = []
+        refused = rt.dispatch(request("GET", "/api/w"), log=said.append)
         assert refused.status == 500
-        log = w.files.fs.read("/workspace/app/logs/api.log").decode()
-        assert "read-only" in log
+        assert "read-only" in "\n".join(said)
 
         wrote = rt.dispatch(request("POST", "/api/c"))
         assert wrote.status == 200, wrote.text

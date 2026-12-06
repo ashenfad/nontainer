@@ -981,8 +981,10 @@ def test_a_request_refuses_the_same_write_in_the_same_words():
             "/workspace/app/api/writes.py",
             b"import host\n\n\ndef get(req):\n    host.db = 'mine'\n    return {}\n",
         )
-        assert runtime.dispatch(request("GET", "/api/writes")).status == 500
-        log = w.files.fs.read("/workspace/app/logs/api.log").decode()
+        said = []
+        r = runtime.dispatch(request("GET", "/api/writes"), log=said.append)
+        assert r.status == 500
+        log = "\n".join(said)
         assert "Cannot set attribute 'db' on module 'host'" in log
         assert "read-only" in log
         assert app_runtime(w) is runtime

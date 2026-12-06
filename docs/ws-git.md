@@ -362,12 +362,12 @@ cover all of it.
 **A merge takes yours.** `ws-git merge <session>` brings that session's
 files and nothing else, and not all of those. Some paths are never
 work: anything outside the workspace root (`/tmp`, a library's cache),
-authoring output (the app runtime's `app/logs` and test_app's
+authoring output older versions of the app runtime wrote (`app/logs`,
 `app/screenshots`), and whatever the embedder's ignore patterns name.
 A merge or cherry-pick keeps your own copies of those, and `status`,
 `diff` and `commit` never list or take them; `add` refuses one by name
 and says why. They stay on the branch that wrote them, where the agent
-that took a capture can read it, and a path checkout that names one
+that wrote one can read it, and a path checkout that names one
 outright still takes it. Your tags stay yours and none of its arrive;
 its stashes are its own, on its own branch and numbered there; the
 merge `merge --abort` finds is the one you started, never one the

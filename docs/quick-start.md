@@ -408,7 +408,8 @@ test_app([{"click": "#add"}, {"assert": "..."}, {"screenshot": true}])
 
 `test_app` needs `pip install nontainer[apps]` and
 `playwright install chromium`. Screenshots come back as real images
-to vision models AND persist at `/workspace/app/screenshots/`.
+to vision models, and a request that failed is shown with its
+handler's error; nothing is saved to the workspace.
 
 > **`ws-curl` is a workspace verb.** It's a terminal builtin injected
 > into termish and ferried into `DudExecutor` guests over hostcall — so

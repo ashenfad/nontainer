@@ -157,26 +157,36 @@ def test_asset_shadows_a_workspace_file_and_says_so(assets):
     try:
         ws.files.fs.makedirs("/workspace/app/vendor", exist_ok=True)
         ws.files.fs.write("/workspace/app/vendor/lib.js", b"MINE")
-        r = get(rt, "/vendor/lib.js")
+        said = []
+        r = rt.dispatch(request("GET", "/vendor/lib.js"), log=said.append)
         assert r.text == "export const x = 1;\n"  # the asset, not MINE
 
-        rt.flush_log()
-        log = ws.files.fs.read("/workspace/app/logs/api.log").decode()
+        log = "\n".join(said)
         assert "shadowed" in log and "vendor/lib.js" in log
     finally:
         ws.close()
 
 
-def test_shadow_note_is_written_once(assets):
+def test_shadow_note_reaches_the_runtimes_log_once_and_the_agent_each_time(
+    assets, caplog
+):
+    """A page reloads its scripts on every visit, so the host's log hears
+    the note once. A request that carries its own log reports to the
+    agent, which must hear it whoever hit the asset first."""
+    import logging
+
+    caplog.set_level(logging.DEBUG, logger="nontainer.apps")
     ws, rt = make_ws(assets)
     try:
         ws.files.fs.makedirs("/workspace/app/vendor", exist_ok=True)
         ws.files.fs.write("/workspace/app/vendor/lib.js", b"MINE")
         for _ in range(3):
             get(rt, "/vendor/lib.js")
-        rt.flush_log()
-        log = ws.files.fs.read("/workspace/app/logs/api.log").decode()
-        assert log.count("shadowed") == 1
+        assert caplog.text.count("shadowed") == 1
+        for _ in range(2):
+            said = []
+            rt.dispatch(request("GET", "/vendor/lib.js"), log=said.append)
+            assert "\n".join(said).count("shadowed") == 1
     finally:
         ws.close()
 
@@ -386,10 +396,10 @@ def test_dot_segments_cannot_bypass_asset_precedence(assets):
 
 def test_shadow_note_does_not_dirty_a_clean_workspace(assets):
     """The note fires on a static GET, and a page load is the read-only
-    request that most often precedes a POST. Writing it would dirty the
-    workspace, and _dispatch_api gates per-request atomicity on
-    `not ws.uncommitted` — so the note would cost the next mutating handler
-    its rollback."""
+    request that most often precedes a POST. Writing it into the
+    workspace would dirty it, and _dispatch_api gates per-request
+    atomicity on `not ws.uncommitted` — so the note would cost the next
+    mutating handler its rollback."""
     ws, rt = make_ws(assets)
     try:
         ws.files.fs.makedirs("/workspace/app/vendor", exist_ok=True)
@@ -397,19 +407,22 @@ def test_shadow_note_does_not_dirty_a_clean_workspace(assets):
         ws.commit()
         assert not ws.uncommitted
 
-        assert get(rt, "/vendor/lib.js").text == "export const x = 1;\n"
-        assert not ws.uncommitted  # the note is buffered, not written
+        said = []
+        r = rt.dispatch(request("GET", "/vendor/lib.js"), log=said.append)
+        assert r.text == "export const x = 1;\n"
+        assert not ws.uncommitted  # the note is told, not written
 
-        # ... and it still reaches the log where the agent reads it.
-        rt.flush_log()
-        assert "shadowed" in ws.files.fs.read("/workspace/app/logs/api.log").decode()
+        # ... and it still reaches the request's log, where the agent
+        # reads it.
+        assert "shadowed" in "\n".join(said)
     finally:
         ws.close()
 
 
 def test_a_get_leaves_a_later_handler_its_rollback(assets):
-    """The consequence the buffering protects, end to end: page GET,
-    then a POST that raises, whose staged writes must still roll back."""
+    """What a clean workspace protects, end to end: a shadowing page
+    GET, then a POST that raises, whose staged writes must still roll
+    back."""
     ws, rt = make_ws(assets)
     try:
         ws.files.fs.makedirs("/workspace/app/vendor", exist_ok=True)

@@ -1,12 +1,12 @@
 """The authoring loop's own files stay the author's.
 
-An app's handler log (``app/logs/api.log``: every traceback and print
-from development, exception messages included) and ``test_app``'s
-captures (``app/screenshots/``) live inside the app tree so the agent
-can read them back through the filesystem. Neither is served as static,
-in the live preview or from a publication, and a publish leaves both
-out — so a version made before they were left out is refused at serve
-time too.
+Sessions from older releases hold a handler log inside the app tree
+(``app/logs/api.log``: every traceback and print from development,
+exception messages included) and ``test_app``'s captures
+(``app/screenshots/``). Nothing writes to either, but the files stay
+where they were left, so neither directory is served as static, in the
+live preview or from a publication, and a publish leaves both out — so a
+version made before they were left out is refused at serve time too.
 """
 
 import pytest
@@ -15,8 +15,8 @@ from nontainer import Store
 from nontainer.apps import AppRuntime, AppsConfig, enable_apps, request
 from nontainer.apps.dispatch import (
     APP_DIR,
+    AUTHORING_DIRS,
     LOG_DIR,
-    LOG_FILE,
     PUBLISH_EXCLUDE,
     SCREENSHOT_DIR,
     UNSERVED_DIRS,
@@ -40,7 +40,19 @@ PNG = bytes.fromhex(
     "0049454e44ae426082"
 )
 
-LOG = f"/{LOG_DIR}/{LOG_FILE}"
+# What an older release's log held after BOOM ran: a header, the
+# traceback with the secret in its message, the request line.
+LEFTOVER_LOG = (
+    "# api.log — one line per /api request (METHOD path -> status), plus\n"
+    "# handler stdout and tracebacks.\n"
+    "[2026-11-30 12:00:00] [boom:get] ERROR:\n"
+    "Traceback (most recent call last):\n"
+    '  File "<sandtrap:1>", line 3, in get\n'
+    "RuntimeError: db password is hunter2\n"
+    "[2026-11-30 12:00:00] GET /api/boom -> 500\n"
+)
+
+LOG = f"/{LOG_DIR}/api.log"
 SHOT = f"/{SCREENSHOT_DIR}/shot-1.png"
 
 # Every spelling that canonicalizes into logs/ or screenshots/, plus the
@@ -68,16 +80,18 @@ REFUSED = (
 
 
 def author(store: Store, session: str = "author"):
-    """A session whose authoring loop has run: a handler raised with a
-    secret in its message, test_app saved a capture, and the app has
-    ordinary static files beside them."""
+    """A session an older release's authoring loop ran in: a handler
+    raised with a secret in its message and the log kept it, test_app
+    saved a capture, and the app has ordinary static files beside
+    them."""
     ws = store.open(session)
     enable_apps(ws)
     ws.files.write("/workspace/app/index.html", "<h1>hi</h1>")
     ws.files.write("/workspace/app/data/scores.json", '{"n": 1}')
     ws.files.write("/workspace/app/logsheet.html", "<p>not the log</p>")
     ws.files.write("/workspace/app/api/boom.py", BOOM)
-    ws.terminal("ws-curl $APP_ORIGIN/api/boom")
+    ws.files.fs.makedirs("/workspace/app/logs", exist_ok=True)
+    ws.files.fs.write("/workspace/app/logs/api.log", LEFTOVER_LOG.encode())
     ws.files.fs.makedirs("/workspace/app/screenshots", exist_ok=True)
     ws.files.fs.write("/workspace/app/screenshots/shot-1.png", PNG)
     ws.commit()
@@ -99,6 +113,23 @@ def test_the_repro_has_the_secret_in_the_log(tmp_path):
     assert "db password is hunter2" in log
     assert ws.files.read("/workspace/app/screenshots/shot-1.png") == PNG
     ws.close()
+
+
+def test_the_authoring_loop_adds_nothing_to_them(tmp_path):
+    """Nothing writes into these directories: the agent reads a
+    handler's error in the call that made the request, so a session
+    whose handler raises gets no log in its tree."""
+    ws = Store(tmp_path).open("fresh")
+    enable_apps(ws)
+    try:
+        ws.files.write("/workspace/app/index.html", "<h1>hi</h1>")
+        ws.files.write("/workspace/app/api/boom.py", BOOM)
+        out = ws.terminal("ws-curl $APP_ORIGIN/api/boom")
+        assert "db password is hunter2" in out.stdout + out.stderr
+        assert not ws.files.exists("/workspace/app/logs")
+        assert not ws.files.exists("/workspace/app/screenshots")
+    finally:
+        ws.close()
 
 
 def test_a_publication_serves_neither_the_log_nor_the_screenshots(tmp_path):
@@ -184,7 +215,7 @@ def test_the_live_preview_refuses_them_too(tmp_path):
         assert rt.dispatch(request("GET", "/data/scores.json")).ok
         assert rt.dispatch(request("GET", "/./data/scores.json")).ok
         assert rt.dispatch(request("GET", "/logsheet.html")).ok
-        # and the agent's own read path is the filesystem, untouched
+        # and the files stay the author's to read through the filesystem
         assert "hunter2" in ws.terminal("tail app/logs/api.log").stdout
     finally:
         ws.close()
@@ -219,21 +250,16 @@ def test_a_static_asset_prefix_cannot_claim_them(prefix, tmp_path):
         ws.close()
 
 
-def test_the_runtime_writes_where_the_refusal_looks(tmp_path):
-    """The log path and the screenshot directory are built from the
-    names the refusal and the publish exclusion are built from."""
-    ws = Store(tmp_path).open("s1")
-    rt = enable_apps(ws)
-    try:
-        assert rt._log_path == f"/workspace/{APP_DIR}/{LOG_DIR}/{LOG_FILE}"
-        assert rt._screenshot_dir == f"/workspace/{APP_DIR}/{SCREENSHOT_DIR}"
-        assert {LOG_DIR, SCREENSHOT_DIR} <= set(UNSERVED_DIRS)
-        assert set(PUBLISH_EXCLUDE) == {
-            f"{APP_DIR}/{LOG_DIR}/",
-            f"{APP_DIR}/{SCREENSHOT_DIR}/",
-        }
-    finally:
-        ws.close()
+def test_the_refusal_looks_where_older_sessions_wrote():
+    """The directories older sessions hold the log and the captures in
+    are the names the refusal and the publish exclusion are built from,
+    so renaming one cannot leave the other side behind."""
+    assert set(AUTHORING_DIRS) == {LOG_DIR, SCREENSHOT_DIR}
+    assert set(AUTHORING_DIRS) <= set(UNSERVED_DIRS)
+    assert set(PUBLISH_EXCLUDE) == {
+        f"{APP_DIR}/{LOG_DIR}/",
+        f"{APP_DIR}/{SCREENSHOT_DIR}/",
+    }
 
 
 def test_the_store_default_exclusion_is_the_apps_layer_s():

@@ -4,7 +4,9 @@
 directly — no server, no browser. Body → stdout (composes in
 pipelines: ``ws-curl $APP_ORIGIN/api/scores | jq .``); status >= 400 reads as a
 response unless ``-f/--fail`` turns it into exit code 22 with
-``HTTP <status>`` on stderr (real curl's convention).
+``HTTP <status>`` on stderr (real curl's convention). What the handler
+logged (its traceback, what it printed, a note about the endpoint) goes
+to stderr too, so a failing endpoint shows why in the same call.
 
 Real-curl reflexes are absorbed rather than rejected: ``-i`` prints
 the status line + headers, ``-o FILE`` writes the body to the
@@ -261,15 +263,14 @@ def make_curl_command(runtime: "AppRuntime") -> Any:
         hops = 0
         while True:
             request = make_request(method, url, body=body, headers=headers)
-            resp = (
-                runtime.dispatch(request, bind=dict(binding))
-                if binding
-                else runtime.dispatch(request)
+            # Each request's diagnostics come back here rather than
+            # going to the runtime's log: the agent reads them on
+            # stderr, in this call's output.
+            said: list[str] = []
+            resp = runtime.dispatch(
+                request, bind=dict(binding) if binding else None, log=said.append
             )
-            # The agent's next move after curl is `tail api.log`, and this
-            # call is already inside a tool call that will commit — so
-            # buffered request lines can go out now (see _flush_if_free).
-            runtime.flush_log()
+            notes.extend(said)
             if not follow or resp.status not in (301, 302, 303, 307, 308) or hops >= 5:
                 break
             location = resp.headers.get("location")

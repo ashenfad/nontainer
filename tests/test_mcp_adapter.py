@@ -159,11 +159,10 @@ async def test_a_call_that_did_not_come_out_as_asked_is_an_error_result():
 @pytest.mark.asyncio
 async def test_a_failed_test_app_run_keeps_its_screenshots(monkeypatch):
     """The screenshot of a failed run is what shows why it failed."""
-    from nontainer.apps import enable_apps
+    from nontainer.apps import Capture, enable_apps
     from nontainer.apps.testapp import TestAppResult
 
     ws = make_ws()
-    ws.files.fs.write("/shot.png", PNG)
     apps = enable_apps(ws)
     server = build_server(ws, apps=apps)
     for passed in (False, True):
@@ -171,7 +170,7 @@ async def test_a_failed_test_app_run_keeps_its_screenshots(monkeypatch):
             apps,
             "test_app",
             lambda actions, passed=passed, **kwargs: TestAppResult(
-                ok=passed, screenshots=("/shot.png",)
+                ok=passed, captures=(Capture("shot-1.png", PNG),)
             ),
         )
         result = await _over_the_wire(
@@ -180,6 +179,29 @@ async def test_a_failed_test_app_run_keeps_its_screenshots(monkeypatch):
         assert result.isError is not passed
         assert [b.type for b in result.content] == ["text", "image"]
         assert result.content[1].mimeType == "image/png"
+    ws.close()
+
+
+@pytest.mark.asyncio
+async def test_test_app_passes_log_on(monkeypatch):
+    """``log`` is an argument of the tool, and reaches the run only when
+    the model asks for it."""
+    from nontainer.apps import enable_apps
+    from nontainer.apps.testapp import TestAppResult
+
+    ws = make_ws()
+    apps = enable_apps(ws)
+    server = build_server(ws, apps=apps)
+    seen = []
+
+    def run(actions, **kwargs):
+        seen.append(kwargs.get("log", False))
+        return TestAppResult(ok=True, log=("GET api/x -> 200",))
+
+    monkeypatch.setattr(apps, "test_app", run)
+    for log in (True, False):
+        await _over_the_wire(server, "test_app", {"actions": [{"wait": 1}], "log": log})
+    assert seen == [True, False]
     ws.close()
 
 

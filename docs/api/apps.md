@@ -77,18 +77,23 @@ AppsConfig(request_timeout=5.0, request_tick_limit=10_000_000,
            #   See apps.md, "A hard deadline". Fields are declared in this
            #   order, so positional construction binds them this way.
 
-AppRuntime(ws, config=None, *, frozen=False, log_sink=None, screenshot_sink=None)
-# log_sink(line) / screenshot_sink(path, png): handler log lines and
-# test_app captures, as data instead of workspace writes. With both, a
-# run writes nothing, so it can verify a pinned, read-only input.
-AppRuntime.dispatch(request: Request, *, bind=None) -> WireResponse
+AppRuntime(ws, config=None, *, frozen=False, log_sink=None)
+# log_sink(line): the log of a request dispatched without one of its
+# own; default the "nontainer.apps" logger (request lines at debug, the
+# rest as warnings). Nothing is written to the workspace.
+AppRuntime.dispatch(request: Request, *, bind=None, log=None) -> WireResponse
+# log(line): this request's log (handler traceback, prints, notes) goes
+# here and nowhere else; ws-curl and test_app pass one.
 AppRuntime.test_app(actions=None, *, viewport="desktop", bind=None,
-                    max_screenshots=5, load_timeout_ms=10_000,
+                    max_screenshots=5, log=False, load_timeout_ms=10_000,
                     action_timeout_ms=5_000, assert_timeout_ms=2_000,
                     eval_timeout_ms=10_000, run_timeout_ms=60_000,
                     settle_cap=5.0, cancelled=None) -> TestAppResult
 # The arguments are the whole request, all plain data: a worker runs
 # runtime.test_app(**request) (docs/apps.md, "Verifying in a worker").
+# A run writes nothing to the workspace: result.captures holds its
+# PNGs, failed_requests each failed request's handler log, and log=True
+# adds the run's whole log (result.log).
 # Every wait is bounded: an eval fails after eval_timeout_ms, a wait
 # above action_timeout_ms is refused, and a run still going at
 # run_timeout_ms stops, fails the action in progress, and returns.
@@ -100,11 +105,10 @@ AppRuntime.test_app(actions=None, *, viewport="desktop", bind=None,
 # bind: {"name": "other"} has handlers read host object `other` where
 # they read `name`, for this run's (or this request's) requests only.
 # Nothing is bound unless asked. ws-curl takes it as --bind NAME=OTHER.
-AppRuntime.save_screenshots(shots: Mapping[str, bytes]) -> tuple[str, ...]
-# a worker's captures, written to the paths a direct run writes
+Capture(name: str, png: bytes)  # one of TestAppResult.captures
 TestAppResult.to_dict() -> dict   /   TestAppResult.from_dict(d) -> TestAppResult
-# JSON-safe and bytes-free; round-trips exactly, so render_test_app
-# reads a decoded result as it reads a direct run's
+# JSON-safe (captures as base64); round-trips exactly, so
+# render_test_app reads a decoded result as it reads a direct run's
 
 request(method, url, *, body=b"", headers=None) -> Request  # convenience
 
@@ -146,7 +150,8 @@ the request's `Accept` asks for one · `Response` → as specified ·
 None → 204. Encoded in the handler's sandbox, so every executor answers
 with the same bytes ([Where the response is
 encoded](../apps.md#where-the-response-is-encoded)). GET handlers are
-read-only (filesystem and cache). Logs: `/workspace/app/logs/api.log`.
+read-only (filesystem and cache). A request's log goes to whoever
+dispatched it ([Request logs](../apps.md#request-logs)).
 
 `test_app` actions ([apps.md](../apps.md#test_app)): `{"click": sel}` ·
 `{"type": [sel, text]}` · `{"select": [sel, value]}` · `{"read": sel}` ·

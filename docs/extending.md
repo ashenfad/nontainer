@@ -369,7 +369,7 @@ asks for it on every GET, on every request to a published app, and on
 every request under `AppsConfig.readonly_handlers`, and checks nothing
 afterwards, so an executor must refuse a write with a `PermissionError`
 whose message says "read-only" (dispatch reads that to say why in
-`api.log`). `tick_limit` is LocalExecutor's alone — a remote
+the request's log). `tick_limit` is LocalExecutor's alone — a remote
 executor has no tick machinery, and wall-clock is its guard.
 `result_bytes` is the largest bytes value the caller needs back (apps:
 the response body, under its size caps); `DudExecutor` raises dud's

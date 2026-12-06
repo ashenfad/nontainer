@@ -156,12 +156,15 @@ def test_apps_dispatch_serves_from_the_root():
         )
         r = runtime.dispatch(request("GET", "/api/ping"))
         assert r.status == 200
-        # handler log rides the root too
+        # a failing handler under the root reports its error to the
+        # request
         ws.files.fs.write(
             "/workspace/app/api/boom.py", b"def get(req):\n    raise ValueError('x')\n"
         )
-        assert runtime.dispatch(request("GET", "/api/boom")).status == 500
-        assert b"ValueError" in ws.files.fs.read("/workspace/app/logs/api.log")
+        said = []
+        r = runtime.dispatch(request("GET", "/api/boom"), log=said.append)
+        assert r.status == 500
+        assert "ValueError" in "\n".join(said)
     finally:
         ws.close()
 
