@@ -13,10 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`ws-ps` lists, reads back and stops a session's calls**, and `CallTable.kill` is the host's stop button; a killed call on a fork lands nothing.
 - **`ws.runtime.interrupt()` and `drain()` reach a call running on a fork for the workspace**, and `drain()` a finished one whose processes are still ending; `ws.close()` waits for a running one to land.
 - **`Toolset(detach=True)` answers a person who speaks while a call runs**: once their note has waited a grace window, a forked `terminal`, `run_python` or `test_app` call comes back as a "still running" stand-in, runs on beside the calls that follow, and its end arrives as a `ws-ps` note, a run's captures with it; also on `WorkspaceTools`.
+- **A `sessions` ask with `wait=true` can end before the answer, leaving the delegate working**: the wait is a call-table row that `ws-ps kill` and a host's stop button end, and so do the harness's cancel, a person's note that has waited the grace window, and `Toolset(wait_limit=)` (600 s by default).
 - **Notes can carry images** (`Note.images`, `inbox.put(images=[NoteImage(png, label)])`): the rendered text names them, the agno toolkit hands them to the model with the tool result that delivers them or a woken turn's opening (`agno_images(turn.opened)`), and a model without vision is told they were left out.
 - **`ws.terminal(cwd=)` and `ws.run_python(cwd=)` start a call in a directory**, and `result.cwd` says where it ended; the agent's `terminal` and `run_python` tools take the same `cwd` argument.
 
 ### Changed
+- **The `sessions` description says to wait when the next step needs the answer**, rather than only for short work.
 - **Breaking: nothing keeps a cwd between calls**: every `terminal` and `run_python` call, the agent's or an embedder's, starts at the workspace root or in its `cwd`, and a `cd` lasts for that call, so calls running side by side never race over one.
 - **Breaking: a reopen, a fork, a frozen read and `ws.land` start at the workspace root**: `land` moves files and cache only, and `provider.land(cwd=)`, `StateChanges.cwd`, `store.changes(root=)` and `LayoutMigration.cwd` are gone.
 - **Requires `monkeyfs>=0.3.0` and `sandtrap>=0.5.7`.** A `VirtualFS` keeps its cwd in memory, so a `chdir` writes nothing to the store.

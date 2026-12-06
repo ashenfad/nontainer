@@ -701,9 +701,13 @@ the whole workspace — and collect its answer on a later turn.
   action="result"  name="..." — the answer, once the job is done
   action="cancel"  name="..."     action="keep"  name="..."
 
-ask returns at once with the child's name; `sessions list` shows
-progress and `sessions result <name>` collects the answer. wait=true
-blocks instead — worth it only for short work.
+ask returns at once with the child's name, and the delegate works
+beside you: its answer arrives on a later turn, `sessions list` shows
+progress and `sessions result <name>` collects the answer. Pass
+wait=true when you need the answer before your next step (a question, a
+review, a read you would otherwise do yourself): the call then returns
+with it. A wait can end before the answer (it runs long, a note comes in
+for you, it is stopped); the delegate goes on working either way.
 
 paths narrows what the delegate SEES (["report.md", "src/"]) without
 narrowing its branch: it still holds everything, and it may create new

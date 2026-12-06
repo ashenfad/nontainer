@@ -1,14 +1,16 @@
 """The calls a session's tools run, as every process on its store sees them.
 
-A :class:`CallTable` keeps one row per ``terminal`` and ``run_python``
-call a :class:`~nontainer.adapters.tools.Toolset` runs: its id (``t1``,
-``t2`` and on), the tool, the start of the command, when it started and
-ended, what became of it, and the output the agent read. It is what the
+A :class:`CallTable` keeps one row per ``terminal``, ``run_python`` and
+``test_app`` call a :class:`~nontainer.adapters.tools.Toolset` runs, and
+per ``sessions`` ask that waits for its answer: its id (``t1``, ``t2``
+and on), the tool, the start of the command, when it started and ended,
+what became of it, and the output the agent read. It is what the
 ``ws-ps`` verb reads, and what a host's stop button calls:
 :meth:`CallTable.kill` stops a running call, and a call running on a
 fork (``Toolset(calls="fork")``) is then not landed, so nothing it
-wrote reaches the session. A loop that runs calls of its own records
-them with :meth:`CallTable.start`.
+wrote reaches the session. A killed wait for a delegate ends, and the
+delegate goes on. A loop that runs calls of its own records them with
+:meth:`CallTable.start`.
 
 Where the rows live is a :class:`CallStore`. In memory
 (:class:`MemoryCallStore`, the default, ``CallTable()``) they last as
@@ -109,8 +111,8 @@ class Call:
     """``t1``, ``t2`` and on, unique within the session."""
 
     tool: str
-    """The tool that ran it: ``terminal``, ``run_python`` or
-    ``test_app``."""
+    """The tool that ran it: ``terminal``, ``run_python``, ``test_app``
+    or ``sessions`` (an ask waiting for its answer)."""
 
     summary: str
     """The start of the command or code: its first line, cut short."""
@@ -880,6 +882,8 @@ def _lost_text(call: Call) -> str:
             " Nothing it did was applied to the workspace; anything it did is on "
             f"session {call.fork} (ws-git diff {call.fork} shows it)."
         )
+    elif call.tool == "sessions":
+        where = " It only waited: sessions list shows what became of the delegate."
     else:
         where = " Whatever it wrote before then may be partly in the workspace."
     return (

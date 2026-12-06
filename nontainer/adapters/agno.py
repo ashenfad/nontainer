@@ -918,8 +918,8 @@ class WorkspaceTools(Toolkit):
         don't commit, so they run in place either way.
 
         ``call_table``: where the toolkit records its ``terminal``,
-        ``run_python`` and ``test_app`` calls, for ``ws-ps`` and a host's
-        stop button
+        ``run_python`` and ``test_app`` calls, and its ``sessions`` asks
+        while they wait, for ``ws-ps`` and a host's stop button
         (:mod:`nontainer.calltable`): in memory unless given,
         ``store.calls(session)`` for one every process sees. The
         toolkit's :attr:`call_table`.
@@ -1140,6 +1140,7 @@ class WorkspaceTools(Toolkit):
                     fork_from=fork_from,
                     resume=resume,
                     wait=wait,
+                    cancelled=run_cancelled(fc),
                 )
                 return noted(fc, out).text
 

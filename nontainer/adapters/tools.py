@@ -38,6 +38,16 @@ saying how it ended, with its result and the images it returned. The
 fence is let go when the
 stand-in returns, so the calls that follow run beside it. With nobody
 speaking, nothing changes: every call returns its own result.
+
+**Waiting for a delegate.** A ``sessions`` ask with ``wait=true`` is a
+call too: a row in the call table while it waits, which ``ws-ps kill``
+and a host's stop button end. So does a stop from the harness, an
+interrupt of the workspace's runtime, a ``principal`` note that has
+waited the grace window (whenever the toolset has an inbox: a wait
+holds no workspace, so it needs neither ``calls="fork"`` nor
+``detach``), and :data:`WAIT_LIMIT`. The wait then returns what the ask
+did and why the wait ended; the delegate goes on, and its answer comes
+as it would have without the wait.
 """
 
 from __future__ import annotations
@@ -70,7 +80,7 @@ if TYPE_CHECKING:
     from ..calltable import CallState, CallTable, LiveCall
     from ..inbox import NoteImage
 
-__all__ = ["DETACH_GRACE", "Tool", "ToolImage", "ToolOutput", "Toolset"]
+__all__ = ["DETACH_GRACE", "WAIT_LIMIT", "Tool", "ToolImage", "ToolOutput", "Toolset"]
 
 _logger = logging.getLogger(__name__)
 
@@ -84,6 +94,12 @@ Calls = Literal["in_place", "fork"]
 #: quick call waits for its result instead of costing the agent a round
 #: for the call's end later.
 DETACH_GRACE = 1.5
+
+#: The longest, in seconds, a ``sessions`` ask with ``wait=true`` waits
+#: before giving the turn back, by default (``Toolset(wait_limit=)``):
+#: a safety net for a delegate that runs far longer than its asker
+#: expected, and for a client whose tool calls time out.
+WAIT_LIMIT = 600.0
 
 #: The most of a detached call's result the note telling of its end
 #: carries, in characters; ``ws-ps out`` prints all of it.
@@ -538,6 +554,14 @@ class Toolset:
     ends, and an ``inbox``. The terminal, python and test_app
     descriptions then tell the agent that a call can come back still
     running, and how ``ws-ps`` reads and stops one.
+
+    A ``sessions`` ask with ``wait=true`` is recorded in ``call_table``
+    while it waits, and stops waiting, the delegate working on, when
+    the row is killed, when the harness's ``cancelled`` says so or the
+    workspace's runtime is interrupted, when a ``principal`` note has
+    waited in ``inbox`` for the grace window (``detach``'s, or
+    :data:`DETACH_GRACE`), or after ``wait_limit`` seconds (``None``:
+    no limit).
     """
 
     def __init__(
@@ -554,11 +578,16 @@ class Toolset:
         calls: Calls = "in_place",
         call_table: "CallTable | None" = None,
         detach: bool | float = False,
+        wait_limit: float | None = WAIT_LIMIT,
     ) -> None:
         from ..calltable import CallTable
 
         if calls not in ("in_place", "fork"):
             raise ValueError(f"calls must be 'in_place' or 'fork': {calls!r}")
+        if wait_limit is not None and not wait_limit > 0:
+            raise ValueError(
+                f"wait_limit must be a number of seconds > 0, or None: {wait_limit!r}"
+            )
         grace = _grace(detach)
         if grace is not None and calls != "fork":
             raise ValueError(
@@ -575,6 +604,9 @@ class Toolset:
         self.detach = grace
         """Seconds a ``principal`` note waits before a running call is
         detached, or ``None`` when calls never detach."""
+        self.wait_limit = wait_limit
+        """The longest a ``sessions`` ask with ``wait=true`` waits, in
+        seconds, or ``None`` for no limit."""
         self.inbox = inbox
         self.call_table: CallTable = (
             call_table if call_table is not None else CallTable(store=workspace.store)
@@ -1061,22 +1093,85 @@ class Toolset:
         fork_from: str = "",
         resume: str = "",
         wait: bool = False,
+        *,
+        cancelled: Callable[[], bool] | None = None,
     ) -> ToolOutput:
-        """Delegate to a fork of this session, and read it back."""
+        """Delegate to a fork of this session, and read it back.
+
+        An ask with ``wait`` is a call in the call table while it waits
+        (``ws-ps`` lists it as ``sessions``), and gives the turn back
+        before the answer when the row is killed, when ``cancelled``
+        answers true or the workspace's runtime is interrupted, when a
+        ``principal`` note has waited the grace window, or after
+        :attr:`wait_limit`. The delegate goes on working, and the result
+        says so. ``cancelled`` is the harness's, never the model's."""
         from ..sessions import run_action
 
         if self.sessions is None:
             raise RuntimeError("sessions needs a runner (Toolset(sessions=...))")
-        return ToolOutput(
-            run_action(
-                self.sessions,
-                action,
-                task=task,
-                name=name,
-                paths=paths,
-                inherit=inherit,
-                fork_from=fork_from,
-                resume=resume,
-                wait=wait,
-            )
+        if cancelled is not None and not callable(cancelled):
+            raise TypeError("cancelled must be a callable answering whether to stop")
+        arguments: dict[str, Any] = dict(
+            task=task,
+            name=name,
+            paths=paths,
+            inherit=inherit,
+            fork_from=fork_from,
+            resume=resume,
         )
+        if not wait or action not in ("ask", "resume"):
+            return ToolOutput(run_action(self.sessions, action, wait=wait, **arguments))
+        target = resume or (name if action == "resume" else "")
+        command = f"resume {target}: {task}" if target else f"ask: {task}"
+        live = self.call_table.start("sessions", command)
+        stop = self._wait_stop(live, cancelled)
+        try:
+            text = run_action(self.sessions, action, wait=True, stop=stop, **arguments)
+        except BaseException as e:
+            _fail(live, e)
+            raise
+        return _finish(live, None, ToolOutput(text))
+
+    def _wait_stop(
+        self, live: "LiveCall", cancelled: Callable[[], bool] | None
+    ) -> Callable[[], str | None]:
+        """Why a ``sessions`` ask recorded as ``live`` should stop
+        waiting now, or ``None`` while it should wait on."""
+        stopped = _stopped_by_interrupt(self.workspace, cancelled)
+        grace = self.detach if self.detach is not None else DETACH_GRACE
+        inbox, limit = self.inbox, self.wait_limit
+        started = time.monotonic()
+        heard: float | None = None
+        warned = False
+
+        def principal_waiting() -> bool:
+            nonlocal warned
+            try:
+                return _principal_waiting(inbox)
+            except Exception:  # noqa: BLE001 - an inbox that can't be read stops nothing
+                if not warned:
+                    warned = True
+                    _logger.warning(
+                        "tools: reading the inbox failed; the wait goes on",
+                        exc_info=True,
+                    )
+                return False
+
+        def stop() -> str | None:
+            nonlocal heard
+            now = time.monotonic()
+            took = _seconds(now - started)
+            if live.killed:
+                return f"after {took}: call {live.id} was stopped (ws-ps kill)"
+            if stopped is not None and stopped():
+                return f"after {took}: the run was cancelled"
+            if inbox is not None:
+                if heard is None and principal_waiting():
+                    heard = now
+                if heard is not None and now - heard >= grace:
+                    return f"after {took}, as a note for you came in"
+            if limit is not None and now - started >= limit:
+                return f"after {took}, the longest a wait lasts here"
+            return None
+
+        return stop

@@ -24,11 +24,13 @@ Toolset(
                                         # test_app run on a fork, landed when
                                         # they end
     call_table: CallTable | None = None,  # where terminal, run_python and
-                                        # test_app calls are recorded (in
-                                        # memory unless given)
+                                        # test_app calls, and sessions waits,
+                                        # are recorded (in memory unless given)
     detach: bool | float = False,       # True: a forked call comes back as a
                                         # stand-in once a principal note has
                                         # waited DETACH_GRACE (1.5) seconds
+    wait_limit: float | None = WAIT_LIMIT,  # the longest a sessions ask with
+                                        # wait=true waits (600 s; None: no limit)
 )
 toolset.tools() -> list[Tool]           # the set, in a stable order
 toolset.description(name) -> str
@@ -41,10 +43,14 @@ toolset.test_app(actions, viewport="desktop", bind=None, log=False, *, cancelled
                                         # log: the run's whole log in the text;
                                         # cancelled: the harness's stop check, never
                                         # the model's; an interrupt of ws.runtime stops it too
+toolset.sessions_action(action, task="", name="", paths=None, inherit="",
+                        fork_from="", resume="", wait=False, *, cancelled=None)
+                                        # cancelled: as test_app's, for a wait
 toolset.lock                            # the fence every call takes (not sessions)
 toolset.split, toolset.sessions         # run_python on its own? the delegation helper
 toolset.call_table                      # the calls it ran (ws-ps reads it)
 toolset.detach, toolset.inbox           # the grace window (None: never), the inbox
+toolset.wait_limit                      # the longest a sessions wait lasts
 
 @dataclass(frozen=True)
 class Tool:
@@ -146,8 +152,9 @@ Landing(commit, kept, reason, conflicts, killed)
 ```
 
 **The call table and `ws-ps`** (`nontainer.calltable`). Every
-`terminal`, `run_python` and `test_app` call the toolset runs is a row
-in its `call_table`: `t1`, `t2` and on, the tool, the first line of the
+`terminal`, `run_python` and `test_app` call the toolset runs, and
+every `sessions` ask that waits for its answer (below), is a row in its
+`call_table`: `t1`, `t2` and on, the tool, the first line of the
 command (a `test_app` run's is a line naming its actions, `click #add,
 screenshot`), when it started and ended, what became of it, and the result
 the agent read. The workspace's `ws-ps` verb reads it, and a host's stop
@@ -238,7 +245,8 @@ so the agent answers the person at once instead of after the call.
 - A call that runs in place never detaches: one naming `ws-git`, a
   `test_app` run through an embedder's own `apps`, and every call on a
   workspace that can't fork. `file_write`, `file_edit`, `view_image` and
-  `sessions` run to their end as before.
+  `sessions` run to their end as before, except a `sessions` ask that
+  waits (below).
 - The terminal, python and test_app descriptions say from the first
   request that
   a call can come back still running, and how `ws-ps` reads and stops
@@ -247,6 +255,38 @@ so the agent answers the person at once instead of after the call.
 - Calls of one round that run one after another each listen on their
   own: a call that starts after an earlier one's result has carried the
   note away runs to its end.
+
+**Waiting for a delegate.** A `sessions` ask with `wait=true` is a row
+in the call table while it waits (`ws-ps` lists it as `sessions`,
+`ask: <task>` or `resume <name>: <task>`). The wait gives the turn back
+before the answer when:
+
+- the row is killed (`ws-ps kill`, `table.kill`);
+- the harness's `cancelled` answers true (the agno toolkit passes its
+  run's cancel check, the MCP server a cancelled request's, which is
+  how a client's tool-call timeout ends it), or the workspace's runtime
+  is interrupted;
+- a `principal` note has waited the grace window (`detach`'s, else
+  `DETACH_GRACE`). This needs only an inbox: a wait holds no workspace,
+  so it needs neither `calls="fork"` nor `detach`. The note stays for
+  the adapter to deliver with the result;
+- `wait_limit` seconds have passed.
+
+The result then reads as the ask would without a wait, and says why the
+wait ended:
+
+```
+delegated to lead.sleepy-otter: survey the repo
+[stopped waiting for it after 3.1 s, as a note for you came in.
+lead.sleepy-otter goes on working, and its answer arrives as a note when it
+lands: don't assume what it says.]
+```
+
+The delegate goes on either way, and its answer arrives as it would
+have without the wait: a note where the helper has an inbox, else
+through `sessions result`. An answer already there when the wait is
+told to stop is returned, and its note withdrawn. `Sessions.ask(wait=)`
+on the host API is unchanged.
 
 ```python
 from nontainer.calltable import CallTable, Call
@@ -267,7 +307,8 @@ table.start(tool, command, *, fork=None) -> LiveCall   # record a call your own
 @dataclass(frozen=True)
 class Call:
     id: str                             # t1, t2 and on
-    tool: str                           # terminal, run_python, test_app
+    tool: str                           # terminal, run_python, test_app,
+                                        # sessions (an ask waiting for its answer)
     summary: str                        # the command's first line, cut short
     state: "running" | "done" | "kept" | "killed" | "failed" | "lost"
     started: float

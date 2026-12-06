@@ -163,9 +163,11 @@ def build_server(
     :class:`~nontainer.adapters.tools.Toolset`).
 
     ``call_table`` is where the server records its ``terminal``,
-    ``run_python`` and ``test_app`` calls, for ``ws-ps`` (:mod:`nontainer.calltable`): in
+    ``run_python`` and ``test_app`` calls, and its ``sessions`` asks
+    while they wait, for ``ws-ps`` (:mod:`nontainer.calltable`): in
     memory unless given, ``store.calls(session)`` for one every process
-    sees."""
+    sees. A ``sessions`` ask that waits ends when the client cancels
+    the request."""
     server = FastMCP(name)
     toolset = Toolset(
         workspace,
@@ -351,10 +353,11 @@ def build_server(
             resume: str = "",
             wait: bool = False,
         ) -> _TextResult:
-            # Off the loop: a wait=true ask blocks for the delegate's
-            # whole run. The toolset takes no fence for it.
-            out = await _off_loop(
-                lambda: toolset.sessions_action(
+            # Off the loop: a wait=true ask blocks until the answer. The
+            # toolset takes no fence for it, and a cancelled request
+            # (a client's tool-call timeout, say) ends the wait.
+            out = await _off_loop_stoppable(
+                lambda stopped: toolset.sessions_action(
                     action,
                     task=task,
                     name=name,
@@ -363,6 +366,7 @@ def build_server(
                     fork_from=fork_from,
                     resume=resume,
                     wait=wait,
+                    cancelled=stopped,
                 )
             )
             return _text(out)

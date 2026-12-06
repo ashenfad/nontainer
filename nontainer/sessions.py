@@ -2100,6 +2100,22 @@ class Sessions:
         included. Seeing a run end is a look like any other, bounded by
         :data:`POLL`: its branch is free by then, and a resume and a
         cancel there move the job on without it."""
+        answer = self._wait_until(name, None)
+        assert answer is not None
+        return answer
+
+    def _on_runner_loop(self) -> bool:
+        """Whether this is the thread of the loop async runs run on."""
+        return self._loop is not None and _running_loop() is self._loop
+
+    def _wait_until(
+        self, name: str, stop: "Callable[[], bool] | None"
+    ) -> "Answer | None":
+        """:meth:`_wait_job`, which also ends, returning ``None``, once
+        ``stop`` answers true. It is asked on every look, after the look
+        has found no answer to return, so an answer that is there wins.
+        The job goes on: its answer is collected, or delivered as a note,
+        as if nobody had waited."""
         while True:
             self._reconcile()
             rows = self._ledger.rows()
@@ -2111,6 +2127,8 @@ class Sessions:
             else:
                 with self._lock:
                     future = self._futures.get(name)
+            if stop is not None and stop():
+                return None
             if future is not None and not future.done():
                 concurrent.futures.wait([future], timeout=POLL)
                 continue
@@ -3522,6 +3540,23 @@ def render_job(job: Job) -> str:
     )
 
 
+def render_unwaited(job: Job, task: str, why: str, *, sent: bool, noted: bool) -> str:
+    """What a caller reads when it stopped waiting for a delegate before
+    the answer: what the ask did, as it reads without a wait, and why
+    the wait ended (``why`` goes on from "stopped waiting for it"). The
+    delegate goes on working either way."""
+    head = (render_sent(job, task) if sent else render_job(job)).splitlines()[0]
+    then = (
+        "its answer arrives as a note when it lands"
+        if noted
+        else f"`sessions result {job.name}` collects its answer once it lands"
+    )
+    return (
+        f"{head}\n[stopped waiting for it {why}. {job.name} goes on working, "
+        f"and {then}: don't assume what it says.]"
+    )
+
+
 def render_jobs(jobs: "list[Job]") -> str:
     """Every job this session has, one per line."""
     if not jobs:
@@ -3670,6 +3705,7 @@ def run_action(
     fork_from: str = "",
     resume: str = "",
     wait: bool = False,
+    stop: "Callable[[], str | None] | None" = None,
 ) -> str:
     """Dispatch one ``sessions`` tool call and render its result.
 
@@ -3678,6 +3714,13 @@ def run_action(
     it can act on where a traceback is not. The one refusal that is not
     a failure — the delegate has not answered yet — says so in those
     words.
+
+    ``stop`` lets an ask with ``wait`` give the turn back before the
+    answer: it is asked while the ask waits, and a reason it returns
+    (words that go on from "stopped waiting for it", such as "after
+    41 s: the run was cancelled") ends the wait. The delegate goes on,
+    and its answer is collected, or delivered as a note, as if the ask
+    had not waited.
     """
     try:
         if action == "resume":
@@ -3701,10 +3744,12 @@ def run_action(
                 inherit=inherit or None,  # unset: follows fork_from
                 fork_from=fork_from or None,
                 resume=resume or None,
-                wait=wait,
+                wait=wait and stop is None,
             )
             if isinstance(out, Answer):
                 return render_answer(out)
+            if wait and stop is not None:
+                return _waited(sessions, out, task, stop, sent=bool(resume))
             return render_sent(out, task) if resume else render_job(out)
         if action == "list":
             return render_jobs(sessions.list())
@@ -3756,3 +3801,36 @@ def run_action(
         return str(e)
     except (SessionsError, ValueError, WorkspaceError) as e:
         return f"sessions {action} failed: {e}"
+
+
+def _waited(
+    sessions: Sessions,
+    job: Job,
+    task: str,
+    stop: "Callable[[], str | None]",
+    *,
+    sent: bool,
+) -> str:
+    """The rest of an ask with ``wait`` that ``stop`` may cut short: the
+    answer, or what the ask did and why the wait ended."""
+    if sessions._on_runner_loop():
+        # The answer may come from an async run on this very loop, which
+        # a wait here would never let finish.
+        _logger.warning(
+            "sessions: not waiting for %s on the loop its runner runs on", job.name
+        )
+        return render_sent(job, task) if sent else render_job(job)
+    why: list[str] = []
+
+    def look() -> bool:
+        reason = stop()
+        if reason:
+            why.append(reason)
+        return bool(reason)
+
+    answer = sessions._wait_until(job.name, look)
+    if answer is not None:
+        return render_answer(answer)
+    return render_unwaited(
+        job, task, why[0], sent=sent, noted=sessions.inbox is not None
+    )
