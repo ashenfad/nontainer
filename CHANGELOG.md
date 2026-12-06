@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - **A dud executor no longer scans every installed distribution on each open**: the module-to-distribution map is read only for a package grant, and again only after an install changes the import path.
+- **A second `ws-*` verb in one terminal script works on dud's VM rungs**: each verb's shell function re-enters its working directory after the harvest remounts the workspace, so later verbs and relative paths in that shell reach the live tree.
 
 ## 0.19.0 - 2026-12-04
 
