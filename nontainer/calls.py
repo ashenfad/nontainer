@@ -189,6 +189,9 @@ def run_in_place(
         return call(ws)
     finally:
         ws._call_id = None
+        # Before the caller lets the next call onto this runtime: a kill
+        # of this call must not interrupt that one.
+        live.release()
 
 
 def scratch_name(ws: Workspace) -> str:

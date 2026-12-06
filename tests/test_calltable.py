@@ -491,3 +491,50 @@ def test_the_mcp_server_records_into_the_table_it_is_given(ws):
     build_server(ws, call_table=table)
     table.start("terminal", "echo from elsewhere").finish("done")
     assert "echo from elsewhere" in ws.terminal("ws-ps").stdout
+
+
+def test_a_call_that_ran_in_place_lets_go_of_the_runtime_before_the_next(
+    ws, monkeypatch
+):
+    """The result is rendered after the fence is released, while the next
+    call may already be running in place: killing the first then must not
+    interrupt the second."""
+    import nontainer.adapters.tools as tools
+
+    toolset = Toolset(ws, tools="split")
+    rendering, go_on = threading.Event(), threading.Event()
+    real = tools.render_terminal
+
+    def slow_render(result):
+        if not rendering.is_set():
+            rendering.set()
+            go_on.wait(10)
+        return real(result)
+
+    monkeypatch.setattr(tools, "render_terminal", slow_render)
+    first, _ = _in_background(lambda: toolset.terminal("echo first"))
+    assert rendering.wait(10)
+    second, box = _in_background(
+        lambda: toolset.run_python(
+            "import time\nfor _ in range(40):\n    time.sleep(0.01)"
+        )
+    )
+    _running(toolset.call_table)
+    deadline = time.monotonic() + 10
+    while not ws.runtime.executor._running:
+        assert time.monotonic() < deadline, "the second call never ran"
+        time.sleep(0.01)
+    assert not toolset.call_table.kill("t1")  # it has ended: too late
+    go_on.set()
+    first.join(timeout=10)
+    second.join(timeout=10)
+    assert not box["out"].is_error, box["out"].text
+    assert toolset.call_table.get("t1").state == "done"
+
+
+def test_a_table_that_keeps_no_calls_keeps_no_outputs():
+    table = CallTable(keep=0)
+    for n in range(3):
+        table.start("terminal", f"echo {n}").finish("done", output=str(n))
+    assert table.calls() == []
+    assert table._records.outputs(["t1", "t2", "t3"]) == {}
