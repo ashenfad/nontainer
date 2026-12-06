@@ -166,6 +166,95 @@ def test_a_session_that_moved_elsewhere_still_takes_the_change(ws):
     assert ws.files.read("/workspace/theirs.txt") == b"t"
 
 
+def _while_a_call_writes(store, toolset, path, meanwhile):
+    """Run a forked call that writes ``path`` after a pause, run
+    ``meanwhile`` once the call has forked, and return the call's
+    result."""
+    box = {}
+    code = f"import time\ntime.sleep(0.4)\nopen('{path}', 'w').write('call\\n')"
+    t = threading.Thread(target=lambda: box.setdefault("out", toolset.run_python(code)))
+    t.start()
+    deadline = time.monotonic() + 10
+    while not _calls(store):  # forked: what meanwhile writes is after the fork point
+        assert time.monotonic() < deadline, "the call never forked"
+        time.sleep(0.01)
+    meanwhile()
+    t.join()
+    return box["out"]
+
+
+def test_writes_the_session_holds_uncommitted_when_a_call_lands_are_committed_first(
+    ws, store
+):
+    toolset = Toolset(ws, calls="fork", tools="split")
+    out = _while_a_call_writes(
+        store,
+        toolset,
+        "/workspace/mine.txt",
+        lambda: ws.files.fs.write("/workspace/raw.txt", b"raw\n"),
+    )
+    assert not out.is_error, out.text
+    assert ws.files.read("/workspace/mine.txt") == b"call\n"
+    assert ws.files.read("/workspace/raw.txt") == b"raw\n"
+    assert not ws.uncommitted
+    landed, before = ws.log(limit=2)
+    assert landed.info["tool"] == "run_python"
+    assert before.info["tool"] == "land" and before.info["call"] == "run_python"
+
+
+def test_an_uncommitted_write_to_a_file_the_call_changed_keeps_the_call_off(ws, store):
+    ws.files.write("/workspace/a.txt", "base\n")
+    toolset = Toolset(ws, calls="fork", tools="split")
+    out = _while_a_call_writes(
+        store,
+        toolset,
+        "/workspace/a.txt",
+        lambda: ws.files.fs.write("/workspace/a.txt", b"session\n"),
+    )
+    assert out.is_error
+    assert "NOT applied" in out.text and "/workspace/a.txt" in out.text
+    assert ws.files.read("/workspace/a.txt") == b"session\n"
+    assert not ws.uncommitted
+
+
+@pytest.mark.parametrize("request_", ["handler error", "post"])
+def test_a_preview_request_during_a_forked_call_leaves_it_free_to_land(
+    ws, store, request_
+):
+    """A preview request dispatched on the session itself leaves writes
+    uncommitted: a handler error writes the app log at once, and a
+    request that succeeds keeps its handler's writes staged."""
+    from nontainer.apps import enable_apps
+    from nontainer.apps.contract import make_request
+
+    ws.files.write("/workspace/app/index.html", "<p>hi</p>")
+    ws.files.write(
+        "/workspace/app/api/bad.py", "def get(req):\n    raise ValueError('no')\n"
+    )
+    ws.files.write(
+        "/workspace/app/api/save.py",
+        "def post(req):\n    open('/workspace/saved.txt', 'w').write('s')\n"
+        "    return {'ok': 1}\n",
+    )
+    runtime = enable_apps(ws)
+    toolset = Toolset(ws, calls="fork", tools="split")
+
+    def preview():
+        if request_ == "post":
+            wire = runtime.dispatch(make_request("POST", "/api/save", body=b"{}"))
+            assert wire.status == 200
+        else:
+            assert runtime.dispatch(make_request("GET", "/api/bad")).status == 500
+        assert ws.uncommitted
+
+    out = _while_a_call_writes(store, toolset, "/workspace/mine.txt", preview)
+    assert not out.is_error, out.text
+    assert ws.files.read("/workspace/mine.txt") == b"call\n"
+    if request_ == "post":
+        assert ws.files.read("/workspace/saved.txt") == b"s"
+    assert not ws.uncommitted
+
+
 # -- what runs in place ----------------------------------------------------------
 
 

@@ -282,17 +282,27 @@ def _land(
     ws: Workspace, scratch: Workspace, base: str, head: str, tool: str
 ) -> Landing:
     """Land the scratch session's change from ``base`` to ``head`` on
-    ``ws``, and say where it went."""
+    ``ws``, and say where it went.
+
+    Writes ``ws`` holds uncommitted by then (a request the host's
+    preview served, a host-side write) are committed first, as at the
+    fork point: a land needs a clean tree, and the call's change must
+    not be kept off for writes it never touched. The lock is held from
+    that commit to the land, so nothing writes between them."""
     name = scratch.session
     change = (f"{name}@{base}", f"{name}@{head}")
     info = {"tool": tool}
     try:
-        try:
-            commit = ws.land(*change, info=info, expect_head=base)
-        except HeadMoved:
-            # The session moved while the call ran: land onto where it
-            # is now, which refuses a change that no longer applies.
-            return Landing(commit=ws.land(*change, info=info))
+        with ws.lock:
+            if ws.uncommitted:
+                ws.commit({"tool": "land", "call": tool})
+            try:
+                commit = ws.land(*change, info=info, expect_head=base)
+            except HeadMoved:
+                # The session moved while the call ran: land onto where
+                # it is now, which refuses a change that no longer
+                # applies.
+                return Landing(commit=ws.land(*change, info=info))
         if commit is not None:
             # The session was where the call started, so the landed
             # commit holds exactly the scratch session's files: its
