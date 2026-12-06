@@ -2196,6 +2196,60 @@ def test_ask_with_wait_returns_once_on_answer_has_returned(parent, store, monkey
         assert held, "ask returned while on_answer was still running"
 
 
+def test_a_wait_seeing_a_run_end_follows_a_resume_and_a_cancel(
+    parent, store, monkeypatch
+):
+    """A run's branch is free once its answer is recorded, while the run
+    is still ending: a resume can start the next run there and a cancel
+    stop it. A wait that was seeing the first run out ends with that
+    cancel, not with the first run's ``on_answer``."""
+    monkeypatch.setattr("nontainer.sessions.POLL", 0.01)
+    entered, hook, release = threading.Event(), threading.Event(), threading.Event()
+    heard = []
+
+    def on_answer(name, answer):
+        heard.append(name)
+        if len(heard) == 1:
+            entered.set()
+            hook.wait(10)
+
+    # Resume only once the wait has taken up the first run's ending.
+    ending, seeing_out = Sessions._ending, threading.Event()
+
+    def spied(self, name, row):
+        future = ending(self, name, row)
+        if future is not None:
+            seeing_out.set()
+        return future
+
+    monkeypatch.setattr(Sessions, "_ending", spied)
+    got = []
+
+    def wait_for_it():
+        try:
+            got.append(sessions.ask("go", wait=True))
+        except Exception as exc:  # noqa: BLE001 - the test reads it
+            got.append(exc)
+
+    runner = Echo(release=release, hold=("again",))
+    with Sessions(parent, runner, on_answer=on_answer) as sessions:
+        asker = threading.Thread(target=wait_for_it, daemon=True)
+        asker.start()
+        try:
+            assert entered.wait(10) and seeing_out.wait(10)
+            sessions.ask("again", resume=heard[0])
+            sessions.cancel(heard[0])
+            asker.join(5)
+            ended = not asker.is_alive()
+        finally:
+            hook.set()
+            release.set()
+        asker.join(10)
+        assert ended, "the wait outlived the cancel, held by the first on_answer"
+        # the cancel kept the answer nobody had read yet
+        assert isinstance(got[0], Answer) and str(got[0]).startswith("answering go")
+
+
 def test_on_answer_is_not_called_for_a_cancelled_job(parent, store):
     """A cancelled job's answer is discarded, so it is not news."""
     release = threading.Event()

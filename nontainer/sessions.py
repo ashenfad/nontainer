@@ -2097,19 +2097,20 @@ class Sessions:
         lapses is reported orphaned only by a reconcile, and nothing
         else may come along to make one. An answer this helper's own run
         landed is returned once that run has ended, ``on_answer``
-        included."""
+        included. Seeing a run end is a look like any other, bounded by
+        :data:`POLL`: its branch is free by then, and a resume and a
+        cancel there move the job on without it."""
         while True:
             self._reconcile()
             rows = self._ledger.rows()
             row = rows.get(name)
             if row is None or row.job.status != "running":
-                ending = self._ending(name, row)
-                if ending is None:
+                future = self._ending(name, row)
+                if future is None:
                     return self.result(name)
-                concurrent.futures.wait([ending])
-                continue  # a resume from on_answer goes on with the job
-            with self._lock:
-                future = self._futures.get(name)
+            else:
+                with self._lock:
+                    future = self._futures.get(name)
             if future is not None and not future.done():
                 concurrent.futures.wait([future], timeout=POLL)
                 continue
@@ -2129,17 +2130,16 @@ class Sessions:
             self._reconcile()
             row = self._ledger.rows().get(name)
             if row is None or row.job.status != "running":
-                ending = self._ending(name, row)
-                if ending is None:
+                future = self._ending(name, row)
+                if future is None:
                     return self.result(name)
-                # asyncio.wait, so a cancel of this wait leaves the run be
-                await asyncio.wait({asyncio.wrap_future(ending)})
-                continue  # a resume from on_answer goes on with the job
-            with self._lock:
-                future = self._futures.get(name)
+            else:
+                with self._lock:
+                    future = self._futures.get(name)
             if future is not None and not future.done():
                 if watched is None or watched[0] is not future:
                     watched = (future, asyncio.wrap_future(future))
+                # asyncio.wait, so a cancel of this wait leaves the run be
                 await asyncio.wait({watched[1]}, timeout=POLL)
                 continue
             event = asyncio.Event()
