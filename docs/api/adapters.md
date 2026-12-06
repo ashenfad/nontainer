@@ -99,6 +99,12 @@ call's path; the next forked call and `ws.close()` wait for it.
   changed the same file or cache key meanwhile) is not applied: the
   result says so and names the scratch session that keeps it, and is
   marked `is_error`. A change to other paths lands onto the moved head.
+- Writes the workspace holds uncommitted when a call starts or lands (a
+  request a host's preview served, a raw write through `ws.files.fs`)
+  are committed first, under `{"tool": "fork", "call": tool}` at the
+  start and `{"tool": "land", "call": tool}` at the land. The call sees
+  them, and they keep its change off only by touching the same file or
+  cache key.
 - `ws.runtime.interrupt()` reaches the forked call, and `ws.drain()`
   drains its runtime with the workspace's, as it does a finished call's
   whose processes were still ending (a supervised tree's grace) when it
