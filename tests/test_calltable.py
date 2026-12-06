@@ -378,7 +378,9 @@ def test_a_forked_call_found_lost_keeps_its_change(store, ws):
             "import time\ntime.sleep(0.4)\nopen('/workspace/late.txt', 'w').write('x')"
         )
     )
-    call_id = _running(other)
+    # the owner never counts its own call lost; the other table's first
+    # look may already find its lease lapsed
+    call_id = _running(toolset.call_table)
     time.sleep(0.1)
     assert other.get(call_id).state == "lost"
     thread.join()
@@ -538,3 +540,43 @@ def test_a_table_that_keeps_no_calls_keeps_no_outputs():
         table.start("terminal", f"echo {n}").finish("done", output=str(n))
     assert table.calls() == []
     assert table._records.outputs(["t1", "t2", "t3"]) == {}
+
+
+def test_a_loss_found_after_the_landing_was_claimed_says_it_may_have_landed(store, ws):
+    """The landing is claimed in one compare-and-swap with the check that
+    the call is still running and the owner's: a loss found after the
+    claim can't say how the call ended, and the owner's end replaces it."""
+    owner = store.calls("s")
+    live = owner.start("run_python", "work()", fork="s.call-landing")
+    assert live.decide() == "land"
+    other = store.calls("s", beat_every=0.01, orphan_after=0.02)
+    time.sleep(0.05)
+    lost = other.get(live.id)
+    assert lost.state == "lost" and lost.landing
+    (note,) = ws.inbox().pending()
+    assert "may already be in the workspace" in note.text
+    assert not other.kill(live.id)  # too late, and not running anyway
+    live.finish("done", output="landed", commit="c0ffee")
+    ended = other.get(live.id)
+    assert (ended.state, ended.commit) == ("done", "c0ffee")
+    assert other.output(live.id) == "landed"
+
+
+def test_a_kill_asked_for_after_the_landing_was_claimed_is_too_late(store):
+    owner = store.calls("s")
+    live = owner.start("run_python", "work()", fork="s.call-claimed")
+    assert live.decide() == "land"
+    assert not store.calls("s").kill(live.id)
+    assert owner.get(live.id).landing and not owner.get(live.id).kill_requested
+    live.finish("done")
+
+
+def test_leases_are_renewed_on_the_beat_whatever_the_polling(store):
+    owner = store.calls("s", beat_every=0.05, orphan_after=0.3, poll_every=30)
+    live = owner.start("terminal", "sleep 1")
+    try:
+        time.sleep(0.6)
+        other = store.calls("s", beat_every=0.05, orphan_after=0.3)
+        assert other.get(live.id).running, "a healthy call was counted lost"
+    finally:
+        live.finish("done")
