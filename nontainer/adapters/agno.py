@@ -201,6 +201,10 @@ def _tagged_images(notes: "list[Note]") -> list[Image]:
     return images
 
 
+def _has_media(message: Message) -> bool:
+    return bool(message.images or message.videos or message.audio or message.files)
+
+
 def _noted(image: Any) -> bool:
     image_id = getattr(image, "id", None)
     return isinstance(image_id, str) and image_id.startswith(NOTE_IMAGE_ID)
@@ -254,7 +258,8 @@ def notes_apart(messages: list[Message]) -> list[Message]:
                 bare, block = split(content)
                 if block:
                     update: dict[str, Any] = {"content": bare}
-                    compressed = message.compressed_content
+                    # older agno Messages have no compressed_content
+                    compressed = getattr(message, "compressed_content", None)
                     if isinstance(compressed, str) and split(compressed)[1]:
                         update["compressed_content"] = split(compressed)[0]
                     message = message.model_copy(update=update)
@@ -263,17 +268,21 @@ def notes_apart(messages: list[Message]) -> list[Message]:
             out.append(message)
             after_tools = True
             continue
-        if after_tools and message.role == "user" and message.images:
-            noted = [image for image in message.images if _noted(image)]
+        if after_tools and message.role == "user" and _has_media(message):
+            # agno's message for the round's media: it stays right after
+            # the tool results it speaks of, and the notes follow it
+            noted = [image for image in message.images or () if _noted(image)]
+            own = [image for image in message.images or () if not _noted(image)]
             if noted:
                 images.extend(noted)
                 held = True
-                own = [image for image in message.images if not _noted(image)]
                 if own or message.videos or message.audio or message.files:
                     out.append(message.model_copy(update={"images": own or None}))
-                after_tools = False
-                flush()
-                continue
+            else:
+                out.append(message)
+            after_tools = False
+            flush()
+            continue
         flush()
         after_tools = False
         out.append(message)
