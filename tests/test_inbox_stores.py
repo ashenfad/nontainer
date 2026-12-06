@@ -128,13 +128,15 @@ def test_a_settled_named_note_is_forgotten_after_its_ttl(make):
 def test_a_named_note_can_be_put_again_once_its_window_passes(make):
     """The settled row is forgotten in the same change that puts the id
     again, so the old body must give way to the new one."""
-    inbox = make(settled_ttl=0.05)()
+    inbox = make(settled_ttl=60)()
     inbox.put("once", id="msg-1")
     inbox.drain()
     inbox.settle()
     inbox.put("once", id="msg-1")
     assert inbox.pending() == []  # still inside the window
-    time.sleep(0.1)
+    # The window passes. Each change reads settled_ttl afresh, so the
+    # settled row outlives the settle and is forgotten only by this put.
+    inbox.settled_ttl = 0
     again = inbox.put("a different note now", id="msg-1")
     assert [n.text for n in inbox.pending()] == ["a different note now"]
     assert inbox.pending()[0] == again
@@ -498,8 +500,25 @@ def _abandon(open_inbox, *texts):
     ids = [note.id for note in holder.drain()]
     del holder
     gc.collect()
-    time.sleep(LEASE["orphan_after"] + 0.1)
+    _until_lapsed(open_inbox, ids)
     return ids
+
+
+def _until_lapsed(open_inbox, ids, timeout=10.0):
+    """Wait until the deliveries of ``ids`` have gone a lease window
+    without a beat. Timed from the rows, not from the drop: a beat
+    already under way when its holder was dropped can land after it."""
+    store = open_inbox().store
+    deadline = time.time() + timeout
+    while True:
+        rows = [row for row in store.rows() if row.id in ids]
+        now = time.time()
+        if len(rows) == len(ids) and all(
+            now - row.at >= LEASE["orphan_after"] for row in rows
+        ):
+            return
+        assert now < deadline, f"the deliveries of {ids} were never left to lapse"
+        time.sleep(0.05)
 
 
 def test_recover_puts_an_abandoned_delivery_back_in_front(make):
@@ -589,8 +608,14 @@ def test_a_stuck_holder_stops_renewing_after_max_hold(make_shared):
     other = open_inbox()
     time.sleep(0.2)
     assert other.recover() == 0  # still within max_hold
-    time.sleep(0.3 + LEASE["orphan_after"] + 0.1)
-    assert other.recover() == 1
+    # Past max_hold the beats stop, and the lease lapses a window after
+    # the last one landed. A beat held back on a loaded runner lands
+    # late, so wait for the lapse rather than for a fixed time.
+    deadline = time.time() + 10
+    while (recovered := other.recover()) == 0:
+        assert time.time() < deadline, "the stuck holder's lease never lapsed"
+        time.sleep(0.05)
+    assert recovered == 1
     assert [n.text for n in other.drain()] == ["stuck"]
     assert holder.recover() == 0  # nothing of its own is left to recover
 
@@ -742,7 +767,10 @@ def test_a_delivery_whose_process_died_is_delivered_again(tmp_path):
         proc.kill()
         proc.join(30)
 
-    inbox = Store(path).inbox("s", beat_every=0.05, orphan_after=0.5)
+    inbox = Store(path).inbox("s", **LEASE)
     assert inbox.drain() == []  # its lease has not lapsed yet
-    time.sleep(0.6)
-    assert [n.id for n in inbox.drain()] == ["n-dead"]
+    deadline = time.time() + 10
+    while not (notes := inbox.drain()):
+        assert time.time() < deadline, "the dead turn's delivery never came back"
+        time.sleep(0.05)
+    assert [n.id for n in notes] == ["n-dead"]
