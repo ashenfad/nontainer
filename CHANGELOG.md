@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 0.20.0 - 2026-12-06
 
 ### Added
 - **`Toolset(calls="fork")` runs `terminal`, `run_python` and `test_app` on a fork and lands each call when it ends**, so the workspace's lock isn't held while a call runs; also on `WorkspaceTools` and `build_server`, with `nontainer.calls.run_forked` beneath.
