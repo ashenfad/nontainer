@@ -561,6 +561,17 @@ what it changed, then the next step spelled for the terminal:
 ws-git diff <name> | ws-git merge <name> | ws-git checkout <name> -- <paths>
 ```
 
+`ask` returns at once, and the delegate works beside the agent. The
+description tells the agent to pass `wait=true` when its next step
+needs the answer (a question, a review, a read it would otherwise do
+itself), and the call then returns with it. A wait is a row in the
+toolset's call table, and ends before the answer when it is killed
+(`ws-ps kill`, a host's stop button), when the harness cancels the run,
+when a note from the person the agent works for has waited a moment, or
+after `Toolset(wait_limit=)`. The delegate goes on, and its answer
+arrives as it would have without the wait
+([adapters.md](api/adapters.md#the-shared-toolset-nontaineradapterstools)).
+
 `ask` takes `fork_from` and `resume` as the host verb does, and a
 listing marks where a child came from when it was not forked here; a
 job whose branch the retention sweep has taken lists as `expired`, and

@@ -399,6 +399,17 @@ def test_a_call_whose_process_stopped_is_lost_and_the_agent_told(store, ws):
     assert other.output(live.id) is None
 
 
+def test_a_lost_wait_for_a_delegate_says_it_only_waited(store, ws):
+    store.calls("s").start("sessions", "ask: survey the repo")
+    other = store.calls("s", beat_every=0.01, orphan_after=0.02)
+    time.sleep(0.05)
+    assert other.calls()[0].state == "lost"
+    (note,) = ws.inbox().pending()
+    assert "It only waited: sessions list shows what became of the delegate" in (
+        note.text
+    )
+
+
 def test_a_forked_call_found_lost_keeps_its_change(store, ws):
     toolset = Toolset(ws, calls="fork", tools="split", call_table=store.calls("s"))
     other = store.calls("s", beat_every=0.01, orphan_after=0.02)

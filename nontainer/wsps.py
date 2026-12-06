@@ -26,11 +26,13 @@ USAGE = 2
 _HELP = """\
 usage: ws-ps [-a | -n N]            list this session's calls (the last 20)
        ws-ps kill ID...             stop running calls
-          ws-ps out ID                 the result read for a call
+       ws-ps out ID                 the result read for a call
 
 Calls are the terminal, run_python and test_app calls this session's
-tools ran: t1, t2 and on. A killed call that runs on a fork of the session lands
-nothing, so nothing it wrote reaches the workspace."""
+tools ran, and its sessions asks that wait for an answer: t1, t2 and on.
+A killed call that runs on a fork of the session lands nothing, so
+nothing it wrote reaches the workspace. A killed wait for a delegate
+ends the wait, and the delegate goes on working."""
 
 #: How many calls a bare ``ws-ps`` lists.
 DEFAULT_LIMIT = 20
@@ -155,7 +157,11 @@ def _kill(table: CallTable, args: list[str], me: str | None) -> tuple[str, int]:
             lines.append(f"{call_id}: already ended ({call.state})")
             code = 1
         elif table.kill(call_id):
-            lines.append(f"{call_id}: stopping; what it changed will not be applied")
+            lines.append(
+                f"{call_id}: stopping the wait; the delegate goes on working"
+                if call.tool == "sessions"
+                else f"{call_id}: stopping; what it changed will not be applied"
+            )
         else:
             lines.append(f"{call_id}: too late, it has begun to land")
             code = 1
