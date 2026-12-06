@@ -868,6 +868,11 @@ class DudExecutor:
         self._executing = False
         self._executing_lock = threading.Lock()
         self._work: str | None = None  # guest workspace dir (from ping)
+        # The host fs's cwd as this executor last left the guest shell in
+        # step with it. A host cwd that differs at the next exec was moved
+        # on the host (a call given a cwd, which also puts the session's
+        # back after it), and the guest follows it before that exec.
+        self._synced_cwd: str | None = None
         # The workspace root inside the provider fs (ExecutionContext
         # .root), normalized to "" for "/" so f"{root}/{rel}" composes.
         # Host <root>/x <-> guest <work>/x is THE path mapping; on VM
@@ -1289,6 +1294,10 @@ class DudExecutor:
         try:
             with self._lock:
                 self._ensure_session()
+                if self._host_cwd_moved():
+                    # A python exec starts in the guest shell's cwd, which
+                    # only a shell call moves.
+                    self._assert_guest_cwd(at_root=False)
                 result = self._with_recovery(
                     lambda: self._exec(
                         lambda: self._session.python(
@@ -1572,6 +1581,7 @@ class DudExecutor:
             script = exports + script
         with self._lock:
             self._ensure_session()
+            script = self._follow_host_cwd() + script
             result = self._with_recovery(
                 lambda: self._exec(
                     lambda: self._session.shell(
@@ -1692,26 +1702,42 @@ class DudExecutor:
         self._session.push_tree(buf.getvalue())
         self._tree_stale = False
 
-    def _assert_guest_cwd(self) -> None:
+    def _assert_guest_cwd(self, *, at_root: bool = True) -> None:
         """Point the guest shell at the host fs's cwd (best-effort: a
         cwd that doesn't exist guest-side, or lives outside the
-        workspace root, stays at the guest workspace root)."""
+        workspace root, stays where the guest shell is). ``at_root``:
+        the guest shell is at its workspace root (a tree just pushed, a
+        session just bound), so a host cwd at the root needs no call."""
         try:
             cwd = self._require_ctx().fs.getcwd()
         except Exception:
             return
-        base = self._ws_root
-        if base:
-            if cwd == base:
-                rel = ""
-            elif cwd.startswith(base + "/"):
-                rel = cwd[len(base) + 1 :]
-            else:
-                return  # host cwd outside the root: no guest analog
-        else:
-            rel = cwd.lstrip("/")
-        if rel:
-            self._session.shell(f"cd {shlex.quote(rel)}", timeout=10.0)
+        guest = self._host_to_guest(cwd)
+        if guest is None:
+            return  # host cwd outside the root: no guest analog
+        if not (at_root and guest == self._work):
+            self._session.shell(f"cd {shlex.quote(guest)}", timeout=10.0)
+        self._synced_cwd = cwd
+
+    def _host_cwd_moved(self) -> bool:
+        """Whether the host fs's cwd moved since the guest shell was last
+        put in step with it."""
+        try:
+            return self._require_ctx().fs.getcwd() != self._synced_cwd
+        except Exception:
+            return False
+
+    def _follow_host_cwd(self) -> str:
+        """The line that starts a shell exec in the host fs's cwd, when
+        that moved since the guest shell was last in step with it; ``""``
+        otherwise, so a ``cd`` the host could not mirror yet (a directory
+        made and entered in one call) still holds for the next call."""
+        if not self._host_cwd_moved():
+            return ""
+        guest = self._host_to_guest(self._require_ctx().fs.getcwd())
+        if guest is None:
+            return ""
+        return f"cd {shlex.quote(guest)} || exit 1\n"
 
     def guest_to_host(self, guest_path: str) -> str | None:
         """A guest-absolute path to its host-absolute twin (the ws-git
@@ -1786,5 +1812,9 @@ class DudExecutor:
         try:
             if ctx.fs.getcwd() != host and ctx.fs.isdir(host):
                 ctx.fs.chdir(host)
+        except Exception:
+            pass
+        try:
+            self._synced_cwd = ctx.fs.getcwd()
         except Exception:
             pass

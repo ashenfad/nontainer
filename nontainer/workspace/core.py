@@ -22,10 +22,12 @@ Design notes (see ``docs/design.md``):
   ``max_observation`` characters with an explicit ``truncated`` flag —
   agents handle "output was cut" far better than silent loss or a
   blown context window.
-- **cwd is stateful** across calls (like any other mutating terminal
-  command) and persists in the provider's kv under the filesystem's
-  own cwd key, so on versioned providers a checkout also restores
-  *where you were*.
+- **cwd is the session's**, kept in the provider's kv under the
+  filesystem's own cwd key, so on versioned providers a checkout also
+  restores *where you were*. A call given no ``cwd`` starts there and
+  its ``cd`` moves it; a call given one starts there instead, and its
+  ``cd`` lasts for the call only. The agent's tools give every call
+  one.
 - **Execution is a seam.** How code runs — the python sandbox, the
   shell, worker lifecycle — lives behind :class:`Executor` (see
   protocol.py); the default :class:`LocalExecutor` is the in-process
@@ -909,10 +911,17 @@ class Workspace:
     # the two tools
     # ------------------------------------------------------------------
 
-    def terminal(self, command: str) -> TerminalResult:
+    def terminal(self, command: str, *, cwd: str | None = None) -> TerminalResult:
         """Execute a shell script (pipes, redirects, ``;``) against the
         workspace filesystem. Never raises for command failure — check
-        ``exit_code`` / truthiness."""
+        ``exit_code`` / truthiness.
+
+        ``cwd`` is where the call starts, absolute or relative to the
+        workspace root. A ``cd`` in the script lasts for the call only:
+        when it ends, the session's cwd is where it was, and
+        ``result.cwd`` says where the call ended. A ``cwd`` that is not
+        a directory fails the call without running it. ``None`` starts
+        the call at the session's cwd, which a ``cd`` moves."""
         with self._lock:
             # Inside the lock: close() also holds it, so a call that
             # wins the lock either sees the workspace open for its
@@ -920,11 +929,22 @@ class Workspace:
             self._check_open()
             was_dirty = self._provider.dirty
             try:
+                back = self._enter_cwd(cwd)
+            except NotADirectoryError as e:
+                return TerminalResult(stdout="", exit_code=1, stderr=str(e))
+            except PermissionError as e:
+                return TerminalResult(
+                    stdout="", exit_code=1, stderr=self._refused_frozen(e)
+                )
+            try:
                 result = self._runtime.exec_shell(command)
             except PermissionError as e:
                 return TerminalResult(
                     stdout="", exit_code=1, stderr=self._refused_frozen(e)
                 )
+            finally:
+                ended = self._leave_cwd(back)
+            result = replace(result, cwd=ended)
             absorbed = self._absorb_or_unwind(was_dirty)
             torn = absorbed.refusal
             pending = self._pending_sync_error
@@ -950,6 +970,8 @@ class Workspace:
                     )
                 torn = pending if torn is None else f"{pending}\n{torn}"
             self._save_cwd()
+            if not was_dirty:
+                self._provider.drop_unmoved_cwd()
             if torn is not None:
                 # A refusal is an errored RESULT, not an early exit.
                 # Whatever the harvest did land is this call's work and
@@ -975,6 +997,7 @@ class Workspace:
         *,
         inputs: Mapping[str, Any] | None = None,
         keep: Collection[str] | None = None,
+        cwd: str | None = None,
     ) -> PythonResult:
         """Execute Python in the sandbox against the workspace.
 
@@ -995,6 +1018,9 @@ class Workspace:
         nothing for the code's scratch values. ``ui`` is materialized
         either way: its artifacts are part of what the call did, not of
         what the caller reads.
+
+        ``cwd`` is where the call starts, as for :meth:`terminal`: an
+        ``os.chdir`` in the code lasts for the call only.
         """
         names = keep_names(keep)
 
@@ -1012,6 +1038,12 @@ class Workspace:
             self._check_open()
             was_dirty = self._provider.dirty
             try:
+                back = self._enter_cwd(cwd)
+            except NotADirectoryError as e:
+                return PythonResult(stdout="", error=str(e))
+            except PermissionError as e:
+                return PythonResult(stdout="", error=self._refused_frozen(e))
+            try:
                 result = self._runtime.exec_python(
                     code,
                     inputs=inputs,
@@ -1019,9 +1051,14 @@ class Workspace:
                 )
             except PermissionError as e:
                 return PythonResult(stdout="", error=self._refused_frozen(e))
+            finally:
+                ended = self._leave_cwd(back)
+            result = replace(result, cwd=ended)
             absorbed = self._absorb_or_unwind(was_dirty)
             torn = absorbed.refusal
             self._save_cwd()
+            if not was_dirty:
+                self._provider.drop_unmoved_cwd()
             if torn is not None:
                 # The writes the harvest accepted belong to this call
                 # and commit under its tool — see :meth:`terminal`.
@@ -1126,13 +1163,18 @@ class Workspace:
     # methods, so concurrent awaits serialize safely (at the cost of a
     # blocked executor thread each while they wait).
 
-    async def aterminal(self, command: str) -> TerminalResult:
+    async def aterminal(
+        self, command: str, *, cwd: str | None = None
+    ) -> TerminalResult:
         """Async facade over :meth:`terminal` — runs it in a thread so an
         event-loop host doesn't block. Same result, same semantics."""
         import asyncio
+        from functools import partial
 
         loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(None, self.terminal, command)
+        return await loop.run_in_executor(
+            None, partial(self.terminal, command, cwd=cwd)
+        )
 
     async def arun_python(
         self,
@@ -1140,6 +1182,7 @@ class Workspace:
         *,
         inputs: Mapping[str, Any] | None = None,
         keep: Collection[str] | None = None,
+        cwd: str | None = None,
     ) -> PythonResult:
         """Async facade over :meth:`run_python` — see :meth:`aterminal`."""
         import asyncio
@@ -1147,7 +1190,7 @@ class Workspace:
 
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(
-            None, partial(self.run_python, code, inputs=inputs, keep=keep)
+            None, partial(self.run_python, code, inputs=inputs, keep=keep, cwd=cwd)
         )
 
     # ------------------------------------------------------------------
@@ -3073,6 +3116,36 @@ class Workspace:
                 f"frozen: this workspace is a snapshot{where}; it accepts no "
                 f"writes, so {op} is not supported"
             )
+
+    def _enter_cwd(self, cwd: str | None) -> str | None:
+        """Move to ``cwd`` for one call, and return the cwd to put back
+        when it ends; ``None`` for a call given no cwd, which starts
+        where the session is and may move it. Callers hold the lock.
+
+        Raises :class:`NotADirectoryError` for a ``cwd`` that is not a
+        directory, and :class:`PermissionError` where a frozen
+        workspace refuses to change directory."""
+        if cwd is None:
+            return None
+        back = self._fs.getcwd()
+        target = posixpath.normpath(posixpath.join(self._root, cwd))
+        if target != back:
+            if not self._fs.isdir(target):
+                raise NotADirectoryError(f"cwd: no such directory: {cwd}")
+            self._fs.chdir(target)
+        return back
+
+    def _leave_cwd(self, back: str | None) -> str:
+        """After a call: where it ended, with the session's cwd put back
+        to ``back`` when the call was given a cwd. A ``back`` the call
+        removed leaves the session at the workspace root."""
+        ended = self._fs.getcwd()
+        if back is not None and ended != back:
+            try:
+                self._fs.chdir(back)
+            except (FileNotFoundError, NotADirectoryError):
+                self._fs.chdir(self._root)
+        return ended
 
     def _save_cwd(self) -> bool:
         """Persist the cwd where the filesystem keeps it.

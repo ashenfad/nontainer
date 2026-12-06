@@ -127,6 +127,9 @@ class PlainProvider:
     def discard(self) -> None:
         raise self._unsupported("discard")
 
+    def drop_unmoved_cwd(self) -> bool:
+        return False
+
     def merge(
         self, source: str, *, at: Any = None, info: Any = None, ignore: Any = None
     ) -> Any:

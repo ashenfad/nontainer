@@ -171,16 +171,28 @@ closes the workspaces it handed out — that is the caller's, above.
 ### The two tools
 
 ```python
-ws.terminal(command: str) -> TerminalResult
+ws.terminal(command: str, *, cwd: str | None = None) -> TerminalResult
 ws.run_python(code: str, *, inputs: dict | None = None,
-              keep: Collection[str] | None = None) -> PythonResult
+              keep: Collection[str] | None = None,
+              cwd: str | None = None) -> PythonResult
 
 # async host facades — run the sync execution in a thread so an
 # event-loop host (FastAPI, etc.) stays responsive. Same results,
 # same semantics; the agent's code is unchanged (still sync).
-await ws.aterminal(command) -> TerminalResult
-await ws.arun_python(code, *, inputs=None, keep=None) -> PythonResult
+await ws.aterminal(command, *, cwd=None) -> TerminalResult
+await ws.arun_python(code, *, inputs=None, keep=None, cwd=None) -> PythonResult
 ```
+
+**`cwd` is where a call starts**, absolute or relative to the workspace
+root. A `cd` (or `os.chdir`) inside it lasts for the call only: when it
+ends, the session's cwd is where it was, and `result.cwd` says where the
+call ended. A `cwd` that is not a directory fails the call without
+running it. A call given no `cwd` starts at the session's cwd, and its
+`cd` moves it, as before. The agent's tools give every call one (the
+root unless the agent names another), so a call never starts where
+another left off, and calls running side by side on forks can't race
+over it. On dud, an empty directory made in the guest isn't on the host
+until it holds a file, so a `cwd` naming one is refused until then.
 
 Neither raises for agent-code failure — check truthiness. `inputs`
 must be picklable data (per-call counterpart to the construction-time

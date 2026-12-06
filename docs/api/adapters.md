@@ -25,8 +25,10 @@ Toolset(
 )
 toolset.tools() -> list[Tool]           # the set, in a stable order
 toolset.description(name) -> str
-toolset.terminal(command) -> ToolOutput # and file_write, file_edit, view_image,
-                                        # run_python, test_app, sessions_action
+toolset.terminal(command, cwd=None) -> ToolOutput
+                                        # and file_write, file_edit, view_image,
+                                        # run_python(code, cwd=None), test_app,
+                                        # sessions_action
 toolset.test_app(actions, viewport="desktop", bind=None, *, cancelled=None)
                                         # cancelled: the harness's stop check, never
                                         # the model's; an interrupt of ws.runtime stops it too
@@ -65,6 +67,11 @@ transcript): a failed edit, an unreadable image, a command that exited
 non-zero, python that raised, a `test_app` run that was refused, could
 not load the app, or had a check fail (`not result.ok`). The model
 learns the same from `text`.
+
+**Every `terminal` and `run_python` call starts at the workspace root**,
+or in the directory its `cwd` argument names, and a `cd` in it lasts for
+that call only (`ws.terminal(cwd=)`). A call that ends somewhere else
+says so in its result: the next one starts at the root again.
 
 `run_python`'s description here does not teach the `ui = {...}`
 convention, because that note promises the artifacts display beside the

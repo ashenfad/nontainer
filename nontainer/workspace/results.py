@@ -32,6 +32,11 @@ class TerminalResult:
     ``PythonResult.namespace`` — adapters must not render it into the
     model's observation."""
 
+    cwd: str | None = None
+    """The directory the call ended in. For a call given a ``cwd``,
+    the session's own cwd is put back when it ends, so this is where
+    the script's ``cd`` took it. ``None`` for a call that did not run."""
+
     def __bool__(self) -> bool:
         return self.exit_code == 0
 
@@ -85,6 +90,9 @@ class PythonResult:
     """The call ran past its ``ViewSpec.deadline`` and was ended there.
     ``error`` says so, and ``namespace`` holds nothing the code would
     have returned. Always False for a call without a deadline."""
+
+    cwd: str | None = None
+    """The directory the call ended in — see ``TerminalResult.cwd``."""
 
     def __bool__(self) -> bool:
         return self.error is None

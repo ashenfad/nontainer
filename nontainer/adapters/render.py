@@ -95,7 +95,9 @@ Run shell commands in your persistent workspace (a virtual computer with
 its own filesystem). Supports pipes, redirects (> >> <), heredocs
 (cmd <<EOF ... EOF), && || ;, quoting, comments, and these commands: ls, cat, echo, head, tail, tee, grep, find, sed, tr,
 sort, uniq, cut, wc, diff, jq, xargs, tar, gzip, zip, mkdir, cp, mv, rm,
-touch, pwd, cd, basename, dirname. cwd persists between calls.
+touch, pwd, cd, basename, dirname. Each call starts at __WS_ROOT__, or
+in the directory its `cwd` argument names; a `cd` lasts for that call
+only (`cd app && ls`).
 
 READING AND SEARCHING FILES IS THIS TOOL'S JOB. To find something:
 `grep -n 'name' file` (add -A/-B for context, -r to search a tree). To
@@ -119,7 +121,8 @@ heredoc or the file_write tool over complex `-c` quoting."""
 
 _PYTHON_TOOL_CORE = """\
 Run Python code in a sandboxed environment attached to the same workspace
-as the terminal (shared files and cwd). A bare final expression displays
+as the terminal (shared files). Each call starts at __WS_ROOT__, or in the
+directory its `cwd` argument names. A bare final expression displays
 its repr, notebook-style — end with `df.head()` to see it, no print()
 needed. Script semantics per call otherwise:
 variables do NOT persist between calls. What does persist:
@@ -186,7 +189,7 @@ def terminal_description(
     it lands in the ``python`` builtin section. ``apps``: the
     ``AppsConfig`` when the apps loop is enabled (``True`` accepted for
     the defaults; ``None``/``False`` = no apps section)."""
-    desc = _TERMINAL_CORE
+    desc = _TERMINAL_CORE.replace("__WS_ROOT__", ws.root)
     if ws.runtime.supports_commands:
         desc += _no_node_note(ws, apps=bool(apps))
     if not split:

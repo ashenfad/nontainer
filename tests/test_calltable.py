@@ -95,7 +95,7 @@ def test_every_terminal_and_python_call_is_recorded(ws, calls):
 def test_a_call_that_raises_is_recorded_failed(ws, monkeypatch):
     toolset = Toolset(ws)
 
-    def boom(command):
+    def boom(command, **kwargs):
         raise RuntimeError("boom")
 
     monkeypatch.setattr(ws, "terminal", boom)
@@ -127,7 +127,7 @@ def test_a_verdict_that_raises_settles_the_scratch_session(ws, store, monkeypatc
 def test_a_failure_that_cant_be_recorded_still_raises_the_calls_error(ws, monkeypatch):
     toolset = Toolset(ws)
 
-    def boom(command):
+    def boom(command, **kwargs):
         raise RuntimeError("boom")
 
     def unwritable(*args, **kwargs):
