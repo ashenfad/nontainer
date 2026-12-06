@@ -69,7 +69,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from .cache import PREFIX
-from .dud_outputs import _PROBLEMS
+from .dud_outputs import _CWD, _PROBLEMS
 from .errors import NotSupportedError
 from .executor import (
     HOST_MODULE,
@@ -1511,6 +1511,12 @@ class DudExecutor:
         # agent bound — and read only from this name, so a `ui` value
         # shaped like a diagnosis is just a value.
         ui_problems = _ui_problems(namespace.pop(_PROBLEMS, None))
+        # Where an os.chdir in the code left the runner; the host fs
+        # never moved. None where the guest did not say.
+        ended = namespace.pop(_CWD, None)
+        cwd = (
+            self.guest_to_host(ended) if isinstance(ended, str) and self._work else None
+        )
         if contract is not None:
             namespace = {
                 k: _rebuild_view_value(v, contract) for k, v in namespace.items()
@@ -1526,6 +1532,7 @@ class DudExecutor:
             truncated=trunc,
             namespace=namespace,
             ui_problems=ui_problems,
+            cwd=cwd,
         )
 
     # -- shell -----------------------------------------------------------

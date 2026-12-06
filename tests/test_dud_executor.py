@@ -102,6 +102,24 @@ def test_a_call_given_a_cwd_starts_there_and_the_next_starts_at_the_root(ws):
     assert os.path.realpath(here) == os.path.realpath(root)
 
 
+def test_python_reports_where_its_chdir_took_it(ws):
+    """The runner's os.chdir never moves the host fs, so the guest says
+    where it ended, on a binding the agent can't write."""
+    from nontainer.adapters.tools import Toolset
+
+    ws.terminal("mkdir -p a && echo x > a/f.txt")
+    r = ws.run_python("import os\nos.chdir('a')")
+    assert r, r.error
+    assert r.cwd == "/workspace/a"
+    assert "__nt_cwd__" not in r.namespace
+    r = ws.run_python("__nt_cwd__ = '/etc'\nimport os")
+    assert r.cwd == "/workspace"
+    here = ws.run_python("import os\nprint(os.getcwd())").stdout.strip()
+    assert not here.endswith("/a")
+    out = Toolset(ws).run_python("import os\nos.chdir('a')")
+    assert "cwd isn't kept between calls" in out.text
+
+
 def test_python_given_a_cwd_starts_there_on_the_guest(ws):
     # a file, so the directory reaches the host: an empty one made on the
     # guest is not in the harvest

@@ -72,6 +72,14 @@ _CLAIM = "__nt_artifact__"
 #: while inspecting the values itself.
 _PROBLEMS = "__nt_ui_problems__"
 
+#: Wire name for the directory the exec ended in, as the guest names it:
+#: an ``os.chdir`` in the code moves the runner, which the host cannot
+#: see. Written by this hook after the agent's bindings are dropped, as
+#: ``_PROBLEMS`` is, so nothing the agent binds reaches it. The runner
+#: calls the hook only for an exec that succeeded and bound something;
+#: for any other, the host has no answer and reports where it started.
+_CWD = "__nt_cwd__"
+
 #: numpy dtype kind -> the column type the shell themes on. Mirrors
 #: `render._COLUMN_KINDS`.
 _COLUMN_KINDS = {
@@ -105,6 +113,10 @@ def flatten(harvest: dict, workspace: str) -> set[str]:
     # The name is this hook's, whatever it held on the way in: the host
     # reads diagnoses from it and nothing else may speak through it.
     harvest.pop(_PROBLEMS, None)
+    try:
+        harvest[_CWD] = os.getcwd()
+    except OSError:  # the directory was removed under the exec
+        harvest.pop(_CWD, None)
     ui = harvest.get("ui")
     if not isinstance(ui, dict):
         return set()
