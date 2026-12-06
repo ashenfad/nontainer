@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - **Breaking: nothing keeps a cwd between calls**: every `terminal` and `run_python` call, the agent's or an embedder's, starts at the workspace root or in its `cwd`, and a `cd` lasts for that call, so calls running side by side never race over one.
 - **Breaking: a reopen, a fork, a frozen read and `ws.land` start at the workspace root**: `land` moves files and cache only, and `provider.land(cwd=)`, `StateChanges.cwd`, `store.changes(root=)` and `LayoutMigration.cwd` are gone.
+- **Requires `monkeyfs>=0.3.0` and `sandtrap>=0.5.7`.** A `VirtualFS` keeps its cwd in memory, so a `chdir` writes nothing to the store.
 - **Storage: commits no longer hold a cwd**: the `__vfs_cwd__` key an older commit holds is ignored, and `migrate_layout` deletes `__cwd__` rather than moving it.
 
 ### Fixed
