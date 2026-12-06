@@ -13,7 +13,10 @@ the call's own tool (:meth:`~nontainer.Workspace.land`), so the log, the
 agent's ``ws-git status`` and the call's result read as they would had
 it run in place. The scratch session is then closed and deleted, off the
 call's path: the next forked call waits for it, and so does
-:meth:`~nontainer.Workspace.close`.
+:meth:`~nontainer.Workspace.close`. Its runtime stays linked to the
+session's until the processes the call started are gone, so a
+:meth:`~nontainer.Workspace.drain` after the call has returned still
+waits for them.
 
 A change that no longer applies, because the session changed the same
 file or cache key since the call started, does not land. The scratch
@@ -166,8 +169,11 @@ def _run_forked(
     assert base is not None  # a versioned workspace has a head
     scratch = _open_scratch(ws, f"{ws.session}@{base}")
     try:
-        with ws.runtime._linking(scratch.runtime):
-            result = call(scratch)
+        # Linked until the scratch session settles with its processes
+        # gone: interrupting or draining ws reaches the call, and a
+        # drain after the call returns still waits for what it started.
+        ws.runtime._link(scratch.runtime)
+        result = call(scratch)
     except BaseException:
         _settle(ws, scratch, delete=True)
         raise
@@ -254,7 +260,13 @@ def _settle(ws: Workspace, scratch: Workspace, *, delete: bool) -> None:
 
     def settle() -> None:
         try:
-            scratch.close()
+            # A drain that waits for nothing: it closes the session, and
+            # says whether the processes the call started are gone. Ones
+            # still ending (a supervised tree's grace), or out of reach,
+            # keep the runtime linked, so a drain of ws answers for them.
+            status = scratch.drain(timeout=0).status
+            if status in ("confirmed", "unsupported"):
+                ws.runtime._unlink(scratch.runtime)
         finally:
             if delete and store is not None:
                 try:
@@ -269,7 +281,8 @@ def _settle(ws: Workspace, scratch: Workspace, *, delete: bool) -> None:
 
 def _wait_settled(ws: Workspace) -> None:
     """Wait for earlier scratch sessions to finish closing, so a machine
-    one of them parks is in the pool for the next."""
+    one of them parks is in the pool for the next, and let go of the
+    runtimes of earlier calls whose processes are gone by now."""
     for thread in list(ws._settling):
         thread.join(timeout=60)
         if not thread.is_alive():
@@ -277,3 +290,4 @@ def _wait_settled(ws: Workspace) -> None:
                 ws._settling.remove(thread)
             except ValueError:
                 pass
+    ws.runtime._prune_linked()

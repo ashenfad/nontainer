@@ -31,9 +31,9 @@ from __future__ import annotations
 import inspect
 import re
 import threading
+import time
 import warnings
 from collections.abc import Callable, Collection, Iterator, Mapping, MutableMapping
-from contextlib import contextmanager
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Literal, overload
 
@@ -804,21 +804,30 @@ class Runtime:
             stopped = runtime.interrupt() or stopped
         return stopped
 
-    @contextmanager
-    def _linking(self, runtime: "Runtime") -> Iterator[None]:
-        """While the block runs, :meth:`interrupt` and :meth:`drain` here
-        also reach ``runtime``: the runtime of a fork running a call for
-        this workspace. Refused once this runtime is closed, so no call
+    def _link(self, runtime: "Runtime") -> None:
+        """:meth:`interrupt` and :meth:`drain` here also reach ``runtime``
+        from now on: the runtime of a fork running a call for this
+        workspace, kept until :meth:`_unlink` once its processes are
+        confirmed gone. Refused once this runtime is closed, so no call
         starts on a fork after a drain."""
         with self._interrupts_lock:
             if self._closed:
                 raise RuntimeError("Runtime is closed")
             self._linked.add(runtime)
-        try:
-            yield
-        finally:
-            with self._interrupts_lock:
-                self._linked.discard(runtime)
+
+    def _unlink(self, runtime: "Runtime") -> None:
+        with self._interrupts_lock:
+            self._linked.discard(runtime)
+
+    def _prune_linked(self) -> None:
+        """Unlink the closed runtimes whose processes are confirmed gone,
+        or whose executor can't say, keeping those still ending them or
+        out of reach."""
+        with self._interrupts_lock:
+            closed = [rt for rt in self._linked if rt._closed]
+        for runtime in closed:
+            if runtime.drain(0).status in ("confirmed", "unsupported"):
+                self._unlink(runtime)
 
     def drain(self, timeout: float = 10.0) -> DrainResult:
         """Close this runtime, then wait up to ``timeout`` seconds for
@@ -848,10 +857,12 @@ class Runtime:
         account for. Safe to call again, and after :meth:`close`.
 
         A call running on a fork for this workspace
-        (``Toolset(calls="fork")``) is drained with it: its runtime is
-        drained the same way, and the result is the less certain of the
-        two, its counts summed.
+        (``Toolset(calls="fork")``) is drained with it, within the same
+        ``timeout``, and so is a finished one whose processes were still
+        ending when it returned: its runtime is drained the same way, and
+        the result is the less certain of the two, its counts summed.
         """
+        deadline = time.monotonic() + timeout
         self.close()
         drain = getattr(self._executor, "drain", None)
         result = DrainResult("unsupported") if drain is None else drain(timeout)
@@ -861,7 +872,8 @@ class Runtime:
         with self._interrupts_lock:
             linked = list(self._linked)
         for runtime in linked:
-            result = _worse(result, runtime.drain(timeout))
+            left = max(0.0, deadline - time.monotonic())
+            result = _worse(result, runtime.drain(left))
         return result
 
     @property

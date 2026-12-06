@@ -211,9 +211,11 @@ interrupt once whenever it stops a turn with a call in flight.
 
 A call the toolset runs on a fork for this workspace
 (`Toolset(calls="fork")`) is interrupted too, in the fork's runtime,
-and `rt.drain()` drains that runtime as well, answering the less
-certain of the two results. That call doesn't hold this workspace's
-lock either.
+and `rt.drain()` drains that runtime as well, within the same
+`timeout`, answering the less certain of the two results. So is a
+finished call whose processes were still ending when it returned: its
+runtime stays with this one until they are confirmed gone. That call
+doesn't hold this workspace's lock either.
 
 **`rt.drain(timeout=10.0)`** closes the runtime, then waits for
 confirmation that every process its execution started is gone, for a

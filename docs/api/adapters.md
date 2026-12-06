@@ -85,7 +85,9 @@ call's path; the next forked call and `ws.close()` wait for it.
   result says so and names the scratch session that keeps it, and is
   marked `is_error`. A change to other paths lands onto the moved head.
 - `ws.runtime.interrupt()` reaches the forked call, and `ws.drain()`
-  drains its runtime with the workspace's. `ws.close()` waits for it to
+  drains its runtime with the workspace's, as it does a finished call's
+  whose processes were still ending (a supervised tree's grace) when it
+  returned. `ws.close()` waits for it to
   land, as it waits out a call running in place. The workspace's lock is
   not held while it runs, so a host must not take a free lock to mean no
   call is in flight.

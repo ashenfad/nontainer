@@ -6,7 +6,7 @@ import time
 
 import pytest
 
-from nontainer import PythonConfig, Store, Workspace
+from nontainer import DrainResult, PythonConfig, Store, Workspace
 from nontainer.adapters.tools import Toolset
 from nontainer.calls import Landing, names_ws_git, run_forked, unforkable
 from nontainer.executor import LocalExecutor
@@ -298,6 +298,17 @@ def _wait_running(ws):
         time.sleep(0.02)
 
 
+def _wait_executing(ws):
+    """Until a forked call's code is running in its sandbox, past the
+    point where a closed runtime would refuse it."""
+    deadline = time.monotonic() + 10
+    while not any(
+        getattr(rt.executor, "_running", None) for rt in list(ws.runtime._linked)
+    ):
+        assert time.monotonic() < deadline, "the forked call never ran"
+        time.sleep(0.02)
+
+
 def test_draining_the_session_ends_a_running_forked_call(store):
     ws = store.open("s", python=PythonConfig(isolation="process", timeout=120))
     toolset = Toolset(ws, calls="fork", tools="split")
@@ -308,7 +319,7 @@ def test_draining_the_session_ends_a_running_forked_call(store):
         )
     )
     t.start()
-    _wait_running(ws)
+    _wait_executing(ws)
     started = time.monotonic()
     ws.drain(timeout=5)
     assert time.monotonic() - started < 20, "drain waited the forked call out"
@@ -343,3 +354,48 @@ def test_a_workspace_with_an_attached_tree_runs_in_place(ws, store):
     out = Toolset(ws, calls="fork").terminal("cat /workspace/theirs/answer.md")
     assert out.text.strip() == "42", out.text
     assert _calls(store) == []
+
+
+class _Lingering(LocalExecutor):
+    """Says the processes its calls started are still ending, as a
+    supervised tree in its grace period does, until told they're gone."""
+
+    lingering = True
+
+    def drain(self, timeout=10.0):
+        super().drain(timeout)
+        return DrainResult("timed_out" if self.lingering else "confirmed")
+
+
+def test_a_call_whose_processes_outlive_it_is_drained_with_the_session(store):
+    _Lingering.lingering = True
+    ws = store.open("s", executor_factory=_Lingering)
+    ws.runtime.executor.lingering = False  # the session's own runs nothing
+    toolset = Toolset(ws, calls="fork")
+    toolset.terminal("echo a > a.txt")
+    _settled(ws)
+    assert len(ws.runtime._linked) == 1, "a call still ending was let go"
+    toolset.terminal("echo b > b.txt")
+    _settled(ws)
+    assert len(ws.runtime._linked) == 2
+    assert ws.drain(timeout=0).status == "timed_out"
+    _Lingering.lingering = False
+    assert ws.drain(timeout=0).status == "confirmed"
+
+
+def test_a_call_whose_processes_are_gone_is_let_go(store):
+    _Lingering.lingering = True
+    ws = store.open("s", executor_factory=_Lingering)
+    try:
+        toolset = Toolset(ws, calls="fork")
+        toolset.terminal("echo a > a.txt")
+        _settled(ws)
+        assert len(ws.runtime._linked) == 1
+        _Lingering.lingering = False
+        toolset.terminal("echo b > b.txt")
+        _settled(ws)
+        # the first was let go when the second started, the second when
+        # it settled
+        assert ws.runtime._linked == set()
+    finally:
+        ws.close()
