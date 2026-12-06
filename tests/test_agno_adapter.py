@@ -461,7 +461,7 @@ def test_inbox_note_rides_out_with_the_next_tool_result():
     bare, notes = split(out.result)
     assert bare.strip().endswith("hi")
     assert "switch the chart to a log scale" in notes
-    assert "NOT part of the tool's output" in notes
+    assert "NOT part of any tool's output" in notes
     # spent: delivered once, and not pending for the next call
     assert tk.inbox.pending() == []
     assert len(tk.inbox.delivered()) == 1

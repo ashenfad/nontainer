@@ -31,6 +31,9 @@ Toolset(
                                         # waited DETACH_GRACE (1.5) seconds
     wait_limit: float | None = WAIT_LIMIT,  # the longest a sessions ask with
                                         # wait=true waits (600 s; None: no limit)
+    wakes: bool = False,                # True: a note wakes an idle agent, so
+                                        # stand-ins and unwaited delegates say
+                                        # to end the turn (needs an inbox)
 )
 toolset.tools() -> list[Tool]           # the set, in a stable order
 toolset.description(name) -> str
@@ -50,7 +53,9 @@ toolset.lock                            # the fence every call takes (not sessio
 toolset.split, toolset.sessions         # run_python on its own? the delegation helper
 toolset.call_table                      # the calls it ran (ws-ps reads it)
 toolset.detach, toolset.inbox           # the grace window (None: never), the inbox
-toolset.wait_limit                      # the longest a sessions wait lasts
+toolset.wait_limit, toolset.wakes       # the longest a sessions wait lasts; wakes
+toolset.unread(notes)                   # notes delivered, not yet sent to the model
+toolset.read()                          # a model request is going out: all sent
 
 @dataclass(frozen=True)
 class Tool:
@@ -236,7 +241,7 @@ so the agent answers the person at once instead of after the call.
   `ws-ps` (`inbox.CALLS_LABEL`), saying how the call ended, with its
   result up to `END_INLINE` (2000) characters; `ws-ps out` prints the
   rest. A detached `test_app` run's captures come with the note
-  (`Note.images`, labelled `capture 1` and on). The note rides out with
+  (`Note.images`, labelled `capture 1` and on). The note goes out with
   a later tool result, or wakes the agent once its turn is over
   (`nontainer.wake`, within the wake budget).
 - The toolset's fence is let go when the stand-in returns, so the calls
@@ -252,9 +257,20 @@ so the agent answers the person at once instead of after the call.
   a call can come back still running, and how `ws-ps` reads and stops
   one, so the tool list and descriptions don't change when a
   call first detaches (which would break the prompt cache).
-- Calls of one round that run one after another each listen on their
-  own: a call that starts after an earlier one's result has carried the
-  note away runs to its end.
+- Calls of one round run one after another, and the model reads a
+  note delivered with the first only once the last ends. So a delivered
+  `principal` note counts as waiting until the model is sent it: the
+  adapter calls `toolset.unread(notes)` as it delivers and
+  `toolset.read()` before each model request (the agno toolkit does
+  both), and the round's next call detaches as it would for a queued
+  note.
+- **Telling the agent to end its turn** (`wakes=True`). Told only that
+  a result arrives later, models sleep or poll for it. For a harness
+  that starts a turn when a note lands while the agent is idle
+  (`nontainer.wake`), `wakes=True` adds `WAKE_HINT` to the stand-in, the
+  detach paragraph of the descriptions, a delegate sent off without a
+  wait and a wait that ended early: don't sleep or poll, go on with
+  other work or end the turn, and the note wakes the agent.
 
 **Waiting for a delegate.** A `sessions` ask with `wait=true` is a row
 in the call table while it waits (`ws-ps` lists it as `sessions`,
@@ -346,6 +362,7 @@ WorkspaceTools(
     call_table: CallTable | None = None,
     detach: bool | float = False,       # see the toolset's detaching calls;
                                         # listens to tk.inbox
+    wakes: bool = False,                # see the toolset's wakes
     **toolkit_kwargs,
 )
 # commit="turn": one commit per agent turn (the agex model) — wire
@@ -379,6 +396,23 @@ section (and warns). Same params on `build_server`.
 results (`tk.inbox`, bound with `tool_hooks=[tk.deliver]`) — is in
 [Inbox and wake](inbox.md).
 
+**Notes go to the model apart from the tool results.** agno has no seam
+for adding a message after a round, so the delivery hook puts the notes
+on the tool result, marked, and the model moves them as each request
+goes out: `tk.begin_turn` hands the agent's model to
+`move_notes_apart(model, on_request=toolset.read)`, which gives it a
+subclass of its own class whose `invoke`, `ainvoke`, `invoke_stream`
+and `ainvoke_stream` pass the request's messages through
+`notes_apart(messages)`. Each tool result loses its block, and the
+round's notes follow in one user message, after the message agno adds
+for the round's images; the notes' images (ids under `NOTE_IMAGE_ID`)
+move into it from that message, which is left out when nothing else is
+in it. The stored run keeps the notes on the tool results, and the
+same stored messages always give the same request, so the conversation
+stays append-only. A run whose pre hook sees no agent leaves the notes
+in the tool result, with lines saying whose images are whose.
+`move_notes_apart` also serves a model the hook never sees.
+
 **Two hook spellings** for that delivery, `tk.deliver` and
 `tk.adeliver`, because agno has two chains: the sync one skips
 a coroutine hook with a warning, and the async one hands a hook a
@@ -409,13 +443,13 @@ async def fetch(url: str) -> str: ...
 agent = Agent(model=..., tools=[tk, fetch])   # no tool_hooks= here
 ```
 
-Both hooks drain the same inbox, so a note rides out with whichever
+Both hooks drain the same inbox, so a note goes out with whichever
 tool answers next.
 
 **Delegate answers** arrive the same way. The helper the toolkit builds
 from a runner is made with `Sessions(..., inbox=tk.inbox)`, so each
 answer becomes a `mechanism` note in `tk.inbox` the moment it lands and
-rides out with the next tool result: mid-turn, not on the next one. A
+goes out with the next tool result: mid-turn, not on the next one. A
 `Sessions` you build yourself gets the same delivery by passing
 `inbox=tk.inbox`. One built without an inbox still delivers: at each
 tool result the delivery hook takes its landed answers
@@ -423,12 +457,12 @@ tool result the delivery hook takes its landed answers
 `result` action reads an answer on demand, and no answer is handed over
 twice.
 
-**Notes with images** (a detached `test_app` run's captures) ride out
-with the tool result that delivers them: the images go after the
-result's own, a plain-text result becomes a `ToolResult` to carry them,
-and the line that claims a result's images for the tool call counts
-both. With `vision=False` they stay off, and the note's text says they
-were left out. A woken turn opens with them:
+**Notes with images** (a detached `test_app` run's captures) reach the
+model on the notes' message. The hook puts them on the tool result
+that delivers the notes, after the result's own (a plain-text result
+becomes a `ToolResult` to carry them), and the request moves them.
+With `vision=False` they stay off, and the note's text says they were
+left out. A woken turn opens with them:
 `agent.run(turn.opening(), images=agno_images(turn.opened) or None)`.
 
 **Retry and cancel.** A failed or stopped run is an interrupt, not a
@@ -439,8 +473,8 @@ workspace set `Agent(retries=0)` and put the retries on the model
 (`Model.retries`, default 0) to absorb transient provider errors — it
 retries one model call and keeps the turn's tool results.
 `tk.begin_turn` (a pre hook, once per attempt) re-queues notes
-delivered on a dropped attempt and warns once when agno restarts a
-run. So notes sent as the run's own message are settled before it
+delivered on a dropped attempt, warns once when agno restarts a
+run, and moves notes apart (above). So notes sent as the run's own message are settled before it
 starts: a woken turn that opens with `turn.opening()` settles them
 (`tk.inbox.settle()`), and one that sends the principal's words takes
 them with `wake.take(inbox, decision)`

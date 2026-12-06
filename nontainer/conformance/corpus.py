@@ -221,6 +221,11 @@ class TurnExp:
     fold in force (and no other) in place of the turns it covers, the
     first turn's prompt among them, or no summary at all; ``None``
     leaves it unchecked."""
+    notes_apart: tuple[str, ...] = ()
+    """Texts of notes the turn's last model request carries outside the
+    tool results: in a user or system message, and in no tool result.
+    A note delivered mid-turn goes in a message of its own after the
+    round's tool results, where a model reads it as someone speaking."""
 
 
 @dataclass(frozen=True, kw_only=True)

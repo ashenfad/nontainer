@@ -114,6 +114,7 @@
           "RunEnded:interrupted"
         ],
         "folded": null,
+        "notes_apart": [],
         "status": "interrupted"
       },
       {
@@ -125,6 +126,7 @@
           "RunEnded:completed"
         ],
         "folded": null,
+        "notes_apart": [],
         "status": "completed"
       }
     ]

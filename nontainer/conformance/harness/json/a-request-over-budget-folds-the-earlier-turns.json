@@ -71,6 +71,7 @@
           "RunEnded:completed"
         ],
         "folded": false,
+        "notes_apart": [],
         "status": "completed"
       },
       {
@@ -81,6 +82,7 @@
           "RunEnded:completed"
         ],
         "folded": true,
+        "notes_apart": [],
         "status": "completed"
       }
     ]

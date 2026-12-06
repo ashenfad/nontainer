@@ -7,10 +7,11 @@ Part of the [API reference](../api.md).
 **The inbox: words for a model that is already working.** A run is
 opaque while it happens — nothing can reach the model between the
 moment it starts and the moment it ends. The seam that does exist is
-the tool result, so that is where a note is delivered. An `Inbox` is a
+the tool result, so that is when a note is delivered. An `Inbox` is a
 queue anyone can put a note into, from any thread (and, shared, from
 any process); whatever drives the agent drains it at each tool result
-and appends what it took:
+and sends what it took in a user message after the round's tool
+results:
 
 ```python
 from nontainer.inbox import Inbox
@@ -18,12 +19,12 @@ from nontainer.inbox import Inbox
 inbox = Inbox()
 inbox.put("switch the chart to a log scale")   # from any thread, mid-run
 
-notes = inbox.drain()                  # at a tool result
-result += inbox.render(notes)          # appended, framed
-inbox.settle()                         # the turn ended: done with them
+notes = inbox.drain()                         # as a tool result lands
+text = inbox.render(notes, marked=False)      # framed, for a message of its own
+inbox.settle()                                # the turn ended: done with them
 ```
 
-The note rides out with the agent's **next tool result**, never sooner:
+The note goes out with the agent's **next tool result**, never sooner:
 nothing is interrupted and no message the model has already read is
 rewritten. A run that ends without another tool call leaves the note
 pending, for the embedder to start the next turn with (the [wake
@@ -31,10 +32,19 @@ policy](#the-wake-policy) says when). The inbox imports no agent
 framework, and a harness seldom calls those three itself: a
 [turn](conversation.md#nontainerturns--the-turn-and-what-it-streams)
 (`ws.turn(run_id, inbox=inbox)`) drains and renders at
-`turn.deliver(result)` and settles at its end. The agno toolkit is one
+`turn.deliver_apart()` and settles at its end. The agno toolkit is one
 such delivery point, `tk.inbox` bound with `tool_hooks=[tk.deliver]`;
 its hooks, which one goes on which tools, and settling on a cancel are
 in [the agno adapter](adapters.md#agno-nontaineradaptersagno-agno-extra).
+
+**Where a note goes.** In a message of its own, after the round's tool
+results: the slot a model reads as someone speaking. Inside a tool
+result, a person's words can read as the tool's output, and Claude can
+dismiss them as a prompt injection, which is what an early run of
+these notes found. A harness that can only add text to a tool result
+(an MCP server) appends the notes marked instead (`render(notes)`,
+`turn.deliver(result)`): `MARK` before them and a trailer after, so
+`split` finds where the tool's output ended.
 
 The surface:
 
@@ -61,7 +71,7 @@ inbox.claim() -> (attempt, notes)          # pending notes into a fresh attempt
 inbox.recover() -> int                     # abandoned deliveries back to the front
 inbox.wait(timeout=None, *, poll=0.5) -> list[Note]   # until something is pending
 await inbox.await_pending(timeout=None, *, poll=0.5) -> list[Note]
-inbox.render(notes, *, vision=True) -> str # with this inbox's frame
+inbox.render(notes, *, vision=True, marked=True) -> str  # with this inbox's frame
 inbox.announce(notes, *, allow_async)      # tells on_delivered
 inbox.on_delivered = lambda notes: ...     # awaited by adeliver / aopening if awaitable
                                            # (a sync hook discards an awaitable)
@@ -70,16 +80,19 @@ inbox.store -> InboxStore
 
 Note(id, text, kind="principal", label="", created=0.0, job=None, answer=None,
      images=())                            # images: NoteImage(png, label="") each
-render(notes, *, frame=None, vision=True) -> str   # MARK, each framed note, a trailer;
-                                           # "" for none
+render(notes, *, frame=None, vision=True, marked=True) -> str
+                                           # each framed note; marked: MARK before
+                                           # and a trailer after; "" for none
 images_line(note, *, vision=True) -> str   # the line naming a note's images; "" for none
 note_images(notes) -> list[NoteImage]      # every image the notes carry, in order
 default_frame(note) -> str                 # the one line before each note's text
-split(text) -> (bare result, rendered notes)
+split(text) -> (bare result, rendered notes)   # a marked block off a tool result
+unmark(block) -> str                       # a marked block as the notes alone
+WAKE_HINT                                  # "end your turn" line (Toolset(wakes=True))
 ```
 
 **A note's three states.** **Pending** is queued and not yet seen.
-**Delivered** is drained into a tool result the model has now read,
+**Delivered** is drained at a tool result and on its way to the model,
 under an attempt that may yet be thrown away. **Settled** is done: the
 turn that carried it ended, and nothing will deliver it again.
 `settle()` and `requeue()` are the two ways out of the middle state,
@@ -111,9 +124,9 @@ instruction, and, labelled `ws-ps` (`CALLS_LABEL`), as the workspace
 reporting on the agent's own tool calls (one that ended after it was
 detached, one that was lost) — or `"event"`, something outside the session reporting
 what happened (a webhook, a schedule, a file arriving), framed as data
-from its source (`label`) and no one's instruction. Text inside a tool
-result reads as the tool's output unless something says otherwise, and
-the three carry different authority. `frame=` replaces
+from its source (`label`) and no one's instruction. Every frame says
+the note is not part of any tool's output, which holds in either slot,
+and the three carry different authority. `frame=` replaces
 `default_frame` for a deployment that names its principal differently.
 
 **Images.** A note can carry images (`put(images=[NoteImage(png,
@@ -123,13 +136,13 @@ text (`[2 images (capture 1, capture 2) come with this note]`), and the
 harness hands the model the images themselves beside it, in the order
 `note_images(notes)` gives. `render(notes, vision=False)` is for a model
 that takes no images: the line then says they were left out, so the
-model still knows they exist. `turn.deliver`, `turn.opening` and
-`wake.take` take the same `vision`, and a turn keeps the notes its
-opening delivered as `turn.opened`, for a harness that sends their
-images with the opening message. The agno toolkit does both: a tool
-result carrying notes with images carries the images too (a plain-text
-result becomes a `ToolResult`), and `agno_images(turn.opened)` turns a
-woken turn's into agno media.
+model still knows they exist. `turn.deliver_apart`, `turn.deliver`,
+`turn.opening` and `wake.take` take the same `vision`; a harness sends
+the images on the notes' own message, after the text. A turn keeps the
+notes its opening delivered as `turn.opened`, for a harness that sends
+their images with the opening message. The agno toolkit does both: the
+notes' images go to the model on the notes' message, and
+`agno_images(turn.opened)` turns a woken turn's into agno media.
 
 **Attempts.** A delivery belongs to an attempt: one try at a turn.
 Each `Inbox` object has a current one (`inbox.attempt`), which

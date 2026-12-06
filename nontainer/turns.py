@@ -486,15 +486,53 @@ class Turn:
                     raise
         return text, notes
 
-    def _attach(self, result: str, vision: bool) -> tuple[str, list[Note]]:
+    def deliver_apart(self, *, vision: bool = True) -> tuple[str, list[Note]]:
+        """The notes queued now, rendered for a message of their own, and
+        those notes; ``("", [])`` when there are none.
+
+        :meth:`deliver` for a harness that builds its own messages: call
+        it as each tool result lands, as you would :meth:`deliver`, and
+        send what it returns in a user message after the round's tool
+        results (the text of several results joined, then the images
+        the notes carry). That is the slot a model reads as someone
+        speaking, where text inside a tool result can read as the tool's
+        output, or as an injection. Everything else is as
+        :meth:`deliver`: the notes are delivered, not settled, and notes
+        that cannot be rendered go back to the queue.
+        """
+        text, notes = self._attach("", vision, marked=False)
+        if notes and self.inbox is not None:
+            self.inbox.announce(notes, allow_async=False)
+        return text, notes
+
+    async def adeliver_apart(self, *, vision: bool = True) -> tuple[str, list[Note]]:
+        """:meth:`deliver_apart`, awaiting what ``on_delivered`` returns,
+        as :meth:`adeliver` does."""
+        text, notes = self._attach("", vision, marked=False)
+        if notes and self.inbox is not None:
+            outcome = self.inbox.announce(notes, allow_async=True)
+            if outcome is not None:
+                try:
+                    await outcome
+                except Exception:  # noqa: BLE001 - the tool result wins
+                    _logger.warning("inbox on_delivered raised", exc_info=True)
+                except BaseException:
+                    self.inbox.restore(notes)
+                    raise
+        return text, notes
+
+    def _attach(
+        self, result: str, vision: bool, *, marked: bool = True
+    ) -> tuple[str, list[Note]]:
         notes = self.collect()
         if not notes or self.inbox is None:
             return result, []
         try:
-            return result + self.inbox.render(notes, vision=vision), notes
+            rendered = self.inbox.render(notes, vision=vision, marked=marked)
+            return result + rendered, notes
         except Exception:  # noqa: BLE001 - the tool result wins
             _logger.warning(
-                "%d note(s) could not be appended to a tool result; they stay "
+                "%d note(s) could not be rendered for a tool result; they stay "
                 "queued for the next one",
                 len(notes),
                 exc_info=True,

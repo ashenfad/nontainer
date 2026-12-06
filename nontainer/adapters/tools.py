@@ -39,6 +39,11 @@ fence is let go when the
 stand-in returns, so the calls that follow run beside it. With nobody
 speaking, nothing changes: every call returns its own result.
 
+A note delivered with one call's result counts as waiting until the
+model is sent it (:meth:`Toolset.unread`, :meth:`Toolset.read`): the
+other calls of the same round, run one after another, would otherwise
+keep the model from it until they all end.
+
 **Waiting for a delegate.** A ``sessions`` ask with ``wait=true`` is a
 call too: a row in the call table while it waits, which ``ws-ps kill``
 and a host's stop button end. So does a stop from the harness, an
@@ -58,10 +63,11 @@ import logging
 import posixpath
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
+from ..inbox import WAKE_HINT
 from ..workspace import Workspace
 from .render import (
     FILE_EDIT_DESCRIPTION,
@@ -78,7 +84,7 @@ from .render import (
 if TYPE_CHECKING:
     from ..calls import Landing
     from ..calltable import CallState, CallTable, LiveCall
-    from ..inbox import NoteImage
+    from ..inbox import Note, NoteImage
 
 __all__ = ["DETACH_GRACE", "WAIT_LIMIT", "Tool", "ToolImage", "ToolOutput", "Toolset"]
 
@@ -314,18 +320,24 @@ def _principal_waiting(inbox: Any) -> bool:
     return any(note.kind == "principal" for note in inbox.pending())
 
 
+def _wake(wakes: bool) -> str:
+    return f" {WAKE_HINT}" if wakes else ""
+
+
 def _seconds(elapsed: float) -> str:
     return f"{elapsed:.1f} s" if elapsed < 10 else f"{elapsed:.0f} s"
 
 
-def _stand_in(call_id: str, tool: str, command: str, elapsed: float, wsps: bool) -> str:
+def _stand_in(
+    call_id: str, tool: str, command: str, elapsed: float, wsps: bool, wakes: bool
+) -> str:
     """What the agent reads for a call that was detached."""
     from ..calltable import summarize
 
     text = (
         f"[call {call_id} ({tool}: {summarize(command)}) is still running after "
         f"{_seconds(elapsed)}. It goes on in the background, and its result "
-        "arrives as a note when it ends: don't assume how it turns out."
+        "arrives as a note when it ends: don't assume how it turns out." + _wake(wakes)
     )
     if wsps:
         text += (
@@ -407,15 +419,15 @@ class _Race:
             self._ended.set()
             return self._detached
 
-    def listen(self, inbox: Any, grace: float) -> bool:
+    def listen(self, waiting: Callable[[], bool], grace: float) -> bool:
         """Wait for the call to end, or for a note from the person the
-        agent works for to have waited ``grace`` seconds; whether the
-        call was detached."""
+        agent works for to have waited ``grace`` seconds (``waiting``
+        says whether one waits); whether the call was detached."""
         heard: float | None = None
         nap = 0.0
         while not self._ended.wait(nap):
             now = time.monotonic()
-            if heard is None and self._heard(inbox):
+            if heard is None and self._heard(waiting):
                 heard = now
             if heard is not None and now - heard >= grace:
                 with self._lock:
@@ -430,9 +442,9 @@ class _Race:
             )
         return False
 
-    def _heard(self, inbox: Any) -> bool:
+    def _heard(self, waiting: Callable[[], bool]) -> bool:
         try:
-            return _principal_waiting(inbox)
+            return waiting()
         except Exception:  # noqa: BLE001 - an inbox that can't be read detaches nothing
             if not self._warned:
                 self._warned = True
@@ -562,6 +574,12 @@ class Toolset:
     waited in ``inbox`` for the grace window (``detach``'s, or
     :data:`DETACH_GRACE`), or after ``wait_limit`` seconds (``None``:
     no limit).
+
+    ``wakes`` is for a harness that starts a turn when a note lands while
+    the agent is idle. A stand-in, a delegate sent off without a wait
+    and a wait that ended early then tell the agent not to sleep or poll
+    for the result but to end its turn (:data:`~nontainer.inbox.WAKE_HINT`).
+    It needs an ``inbox``.
     """
 
     def __init__(
@@ -579,6 +597,7 @@ class Toolset:
         call_table: "CallTable | None" = None,
         detach: bool | float = False,
         wait_limit: float | None = WAIT_LIMIT,
+        wakes: bool = False,
     ) -> None:
         from ..calltable import CallTable
 
@@ -599,6 +618,10 @@ class Toolset:
                 "detach needs an inbox: a call detaches when a note from the "
                 "person the agent works for waits there"
             )
+        if wakes and inbox is None:
+            raise ValueError(
+                "wakes needs an inbox: a note landing there is what wakes the agent"
+            )
         self.workspace = workspace
         self.calls = calls
         self.detach = grace
@@ -607,7 +630,12 @@ class Toolset:
         self.wait_limit = wait_limit
         """The longest a ``sessions`` ask with ``wait=true`` waits, in
         seconds, or ``None`` for no limit."""
+        self.wakes = wakes
+        """Whether the agent is told to end its turn rather than wait for
+        work that goes on after a call returns."""
         self.inbox = inbox
+        self._unread: set[str] = set()
+        self._unread_lock = threading.Lock()
         self.call_table: CallTable = (
             call_table if call_table is not None else CallTable(store=workspace.store)
         )
@@ -649,7 +677,7 @@ class Toolset:
         if grace is not None:
             from .render import detach_note
 
-            note = detach_note(wsps=self._wsps)
+            note = detach_note(wsps=self._wsps, wakes=wakes)
             descriptions["terminal"] += note
             if self.split:
                 descriptions["run_python"] += note
@@ -658,12 +686,43 @@ class Toolset:
 
             descriptions["test_app"] = test_app_description(workspace)
             if grace is not None and self._apps_fork():
-                descriptions["test_app"] += detach_note(wsps=self._wsps)
+                descriptions["test_app"] += detach_note(wsps=self._wsps, wakes=wakes)
         if self.sessions is not None:
             from .render import SESSIONS_DESCRIPTION
 
             descriptions["sessions"] = SESSIONS_DESCRIPTION
         self._descriptions = descriptions
+
+    # ------------------------------------------------------------------
+    # notes the model has not been sent yet
+    # ------------------------------------------------------------------
+
+    def unread(self, notes: "Iterable[Note]") -> None:
+        """Count ``notes``, just delivered with a tool result, as still
+        waiting until :meth:`read`: the model is sent them only once the
+        round's other calls end, and a ``principal`` note among them
+        should detach those calls, and end a delegate wait, as one still
+        queued does. An adapter calls this as it delivers notes, and
+        :meth:`read` as each model request goes out."""
+        ids = {note.id for note in notes if note.kind == "principal"}
+        if ids:
+            with self._unread_lock:
+                self._unread |= ids
+
+    def read(self) -> None:
+        """The model is being sent every note delivered so far: none
+        counts as waiting any more (see :meth:`unread`)."""
+        with self._unread_lock:
+            self._unread.clear()
+
+    def _principal_heard(self) -> bool:
+        """Whether a note from the person the agent works for waits: one
+        queued in the inbox, or one delivered that the model has not
+        been sent yet."""
+        with self._unread_lock:
+            if self._unread:
+                return True
+        return self.inbox is not None and _principal_waiting(self.inbox)
 
     # ------------------------------------------------------------------
     # the set
@@ -768,7 +827,7 @@ class Toolset:
                     let_close(self.workspace)
                     _fail(live, e)
                     raise
-                detached = race.listen(self.inbox, self.detach)
+                detached = race.listen(self._principal_heard, self.detach)
             else:
                 value, landing = self._run(live, fork, tool, work)
                 race = None
@@ -776,7 +835,9 @@ class Toolset:
             return _finish(live, landing, render(value, landing, live))
         if detached:
             elapsed = time.monotonic() - race.started
-            return ToolOutput(_stand_in(live.id, tool, command, elapsed, self._wsps))
+            return ToolOutput(
+                _stand_in(live.id, tool, command, elapsed, self._wsps, self.wakes)
+            )
         if race.error is not None:
             raise race.error
         assert race.out is not None
@@ -1120,13 +1181,24 @@ class Toolset:
             resume=resume,
         )
         if not wait or action not in ("ask", "resume"):
-            return ToolOutput(run_action(self.sessions, action, wait=wait, **arguments))
+            return ToolOutput(
+                run_action(
+                    self.sessions, action, wait=wait, wakes=self.wakes, **arguments
+                )
+            )
         target = resume or (name if action == "resume" else "")
         command = f"resume {target}: {task}" if target else f"ask: {task}"
         live = self.call_table.start("sessions", command)
         stop = self._wait_stop(live, cancelled)
         try:
-            text = run_action(self.sessions, action, wait=True, stop=stop, **arguments)
+            text = run_action(
+                self.sessions,
+                action,
+                wait=True,
+                stop=stop,
+                wakes=self.wakes,
+                **arguments,
+            )
         except BaseException as e:
             _fail(live, e)
             raise
@@ -1147,7 +1219,7 @@ class Toolset:
         def principal_waiting() -> bool:
             nonlocal warned
             try:
-                return _principal_waiting(inbox)
+                return self._principal_heard()
             except Exception:  # noqa: BLE001 - an inbox that can't be read stops nothing
                 if not warned:
                     warned = True

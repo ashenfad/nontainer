@@ -95,6 +95,7 @@
           "RunEnded:completed"
         ],
         "folded": null,
+        "notes_apart": [],
         "status": "completed"
       },
       {
@@ -105,6 +106,7 @@
           "RunEnded:completed"
         ],
         "folded": null,
+        "notes_apart": [],
         "status": "completed"
       },
       {
@@ -114,6 +116,7 @@
           "RunEnded:completed"
         ],
         "folded": true,
+        "notes_apart": [],
         "status": "completed"
       }
     ]

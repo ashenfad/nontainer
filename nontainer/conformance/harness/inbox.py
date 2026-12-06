@@ -21,9 +21,11 @@ SCENARIOS = (
     Scenario(
         name="a-note-rides-the-next-tool-result-once",
         summary=(
-            "A note queued while the turn runs is delivered on the next tool "
-            "result, before that result's end event, and not again on the "
-            "one after. The completed turn settles it."
+            "A note queued while the turn runs is delivered with the next tool "
+            "result, before that result's end event, and not again with the "
+            "one after. The model gets it in a message of its own after that "
+            "round's tool results, not inside one. The completed turn settles "
+            "it."
         ),
         tiers=(3,),
         acts=(
@@ -49,6 +51,7 @@ SCENARIOS = (
                         "TextDelta",
                         "RunEnded:completed",
                     ),
+                    notes_apart=("also mention the date",),
                 ),
             ),
             files={A: "a", B: "b"},
@@ -89,6 +92,7 @@ SCENARIOS = (
                         "TextDelta",
                         "RunEnded:completed",
                     ),
+                    notes_apart=("and b",),
                 ),
             ),
             files={A: "a", B: "b"},

@@ -314,9 +314,9 @@ python -m nontainer.adapters.mcp --session webdev --apps  # + ws-curl & test_app
 the same tools, defined once: each `Tool` has a `name`, a `description`,
 a JSON Schema for its `parameters`, and a `call` (or `acall`) that
 returns a `ToolOutput`. Wrap each run in `with ws.turn(run_id) as
-turn:` and pass each result's text through `turn.deliver(output.text)`,
-which returns it with any notes waiting for the model appended (and
-the notes themselves); the loop keeps
+turn:` and call `turn.deliver_apart()` as each result lands: it returns
+any notes waiting for the model, rendered (and the notes themselves),
+for a user message after the round's tool results. The loop keeps
 `images`, `written` and `is_error` itself. Ending the turn lands one
 commit stamped with how the run ended. See the
 [API reference](api/conversation.md#nontainerturns--the-turn-and-what-it-streams).
@@ -332,8 +332,8 @@ per agent turn, so checking out the commit before one undoes a whole
 turn.
 
 Words for an agent that is already working, a person's follow-up or a
-delegate's answer, go in its inbox and ride out with its next tool
-result: wire `pre_hooks=[tk.begin_turn]` and `tool_hooks=[tk.deliver]`
+delegate's answer, go in its inbox and reach it with its next tool
+result, in a message of their own: wire `pre_hooks=[tk.begin_turn]` and `tool_hooks=[tk.deliver]`
 beside `end_turn`, and call `tk.inbox.put(...)` from any thread.
 `WorkspaceTools(ws, inbox=ws.inbox())` keeps the notes in the store
 instead, shared by every process and host on it, and `nontainer.wake`

@@ -80,7 +80,7 @@ from .errors import (
     WorkspaceError,
 )
 from .ignore import Patterns, drop_ignored
-from .inbox import MAX_ID_LENGTH
+from .inbox import MAX_ID_LENGTH, WAKE_HINT
 from .ledger import (
     BEAT_EVERY,
     ORPHAN_AFTER,
@@ -3518,33 +3518,43 @@ def _summary(task: str) -> str:
     return _first_line(task)
 
 
-def render_sent(job: Job, task: str) -> str:
+def _wake(wakes: bool) -> str:
+    return f" {WAKE_HINT}" if wakes else ""
+
+
+def render_sent(job: Job, task: str, *, wakes: bool = False) -> str:
     """What a caller reads once an ask has gone to a delegate it already
     has: the same either way, since which run answers is the helper's
-    business, not the caller's."""
+    business, not the caller's. ``wakes``: the harness starts a turn for
+    the answer's note, so the caller is told to end its turn rather than
+    wait (:data:`~nontainer.inbox.WAKE_HINT`)."""
     return (
         f"sent to {job.name}: {_summary(task)}\n"
         "a delegate still working reads it at its next tool result; otherwise "
         "it starts the next run. Either way its answer covers it, and "
-        f"`sessions result {job.name}` collects that once it lands."
+        f"`sessions result {job.name}` collects that once it lands." + _wake(wakes)
     )
 
 
-def render_job(job: Job) -> str:
-    """The line a caller reads when a delegate is sent off."""
+def render_job(job: Job, *, wakes: bool = False) -> str:
+    """The line a caller reads when a delegate is sent off; ``wakes`` as
+    for :func:`render_sent`."""
     where = f", forked from {job.origin[0]}" if job.origin else ""
     return (
         f"delegated to {job.name}{where}: {_summary(job.task)}\n"
         "the answer arrives on a later turn; `sessions list` shows progress "
-        f"and `sessions result {job.name}` collects it."
+        f"and `sessions result {job.name}` collects it." + _wake(wakes)
     )
 
 
-def render_unwaited(job: Job, task: str, why: str, *, sent: bool, noted: bool) -> str:
+def render_unwaited(
+    job: Job, task: str, why: str, *, sent: bool, noted: bool, wakes: bool = False
+) -> str:
     """What a caller reads when it stopped waiting for a delegate before
     the answer: what the ask did, as it reads without a wait, and why
     the wait ended (``why`` goes on from "stopped waiting for it"). The
-    delegate goes on working either way."""
+    delegate goes on working either way. ``wakes`` as for
+    :func:`render_sent`, where the answer comes as a note (``noted``)."""
     head = (render_sent(job, task) if sent else render_job(job)).splitlines()[0]
     then = (
         "its answer arrives as a note when it lands"
@@ -3553,7 +3563,7 @@ def render_unwaited(job: Job, task: str, why: str, *, sent: bool, noted: bool) -
     )
     return (
         f"{head}\n[stopped waiting for it {why}. {job.name} goes on working, "
-        f"and {then}: don't assume what it says.]"
+        f"and {then}: don't assume what it says.{_wake(wakes and noted)}]"
     )
 
 
@@ -3706,6 +3716,7 @@ def run_action(
     resume: str = "",
     wait: bool = False,
     stop: "Callable[[], str | None] | None" = None,
+    wakes: bool = False,
 ) -> str:
     """Dispatch one ``sessions`` tool call and render its result.
 
@@ -3721,6 +3732,10 @@ def run_action(
     41 s: the run was cancelled") ends the wait. The delegate goes on,
     and its answer is collected, or delivered as a note, as if the ask
     had not waited.
+
+    ``wakes`` tells the caller to end its turn rather than wait for a
+    delegate's answer that comes as a note, for a harness that starts a
+    turn for one (:data:`~nontainer.inbox.WAKE_HINT`).
     """
     try:
         if action == "resume":
@@ -3748,9 +3763,14 @@ def run_action(
             )
             if isinstance(out, Answer):
                 return render_answer(out)
+            noted = wakes and sessions.inbox is not None
             if wait and stop is not None:
-                return _waited(sessions, out, task, stop, sent=bool(resume))
-            return render_sent(out, task) if resume else render_job(out)
+                return _waited(
+                    sessions, out, task, stop, sent=bool(resume), wakes=noted
+                )
+            if resume:
+                return render_sent(out, task, wakes=noted)
+            return render_job(out, wakes=noted)
         if action == "list":
             return render_jobs(sessions.list())
         if action in ("result", "cancel", "keep"):
@@ -3810,6 +3830,7 @@ def _waited(
     stop: "Callable[[], str | None]",
     *,
     sent: bool,
+    wakes: bool = False,
 ) -> str:
     """The rest of an ask with ``wait`` that ``stop`` may cut short: the
     answer, or what the ask did and why the wait ended."""
@@ -3819,7 +3840,9 @@ def _waited(
         _logger.warning(
             "sessions: not waiting for %s on the loop its runner runs on", job.name
         )
-        return render_sent(job, task) if sent else render_job(job)
+        if sent:
+            return render_sent(job, task, wakes=wakes)
+        return render_job(job, wakes=wakes)
     why: list[str] = []
 
     def look() -> bool:
@@ -3832,5 +3855,5 @@ def _waited(
     if answer is not None:
         return render_answer(answer)
     return render_unwaited(
-        job, task, why[0], sent=sent, noted=sessions.inbox is not None
+        job, task, why[0], sent=sent, noted=sessions.inbox is not None, wakes=wakes
     )

@@ -53,11 +53,18 @@ from nontainer.turns import (
 # -- a reference harness ------------------------------------------------------
 
 
+def _sent(messages):
+    """A request as the clock takes it: ``(role, text)`` per message, a
+    closing note sent as the user's."""
+    return [("user" if m["role"] == "note" else m["role"], m["text"]) for m in messages]
+
+
 class ReferenceSession:
     """The contract, and nothing else, on the turn API: each run is a
     turn (``ws.turn``) that runs the clock's replies, writes files
     through the workspace (one commit per call), delivers queued notes
-    on tool results (``turn.deliver``), and ends by handing the turn its
+    as tool results land (``turn.deliver_apart``) in a user message after
+    the round's results, and ends by handing the turn its
     body (with a closing note when it was cancelled or failed). The turn
     stores it, settles the inbox and commits once, stamped with the
     run's status."""
@@ -108,7 +115,7 @@ class ReferenceSession:
         calls = 0
         while True:
             request = self._request(messages, events)
-            step = self.clock.next([m["text"] for m in request])
+            step = self.clock.next(_sent(request))
             if self._cancelled:
                 status, message = "cancelled", "stopped"
                 break
@@ -129,6 +136,7 @@ class ReferenceSession:
                 )
             if not step.tool_calls:
                 break
+            held = []
             for call in step.tool_calls:
                 calls += 1
                 call_id = f"{run_id}-{calls}"
@@ -146,8 +154,9 @@ class ReferenceSession:
                     self.ws.files.write(call.args["path"], call.args["content"])
                     self.ws.commit(info={"tool": call.name})
                     output = "ok"
-                text, notes = turn.deliver(output)
+                text, notes = turn.deliver_apart()
                 if notes:
+                    held.append(text)
                     events.append(
                         Delivered(
                             notes=tuple(
@@ -155,12 +164,14 @@ class ReferenceSession:
                             )
                         )
                     )
-                messages.append({"role": "tool", "text": text})
+                messages.append({"role": "tool", "text": output})
                 events.append(
                     ToolEnded(
                         call_id=call_id, name=call.name, result=output, is_error=failed
                     )
                 )
+            if held:
+                messages.append({"role": "user", "text": "\n\n".join(held)})
         if status in ("cancelled", "failed"):
             messages.append({"role": "note", "text": f"ended early: {message}"})
         turn.end(status, body={"messages": messages}, message=message)
@@ -204,8 +215,8 @@ class ReferenceSession:
         size = reported[-1] if reported else 0
         unfolded = [m for m in view if not m.get("summary")]
         if compaction.Policy(budget=self.budget).due(size) and unfolded:
-            texts = [m["text"] for m in view + current]
-            step = self.clock.next([*texts, compaction.summary_request()])
+            sent = _sent(view + current)
+            step = self.clock.next([*sent, ("user", compaction.summary_request())])
             fold = compaction.Fold(
                 through=earlier[-1]["id"],
                 summary=step.text,
@@ -296,6 +307,34 @@ def test_a_harness_with_an_inbox_of_its_own_is_caught():
 
     scenario = by_name("a-note-rides-the-next-tool-result-once")
     assert "turn1.events" in check(scenario, run(scenario, PrivateHarness()))
+
+
+def test_a_harness_that_sends_notes_inside_a_tool_result_is_caught():
+    """A note goes to the model in a message of its own after the
+    round's tool results: one sent inside a tool result reads as the
+    tool's output."""
+
+    class InBand(ReferenceSession):
+        def _request(self, current, events):
+            out = []
+            for m in super()._request(current, events):
+                if m["role"] == "user" and out and out[-1]["role"] == "tool":
+                    out[-1] = {**out[-1], "text": out[-1]["text"] + m["text"]}
+                else:
+                    out.append(m)
+            return out
+
+    class InBandHarness(ReferenceHarness):
+        def open(self, ws, clock):
+            return InBand(ws, clock)
+
+    scenario = by_name("a-note-rides-the-next-tool-result-once")
+    failures = check(scenario, run(scenario, InBandHarness()))
+    assert failures == {
+        "turn1.notes_apart": (
+            "note 'also mention the date' reached the model inside a tool result"
+        )
+    }
 
 
 def test_a_harness_that_asks_for_more_than_the_script_is_caught():
