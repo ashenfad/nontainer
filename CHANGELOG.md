@@ -26,7 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The `sessions` description says to wait when the next step needs the answer**, rather than only for short work.
 - **Breaking: nothing keeps a cwd between calls**: every `terminal` and `run_python` call, the agent's or an embedder's, starts at the workspace root or in its `cwd`, and a `cd` lasts for that call, so calls running side by side never race over one.
 - **Breaking: a reopen, a fork, a frozen read and `ws.land` start at the workspace root**: `land` moves files and cache only, and `provider.land(cwd=)`, `StateChanges.cwd`, `store.changes(root=)` and `LayoutMigration.cwd` are gone.
-- **Requires `monkeyfs>=0.3.0` and `sandtrap>=0.5.7`.** A `VirtualFS` keeps its cwd in memory, so a `chdir` writes nothing to the store.
+- **Requires `monkeyfs>=0.3.0` and `sandtrap>=0.5.8`.** A `VirtualFS` keeps its cwd in memory, so a `chdir` writes nothing to the store, and a sandboxed `time.sleep` can be cut short.
 - **Storage: a shared inbox keeps a note's images under keys of their own** (`image/<id>/<n>`); 0.19.x reads such a note without them and leaves the keys behind when it forgets it.
 - **Storage: commits no longer hold a cwd**: the `__vfs_cwd__` key an older commit holds is ignored, and `migrate_layout` deletes `__cwd__` rather than moving it.
 - **Breaking: `test_app` returns its captures and writes nothing to the workspace**: `TestAppResult.captures` holds the PNGs (base64 in `to_dict()`), each failed request carries its handler's log, and `log=True` adds the run's whole log; `screenshot_sink`, `save_screenshots` and the `app/screenshots/` directory are gone.
@@ -34,6 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - **The `agno` extra installs `filetype` on Python 3.13 and later**, which agno's Claude model needs, with `imghdr` gone, to send any image.
+- **A timeout or a stop ends a call sleeping in `time.sleep`**, rather than waiting the sleep out (`ws-ps kill`, or `PythonConfig.timeout` ending the call).
 - **A dud executor no longer scans every installed distribution on each open**: the module-to-distribution map is read only for a package grant, and again only after an install changes the import path.
 - **A second `ws-*` verb in one terminal script works on dud's VM rungs**: each verb's shell function re-enters its working directory after the harvest remounts the workspace, so later verbs and relative paths in that shell reach the live tree.
 - **`ask(wait=True)` and `aask(wait=True)` return once the run has ended, not once its answer is recorded**, so `on_answer` has run and a plain close on the loop no longer finds the run in flight.
