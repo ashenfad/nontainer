@@ -644,18 +644,29 @@ class Toolset:
         With ``detach`` set, a call that runs on a fork runs on a thread
         of its own while this listens to the inbox, and comes back as a
         stand-in once a ``principal`` note has waited the grace window;
-        the thread then puts a note in the inbox when the call ends. The
-        fence is let go either way when this returns."""
+        the thread then puts a note in the inbox when the call ends, and
+        closing the workspace waits until it has. The fence is let go
+        either way when this returns."""
+        from ..calls import hold_close, let_close
+
         with self.lock:
             live, fork = self._start(tool, command, in_place=in_place)
             if fork and self.detach is not None:
                 race = _Race()
-                threading.Thread(
-                    target=self._run_detachable,
-                    args=(race, live, tool, command, work, render),
-                    name=f"nontainer call {live.id}",
-                    daemon=True,
-                ).start()
+                # Taken here, not on the thread: a close that comes before
+                # the thread runs must still wait for it.
+                hold_close(self.workspace)
+                try:
+                    threading.Thread(
+                        target=self._run_detachable,
+                        args=(race, live, tool, command, work, render),
+                        name=f"nontainer call {live.id}",
+                        daemon=True,
+                    ).start()
+                except BaseException as e:
+                    let_close(self.workspace)
+                    _fail(live, e)
+                    raise
                 detached = race.listen(self.inbox, self.detach)
             else:
                 value, landing = self._run(live, fork, tool, work)
@@ -681,7 +692,24 @@ class Toolset:
     ) -> None:
         """A detachable call's thread: run it on a fork, record its end,
         and hand the result back, or, when the call was detached, put a
-        note saying how it ended in the inbox."""
+        note saying how it ended in the inbox. Lets go of the hold on
+        closing the workspace that :meth:`_call` took, once it is done."""
+        from ..calls import let_close
+
+        try:
+            self._end_detachable(race, live, tool, command, work, render)
+        finally:
+            let_close(self.workspace)
+
+    def _end_detachable(
+        self,
+        race: _Race,
+        live: "LiveCall",
+        tool: str,
+        command: str,
+        work: Callable[[Workspace], T],
+        render: "Callable[[T, Landing | None, LiveCall], ToolOutput]",
+    ) -> None:
         out: ToolOutput | None = None
         error: BaseException | None = None
         try:
