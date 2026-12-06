@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Added
+- **`Toolset(calls="fork")` runs `terminal` and `run_python` on a fork and lands each call when it ends**, so the workspace's lock isn't held while a call runs; also on `WorkspaceTools` and `build_server`, with `nontainer.calls.run_forked` beneath.
+- **`ws.runtime.interrupt()` reaches a call running on a fork for the workspace.**
+
 ### Fixed
 - **A dud executor no longer scans every installed distribution on each open**: the module-to-distribution map is read only for a package grant, and again only after an install changes the import path.
 

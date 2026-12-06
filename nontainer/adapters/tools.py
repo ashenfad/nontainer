@@ -32,7 +32,7 @@ import inspect
 import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
 from ..workspace import Workspace
 from .render import (
@@ -47,7 +47,14 @@ from .render import (
     terminal_description,
 )
 
+if TYPE_CHECKING:
+    from ..calls import Landing
+
 __all__ = ["Tool", "ToolImage", "ToolOutput", "Toolset"]
+
+T = TypeVar("T")
+
+Calls = Literal["in_place", "fork"]
 
 
 @dataclass(frozen=True)
@@ -133,6 +140,22 @@ def _takes_cancel(apps: Any, cancelled: Any) -> bool:
     return any(p.name == "cancelled" or p.kind is p.VAR_KEYWORD for p in params)
 
 
+def _landing_note(landing: "Landing | None") -> str:
+    """What the agent reads about a forked call whose change did not
+    land; nothing for one that landed or ran in place."""
+    if landing is None or landing.landed:
+        return ""
+    why = (
+        f"{', '.join(landing.conflicts)} changed in the workspace since the call began"
+        if landing.conflicts
+        else landing.reason
+    )
+    return (
+        f"\n[this call's changes were NOT applied to the workspace: {why}. "
+        f"They are kept on session {landing.kept}.]"
+    )
+
+
 def _object(properties: dict[str, Any], required: list[str]) -> dict[str, Any]:
     return {"type": "object", "properties": properties, "required": required}
 
@@ -201,6 +224,15 @@ class Toolset:
     only. The primers extend the terminal and python descriptions.
     ``inbox`` is the one a helper built from a runner puts its answers
     into as they land (``Sessions(inbox=)``).
+
+    ``calls="fork"`` runs each ``terminal`` and ``run_python`` call on a
+    fork of the workspace and lands its change when the call ends (see
+    :mod:`nontainer.calls`), so the workspace's lock is held only to
+    start and to land a call, not for as long as it runs. A call whose
+    change no longer applies when it ends is not applied; its result
+    says so and where the change is kept, and is marked an error. A
+    workspace that can't fork its calls, and a terminal command that
+    names ``ws-git``, run in place as with the default ``"in_place"``.
     """
 
     def __init__(
@@ -214,8 +246,12 @@ class Toolset:
         python_primer: str | None = None,
         vision: bool = True,
         inbox: Any = None,
+        calls: Calls = "in_place",
     ) -> None:
+        if calls not in ("in_place", "fork"):
+            raise ValueError(f"calls must be 'in_place' or 'fork': {calls!r}")
         self.workspace = workspace
+        self.calls = calls
         self.lock = threading.Lock()
         self.apps = apps
         self.vision = vision
@@ -290,11 +326,37 @@ class Toolset:
     # the calls
     # ------------------------------------------------------------------
 
+    def _on(
+        self,
+        tool: str,
+        work: Callable[[Workspace], T],
+        *,
+        in_place: bool = False,
+    ) -> "tuple[T, Landing | None]":
+        """``work`` against the workspace; with ``calls="fork"``, against
+        a fork of it whose change lands when the work ends, unless the
+        workspace can't fork or ``in_place`` says this call can't."""
+        from ..calls import run_forked, unforkable
+
+        if self.calls == "fork" and not in_place and unforkable(self.workspace) is None:
+            return run_forked(self.workspace, tool, work)
+        return work(self.workspace), None
+
     def terminal(self, command: str) -> ToolOutput:
         """Run a shell script in the persistent workspace."""
+        from ..calls import names_ws_git
+
         with self.lock:
-            result = self.workspace.terminal(command)
-        return ToolOutput(render_terminal(result), is_error=result.exit_code != 0)
+            result, landing = self._on(
+                "terminal",
+                lambda ws: ws.terminal(command),
+                in_place=names_ws_git(command),
+            )
+        note = _landing_note(landing)
+        return ToolOutput(
+            render_terminal(result) + note,
+            is_error=result.exit_code != 0 or bool(note),
+        )
 
     def file_write(self, path: str, content: str) -> ToolOutput:
         """Write a file in the workspace."""
@@ -351,8 +413,7 @@ class Toolset:
         from ..ui import materialize_ui, ui_root
         from .render import artifacts_note
 
-        ws = self.workspace
-        with self.lock:
+        def work(ws: Workspace) -> tuple[Any, list[Any], list[str]]:
             ui_dir = ui_root(ws)
             try:
                 ui_before = set(ws.files.fs.list(ui_dir))
@@ -361,7 +422,6 @@ class Toolset:
             # the agent sees the call's text and its ui; the rest of the
             # namespace is for host callers, and stays in the worker
             result = ws.run_python(code, keep=("ui",))
-            text = render_python(result)
             # run_python has already materialized ``ui``, so the value
             # here is an ArtifactPath and this pass adds only the names
             artifacts, problems = materialize_ui(ws, result.namespace.get("ui"))
@@ -374,6 +434,11 @@ class Toolset:
                 path = f"{ui_dir}/{fname}"
                 if path not in claimed and ws.files.fs.isfile(path):
                     artifacts.append((fname, path))
+            return result, artifacts, problems
+
+        with self.lock:
+            (result, artifacts, problems), landing = self._on("run_python", work)
+        text = render_python(result)
         text += artifacts_note(artifacts)
         # Problems from both passes, each once: run_python's own (the
         # 8MB cap and its remediation) would otherwise vanish from the
@@ -383,7 +448,8 @@ class Toolset:
             if problem not in seen:
                 seen.add(problem)
                 text += f"\n[ui note: {problem}]"
-        return ToolOutput(text, is_error=bool(result.error))
+        note = _landing_note(landing)
+        return ToolOutput(text + note, is_error=bool(result.error) or bool(note))
 
     def test_app(
         self,

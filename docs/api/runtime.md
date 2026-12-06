@@ -209,6 +209,10 @@ failing the action in progress as cancelled. It holds no workspace
 lock, so a host that interrupts only while the lock is taken should
 interrupt once whenever it stops a turn with a call in flight.
 
+A call the toolset runs on a fork for this workspace
+(`Toolset(calls="fork")`) is interrupted too, in the fork's runtime.
+That call doesn't hold this workspace's lock either.
+
 **`rt.drain(timeout=10.0)`** closes the runtime, then waits for
 confirmation that every process its execution started is gone, for a
 host that runs one job at a time and admits the next only once the last
