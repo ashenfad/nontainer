@@ -99,6 +99,7 @@
           "RunEnded:cancelled"
         ],
         "folded": null,
+        "notes_apart": [],
         "status": "cancelled"
       },
       {
@@ -110,6 +111,7 @@
           "RunEnded:completed"
         ],
         "folded": null,
+        "notes_apart": [],
         "status": "completed"
       }
     ]

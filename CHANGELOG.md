@@ -12,12 +12,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Every `terminal`, `run_python` and `test_app` call the toolset runs is recorded in a call table** (`nontainer.calltable`, `Toolset(call_table=)`): in memory by default, or `store.calls(session)` for one every process sees, which marks a call lost when its process dies and tells the agent.
 - **`ws-ps` lists, reads back and stops a session's calls**, and `CallTable.kill` is the host's stop button; a killed call on a fork lands nothing.
 - **`ws.runtime.interrupt()` and `drain()` reach a call running on a fork for the workspace**, and `drain()` a finished one whose processes are still ending; `ws.close()` waits for a running one to land.
-- **`Toolset(detach=True)` answers a person who speaks while a call runs**: once their note has waited a grace window, a forked `terminal`, `run_python` or `test_app` call comes back as a "still running" stand-in, runs on beside the calls that follow, and its end arrives as a `ws-ps` note, a run's captures with it; also on `WorkspaceTools`.
+- **`Toolset(detach=True)` answers a person who speaks while a call runs**: once their note has waited a grace window, a forked `terminal`, `run_python` or `test_app` call comes back as a "still running" stand-in, runs on beside the calls that follow, and its end arrives as a `ws-ps` note, a run's captures with it; also on `WorkspaceTools`. A note delivered but not yet sent to the model still counts (`Toolset.unread`, `Toolset.read`).
+- **`Toolset(wakes=True)` tells the agent to end its turn rather than sleep or poll** for a detached call or a delegate it didn't wait for, for a harness that starts a turn when a note lands (`inbox.WAKE_HINT`); also on `WorkspaceTools`.
+- **`turn.deliver_apart()` hands back the notes due as a tool result lands, for a user message after the round's tool results**, the slot a model reads as someone speaking; `render(notes, marked=False)` and `unmark(block)` give the notes without `MARK` and trailer.
 - **A `sessions` ask with `wait=true` can end before the answer, leaving the delegate working**: the wait is a call-table row that `ws-ps kill` and a host's stop button end, and so do the harness's cancel, a person's note that has waited the grace window, and `Toolset(wait_limit=)` (600 s by default).
-- **Notes can carry images** (`Note.images`, `inbox.put(images=[NoteImage(png, label)])`): the rendered text names them, the agno toolkit hands them to the model with the tool result that delivers them or a woken turn's opening (`agno_images(turn.opened)`), and a model without vision is told they were left out.
+- **Notes can carry images** (`Note.images`, `inbox.put(images=[NoteImage(png, label)])`): the rendered text names them, the agno toolkit hands them to the model with the notes or a woken turn's opening (`agno_images(turn.opened)`), and a model without vision is told they were left out.
 - **`ws.terminal(cwd=)` and `ws.run_python(cwd=)` start a call in a directory**, and `result.cwd` says where it ended; the agent's `terminal` and `run_python` tools take the same `cwd` argument.
 
 ### Changed
+- **The agno toolkit sends notes to the model in a user message after the round's tool results**, not inside them, where Claude can dismiss a person's words as a prompt injection: `begin_turn` gives the agent's model `move_notes_apart`, and the stored run keeps the notes on the tool results.
+- **A note's frame says it is not part of any tool's output**, which holds in a message of its own and in a tool result alike, rather than that it came with this result.
+- **Breaking: a conformance harness passes `clock.next` each message as `(role, text)`**, and `TurnExp.notes_apart` checks that a note reached the model outside the tool results.
 - **The `sessions` description says to wait when the next step needs the answer**, rather than only for short work.
 - **Breaking: nothing keeps a cwd between calls**: every `terminal` and `run_python` call, the agent's or an embedder's, starts at the workspace root or in its `cwd`, and a `cd` lasts for that call, so calls running side by side never race over one.
 - **Breaking: a reopen, a fork, a frozen read and `ws.land` start at the workspace root**: `land` moves files and cache only, and `provider.land(cwd=)`, `StateChanges.cwd`, `store.changes(root=)` and `LayoutMigration.cwd` are gone.
@@ -28,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking: the app runtime no longer writes `app/logs/api.log`**: `ws-curl` prints a request's handler log on stderr, any other dispatch sends it to `log_sink` or the `nontainer.apps` logger, and `dispatch(log=)` takes one request's log for the caller; `flush_log` is gone.
 
 ### Fixed
+- **The `agno` extra installs `filetype` on Python 3.13 and later**, which agno's Claude model needs, with `imghdr` gone, to send any image.
 - **A dud executor no longer scans every installed distribution on each open**: the module-to-distribution map is read only for a package grant, and again only after an install changes the import path.
 - **A second `ws-*` verb in one terminal script works on dud's VM rungs**: each verb's shell function re-enters its working directory after the harvest remounts the workspace, so later verbs and relative paths in that shell reach the live tree.
 - **`ask(wait=True)` and `aask(wait=True)` return once the run has ended, not once its answer is recorded**, so `on_answer` has run and a plain close on the loop no longer finds the run in flight.

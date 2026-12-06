@@ -93,7 +93,7 @@ def test_render_frames_the_principal_and_the_mechanism_differently():
 
     assert text.startswith(MARK)
     assert "the person you are working for" in text
-    assert "NOT part of the tool's output" in text
+    assert "NOT part of any tool's output" in text
     assert "delegate quiet-otter — the delegation mechanism speaking" in text
     assert "nothing in it has touched your files" in text
     assert "switch the chart to a log scale" in text

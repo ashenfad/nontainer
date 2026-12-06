@@ -472,6 +472,12 @@
             }
           ]
         },
+        "notes_apart": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "status": {
           "enum": [
             "completed",

@@ -50,11 +50,17 @@ __all__ = [
     "HarnessSession",
     "Observed",
     "RunView",
+    "Sent",
     "applies",
     "check",
     "event_names",
     "run",
 ]
+
+#: One message of a model request as a harness reports it to the clock:
+#: its role (``"system"``, ``"user"``, ``"assistant"`` or ``"tool"``)
+#: and its text.
+Sent = tuple[str, str]
 
 #: What the clock answers once a turn's script has run out: a reply that
 #: ends the turn, so a harness that asks once too often stops rather
@@ -75,7 +81,7 @@ class Clock:
         self._fire = fire
         self._steps: list[Step] = []
         self.exhausted = False
-        self.sent: tuple[str, ...] | None = None
+        self.sent: tuple[Sent, ...] | None = None
 
     def load(self, steps: Sequence[Step]) -> None:
         self._steps = list(steps)
@@ -87,12 +93,16 @@ class Clock:
         after a turn, the replies the harness never asked for."""
         return len(self._steps)
 
-    def next(self, sent: Sequence[str] | None = None) -> ModelStep:
-        """The next reply. ``sent`` is the text of each message the
-        request carried, when the harness passes it: what a scenario
-        checks to see whether a fold is in force (``TurnExp.folded``)."""
+    def next(self, sent: Sequence[Sent] | None = None) -> ModelStep:
+        """The next reply. ``sent`` is each message the request carried,
+        as ``(role, text)``, when the harness passes it: what a scenario
+        checks to see whether a fold is in force (``TurnExp.folded``) and
+        where notes went (``TurnExp.notes_apart``). The role is
+        ``"system"``, ``"user"``, ``"assistant"`` or ``"tool"`` (a tool
+        result); a message holding parts of several roles is one entry
+        per part."""
         if sent is not None:
-            self.sent = tuple(sent)
+            self.sent = tuple((str(role), str(text)) for role, text in sent)
         while self._steps and isinstance(self._steps[0], EventStep):
             self._fire(self._steps.pop(0))  # type: ignore[arg-type]
         if not self._steps:
@@ -184,7 +194,7 @@ class Observed:
     commits: tuple[CommitView, ...]
     inbox: tuple[int, int]
     exhausted: bool = False
-    sent: tuple[tuple[str, ...] | None, ...] = ()
+    sent: tuple[tuple[Sent, ...] | None, ...] = ()
     """Per turn, what its last model request carried, as the harness
     passed it to the clock (``None``: it passed nothing)."""
     folds: tuple[Fold, ...] = ()
@@ -304,7 +314,7 @@ def run(scenario: Scenario, harness: Harness) -> Observed:
         start = ws.head
         holder["session"] = open_session(ws)
         turns: list[tuple[TurnEvent, ...]] = []
-        sent: list[tuple[str, ...] | None] = []
+        sent: list[tuple[Sent, ...] | None] = []
         unused: list[int] = []
         ended_at: list[str] = []
         stored_summary: str | None = None
@@ -380,7 +390,7 @@ def run(scenario: Scenario, harness: Harness) -> Observed:
 
 def _folded(
     want: bool,
-    sent: tuple[str, ...] | None,
+    sent: tuple[Sent, ...] | None,
     summaries: Sequence[str],
     current: str | None,
     first: str,
@@ -391,7 +401,7 @@ def _folded(
     summary."""
     if sent is None:
         return "the harness didn't pass the clock what it sent"
-    text = "\n".join(sent)
+    text = "\n".join(part for _, part in sent)
     carried = [s for s in summaries if s and s in text]
     if not want:
         return "its last request carried a fold's summary" if carried else None
@@ -403,6 +413,20 @@ def _folded(
         return "its last request carried another fold's summary too"
     if first and first in text:
         return f"its last request still carried the first turn ({first!r})"
+    return None
+
+
+def _apart(want: Sequence[str], sent: tuple[Sent, ...] | None) -> str | None:
+    """What is wrong with where a turn's last request put its notes:
+    each of ``want`` belongs in a user or system message, and in no
+    tool result."""
+    if sent is None:
+        return "the harness didn't pass the clock what it sent"
+    for note in want:
+        if any(note in text for role, text in sent if role == "tool"):
+            return f"note {note!r} reached the model inside a tool result"
+        if not any(note in text for role, text in sent if role in ("user", "system")):
+            return f"note {note!r} didn't reach the model in a message of its own"
     return None
 
 
@@ -501,6 +525,10 @@ def check(scenario: Scenario, observed: Observed) -> dict[str, str]:
             problem = _folded(want.folded, request, observed.summaries, summary, first)
             if problem:
                 failures[f"turn{n}.folded"] = problem
+        if want.notes_apart:
+            problem = _apart(want.notes_apart, request)
+            if problem:
+                failures[f"turn{n}.notes_apart"] = problem
         shape = _misshapen(got)
         if shape is not None:
             failures[f"turn{n}.stream"] = shape

@@ -27,12 +27,16 @@ serialization stays a backstop, not the norm.
 
 Run-level seams, all optional and all bound as instance attributes so
 an embedder names them at the call site: ``tk.end_turn`` (post hook)
-commits the turn, ``tk.begin_turn`` (pre hook) re-queues notes a
-retried attempt threw away and warns when agno restarts a run, and
-``tk.deliver`` / ``tk.adeliver`` (tool hooks, one per tool-entrypoint
-style — ``tk.deliver`` for sync tools, which is everything this toolkit
-registers) append ``tk.inbox``'s notes to the next tool result — the
-only place a running agent reads new text.
+commits the turn; ``tk.begin_turn`` (pre hook) re-queues notes a
+retried attempt threw away, warns when agno restarts a run, and has
+the agent's model send notes in a message of their own
+(:func:`move_notes_apart`); and ``tk.deliver`` / ``tk.adeliver`` (tool
+hooks, one per tool-entrypoint style — ``tk.deliver`` for sync tools,
+which is everything this toolkit registers) deliver ``tk.inbox``'s
+notes with the next tool result — the only moment a running agent
+reads new text. The notes ride on the result in the stored run, and
+go to the model in a user message after the round's tool results
+(:func:`notes_apart`).
 
 A run that errors or is cancelled is an interrupt, not a rollback: the
 workspace keeps what it wrote, and ``keep_aborted_run(db, session_id,
@@ -51,14 +55,18 @@ dedicated ``run_python`` tool whose description announces the magic.
 
 from __future__ import annotations
 
+import inspect
 import logging
 import math
 import sys
+import threading
+import weakref
 from collections.abc import Callable, Iterable
 from dataclasses import replace
 from typing import Any, Literal, NoReturn
 
 from agno.media import Image
+from agno.models.message import Message
 from agno.tools import Toolkit
 from agno.tools.function import FunctionCall, ToolResult
 
@@ -171,6 +179,240 @@ def agno_images(notes: Iterable[Note]) -> list[Image]:
     from ..inbox import note_images
 
     return [Image(content=image.png, format="png") for image in note_images(notes)]
+
+
+#: The id prefix of the images notes carry when they are delivered on a
+#: tool result, which :func:`notes_apart` moves out with the notes.
+NOTE_IMAGE_ID = "nontainer-note:"
+
+
+def _tagged_images(notes: "list[Note]") -> list[Image]:
+    """:func:`agno_images`, each carrying an id under
+    :data:`NOTE_IMAGE_ID`, so :func:`notes_apart` can tell them from the
+    tool's own once agno has moved them all into one message."""
+    images: list[Image] = []
+    for note in notes:
+        for n, image in enumerate(note.images):
+            images.append(
+                Image(
+                    content=image.png, format="png", id=f"{NOTE_IMAGE_ID}{note.id}/{n}"
+                )
+            )
+    return images
+
+
+def _noted(image: Any) -> bool:
+    image_id = getattr(image, "id", None)
+    return isinstance(image_id, str) and image_id.startswith(NOTE_IMAGE_ID)
+
+
+def notes_apart(messages: list[Message]) -> list[Message]:
+    """A request's messages with the notes delivered on tool results moved
+    into a user message of their own after each round.
+
+    A model reads a tool result as the tool's output, and Claude can read
+    a person's words found inside one as a prompt injection. The slot for
+    words that arrive mid-turn is a user text block after the round's
+    tool results. agno has no seam for adding that message, so the tool
+    hook leaves the notes on the result (:data:`~nontainer.inbox.MARK`
+    and its trailer), and this moves them as each request goes out:
+
+    - each tool result loses its block (:func:`~nontainer.inbox.split`);
+    - the round's notes follow it in one user message, unmarked, after
+      the message agno adds for the round's images if there is one;
+    - the images the notes carry (ids under :data:`NOTE_IMAGE_ID`) move
+      from agno's message into that one, which is left out when it holds
+      nothing else.
+
+    The stored run keeps the notes on the tool results, and the same
+    stored messages always give the same request, so the conversation
+    stays append-only (a cached prefix and preserved thinking hold).
+    Messages are copied, never changed; one with nothing to move is
+    passed through as it is."""
+    from ..inbox import split, unmark
+
+    out: list[Message] = []
+    texts: list[str] = []
+    images: list[Image] = []
+    held = False  # a round's notes are waiting for the round to end
+
+    def flush() -> None:
+        nonlocal held
+        if held:
+            out.append(
+                Message(role="user", content="\n\n".join(texts), images=images or None)
+            )
+            texts.clear()
+            images.clear()
+            held = False
+
+    after_tools = False
+    for message in messages:
+        if message.role == "tool":
+            content = message.content
+            if isinstance(content, str):
+                bare, block = split(content)
+                if block:
+                    update: dict[str, Any] = {"content": bare}
+                    compressed = message.compressed_content
+                    if isinstance(compressed, str) and split(compressed)[1]:
+                        update["compressed_content"] = split(compressed)[0]
+                    message = message.model_copy(update=update)
+                    texts.append(unmark(block))
+                    held = True
+            out.append(message)
+            after_tools = True
+            continue
+        if after_tools and message.role == "user" and message.images:
+            noted = [image for image in message.images if _noted(image)]
+            if noted:
+                images.extend(noted)
+                held = True
+                own = [image for image in message.images if not _noted(image)]
+                if own or message.videos or message.audio or message.files:
+                    out.append(message.model_copy(update={"images": own or None}))
+                after_tools = False
+                flush()
+                continue
+        flush()
+        after_tools = False
+        out.append(message)
+    flush()
+    return out
+
+
+class _Strong:
+    """A callback held as it is, answering like a weak reference to it."""
+
+    def __init__(self, call: Callable[[], None]) -> None:
+        self._call = call
+
+    def __call__(self) -> Callable[[], None]:
+        return self._call
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, _Strong) and other._call == self._call
+
+    def __hash__(self) -> int:
+        return hash(self._call)
+
+
+class _Readers:
+    """What a model with notes moved apart calls as each request goes
+    out: :meth:`~nontainer.adapters.tools.Toolset.read` of the toolkits
+    whose runs it serves, held weakly. A copy of the model starts with
+    none: agno copies a model for a run of its own, whose pre hook adds
+    its toolkit again."""
+
+    def __init__(self) -> None:
+        self._calls: list[Callable[[], Callable[[], None] | None]] = []
+        self._lock = threading.Lock()
+
+    def add(self, call: Callable[[], None]) -> None:
+        """Add ``call``: held weakly when it is a bound method, so the
+        model doesn't keep a toolkit alive, and as it is otherwise."""
+        if inspect.ismethod(call):
+            ref: Callable[[], Callable[[], None] | None] = weakref.WeakMethod(call)
+        else:
+            ref = _Strong(call)
+        with self._lock:
+            self._calls = [c for c in self._calls if c() is not None]
+            if ref not in self._calls:
+                self._calls.append(ref)
+
+    def __call__(self) -> None:
+        with self._lock:
+            calls = [c() for c in self._calls]
+        for call in calls:
+            if call is not None:
+                call()
+
+    def __copy__(self) -> "_Readers":
+        return _Readers()
+
+    def __deepcopy__(self, memo: Any) -> "_Readers":
+        return _Readers()
+
+
+_READERS = "_nontainer_readers"
+_APART_FLAG = "_nontainer_notes_apart"
+_apart_classes: "dict[type, type]" = {}
+_apart_lock = threading.Lock()
+
+
+def _apart_class(cls: type) -> type:
+    """``cls`` with each request's messages passed through
+    :func:`notes_apart`, and the model's readers told first."""
+    with _apart_lock:
+        made = _apart_classes.get(cls)
+        if made is not None:
+            return made
+
+        def request(model: Any, kwargs: dict[str, Any]) -> dict[str, Any]:
+            readers = model.__dict__.get(_READERS)
+            if readers is not None:
+                readers()
+            messages = kwargs.get("messages")
+            if messages is None:
+                return kwargs
+            return {**kwargs, "messages": notes_apart(list(messages))}
+
+        def invoke(self: Any, *args: Any, **kwargs: Any) -> Any:
+            return cls.invoke(self, *args, **request(self, kwargs))  # type: ignore[attr-defined]
+
+        async def ainvoke(self: Any, *args: Any, **kwargs: Any) -> Any:
+            return await cls.ainvoke(self, *args, **request(self, kwargs))  # type: ignore[attr-defined]
+
+        def invoke_stream(self: Any, *args: Any, **kwargs: Any) -> Any:
+            yield from cls.invoke_stream(self, *args, **request(self, kwargs))  # type: ignore[attr-defined]
+
+        async def ainvoke_stream(self: Any, *args: Any, **kwargs: Any) -> Any:
+            async for response in cls.ainvoke_stream(  # type: ignore[attr-defined]
+                self, *args, **request(self, kwargs)
+            ):
+                yield response
+
+        made = type(
+            cls.__name__,
+            (cls,),
+            {
+                "__module__": cls.__module__,
+                "__qualname__": cls.__qualname__,
+                "__doc__": cls.__doc__,
+                _APART_FLAG: True,
+                "invoke": invoke,
+                "ainvoke": ainvoke,
+                "invoke_stream": invoke_stream,
+                "ainvoke_stream": ainvoke_stream,
+            },
+        )
+        _apart_classes[cls] = made
+        return made
+
+
+def move_notes_apart(
+    model: Any, *, on_request: "Callable[[], None] | None" = None
+) -> None:
+    """Make ``model`` (an agno ``Model``) send the notes delivered on tool
+    results in a user message of their own (:func:`notes_apart`), from
+    its next request on. ``on_request`` is called as each request goes
+    out, before the model is sent anything; a bound method (a toolset's
+    ``read``, say) is held weakly.
+
+    :meth:`WorkspaceTools.begin_turn` does this for the agent it runs
+    for; call it yourself for a model the pre hook never sees. It is
+    done by giving the model a subclass of its own class that overrides
+    ``invoke``, ``ainvoke``, ``invoke_stream`` and ``ainvoke_stream``,
+    so a copy of the model keeps it. Calling it again adds only the
+    callback."""
+    if not getattr(type(model), _APART_FLAG, False):
+        model.__class__ = _apart_class(type(model))
+    readers = model.__dict__.get(_READERS)
+    if readers is None:
+        readers = _Readers()
+        model.__dict__[_READERS] = readers
+    if on_request is not None:
+        readers.add(on_request)
 
 
 def cut_off(note: str) -> str:
@@ -601,8 +843,17 @@ class WorkspaceTools(Toolkit):
     """agno Toolkit over a nontainer :class:`Workspace`."""
 
     def _begin_turn(self, *args: Any, run_context: Any = None, **kwargs: Any) -> None:
-        """Re-queue notes an abandoned attempt delivered. Tolerant
+        """Re-queue notes an abandoned attempt delivered, and have the
+        agent's model send notes in a message of their own. Tolerant
         signature so it slots into agno ``pre_hooks``.
+
+        agno hands a pre hook the ``agent``; its model gets
+        :func:`move_notes_apart`, so the notes :meth:`deliver` puts on a
+        tool result reach the model in a user message after the round,
+        and the toolset hears as each request goes out, which ends the
+        notes' wait (:meth:`~nontainer.adapters.tools.Toolset.read`).
+        A run whose hook gets no agent leaves the notes in the tool
+        result, as an MCP server must.
 
         A pre hook runs once per attempt, so on a run's first attempt
         nothing has been delivered yet and this does nothing. It earns
@@ -651,6 +902,19 @@ class WorkspaceTools(Toolkit):
                     "keep_aborted_run after a run that errors.",
                     run_id,
                 )
+        self._toolset.read()
+        model = getattr(kwargs.get("agent"), "model", None)
+        if model is not None:
+            try:
+                move_notes_apart(model, on_request=self._toolset.read)
+                self._apart = True
+            except Exception:  # noqa: BLE001 - notes stay in the tool result
+                _logger.warning(
+                    "notes can't be moved out of tool results for %r; they "
+                    "stay in them",
+                    model,
+                    exc_info=True,
+                )
         self.inbox.begin()
 
     def _deliver(
@@ -659,12 +923,14 @@ class WorkspaceTools(Toolkit):
         function: Any,
         arguments: dict[str, Any],
     ) -> Any:
-        """agno ``tool_hook``, sync: run the tool, append the inbox.
+        """agno ``tool_hook``, sync: run the tool, deliver the inbox.
 
-        A tool result is the one place a running agent reads new text,
-        so it is where a mid-run message is delivered. Nothing is
+        A tool result is the one moment a running agent reads new text,
+        so it is when a mid-run message is delivered. Nothing is
         interrupted and no message is rewritten: the notes queued
-        while this call ran are appended to the text it returns.
+        while this call ran are added to the text it returns, which the
+        model's request then moves into a message of their own
+        (:func:`notes_apart`; see :meth:`begin_turn`).
 
         A tool that RAISES delivers nothing — the exception propagates
         untouched and the notes stay pending for the next result that
@@ -689,6 +955,8 @@ class WorkspaceTools(Toolkit):
         out = self._attach(result, notes, function_name)
         if out is None:
             return result
+        if self._apart:
+            self._toolset.unread(notes)
         self._announce(notes, allow_async=False)
         return out
 
@@ -722,6 +990,8 @@ class WorkspaceTools(Toolkit):
         out = self._attach(result, notes, function_name)
         if out is None:
             return result
+        if self._apart:
+            self._toolset.unread(notes)
         await self._aannounce(notes)
         return out
 
@@ -750,20 +1020,29 @@ class WorkspaceTools(Toolkit):
         from a fixed list, so a field one agno version has and another
         does not is neither dropped nor demanded.
 
-        The notes' images go after the result's own, and the line that
+        The notes' images go after the result's own; a plain-text result
+        becomes a ``ToolResult`` to carry them. Once the notes go apart
+        (:meth:`begin_turn`), the images carry ids that
+        :func:`notes_apart` moves with them. Until then the line that
         claims the result's images (:func:`_media_note`) is rewritten to
-        count both; a plain-text result becomes a ``ToolResult`` to carry
-        them. For a model without vision they stay off, and the notes'
-        text says they were left out.
+        count both. For a model without vision they stay off, and the
+        notes' text says they were left out.
         """
         rendered = self.inbox.render(notes, vision=self._vision)
-        noted = agno_images(notes) if self._vision else []
+        if not self._vision:
+            noted: list[Image] = []
+        elif self._apart:
+            noted = _tagged_images(notes)
+        else:
+            noted = agno_images(notes)
         if isinstance(result, ToolResult):
             content = result.content
             if not isinstance(content, str):
                 content = "" if content is None else str(content)
             update: dict[str, Any] = {}
-            if noted:
+            if noted and self._apart:
+                update["images"] = list(result.images or []) + noted
+            elif noted:
                 own = list(result.images or [])
                 claim = _media_note(len(own)) if own else ""
                 if claim and content.endswith(claim):
@@ -774,9 +1053,8 @@ class WorkspaceTools(Toolkit):
             return result.model_copy(update=update)
         text = result if isinstance(result, str) else str(result)
         if noted:
-            return ToolResult(
-                content=text + _media_note(0, len(noted)) + rendered, images=noted
-            )
+            claim = "" if self._apart else _media_note(0, len(noted))
+            return ToolResult(content=text + claim + rendered, images=noted)
         return text + rendered
 
     def _attach(self, result: Any, notes: "list[Note]", function_name: str) -> Any:
@@ -873,6 +1151,7 @@ class WorkspaceTools(Toolkit):
         calls: Calls = "in_place",
         call_table: Any = None,
         detach: bool | float = False,
+        wakes: bool = False,
         **kwargs,
     ) -> None:
         """``apps``: an ``AppRuntime`` (from ``nontainer.apps.
@@ -936,6 +1215,11 @@ class WorkspaceTools(Toolkit):
         agent (:mod:`nontainer.wake`). See
         :class:`~nontainer.adapters.tools.Toolset`.
 
+        ``wakes``: the embedder starts a run when a note lands while the
+        agent is idle (:mod:`nontainer.wake`), so a stand-in, a delegate
+        sent off without a wait and a wait that ended early tell the
+        agent to end its turn rather than sleep or poll for the result.
+
         ``session_db``: a ``nontainer.adapters.agno_db.KvgitSessionDb``
         over the SAME workspace, or a ``KvgitStoreDb`` whose ``open``
         hands back this workspace for its session, when the conversation
@@ -947,7 +1231,7 @@ class WorkspaceTools(Toolkit):
         commit. The db's ``owns(workspace)`` is the check.
 
         ``inbox``: the :class:`~nontainer.inbox.Inbox` whose notes
-        :meth:`deliver` appends to tool results. One is created when
+        :meth:`deliver` delivers with tool results. One is created when
         none is given (``tk.inbox``); pass your own to share a queue
         an embedder already fills, or to set its framing and its
         ``on_delivered`` callback. Delivery needs the hook wired::
@@ -965,6 +1249,10 @@ class WorkspaceTools(Toolkit):
         self._ws = workspace
         self.inbox = inbox if inbox is not None else Inbox()
         self._vision = vision
+        self._apart = False
+        """Whether :meth:`begin_turn` has had the agent's model send notes
+        apart (:func:`move_notes_apart`); until it has, they stay in the
+        tool result, with lines saying whose images are whose."""
         self._run_seen: str | None = None
         self._run_warned: str | None = None
         if session_db is not None:
@@ -992,6 +1280,7 @@ class WorkspaceTools(Toolkit):
             calls=calls,
             call_table=call_table,
             detach=detach,
+            wakes=wakes,
         )
         self._toolset = toolset
         self.call_table = toolset.call_table

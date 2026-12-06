@@ -272,13 +272,22 @@ prints one's result, and `ws-ps kill ID` stops it (nothing a stopped
 call changed is applied)."""
 
 
-def detach_note(*, wsps: bool) -> str:
+_DETACH_WAKE_NOTE = """ Don't sleep or poll for a call still running: go
+on with other work, or end your turn, and its note wakes you."""
+
+
+def detach_note(*, wsps: bool, wakes: bool = False) -> str:
     """What the terminal and python descriptions add when a call can be
     detached (``Toolset(detach=)``): that a call can come back still
     running, and, where ``ws-ps`` is registered, how to read and stop
-    one. Said from the first request, so the descriptions don't
-    change when a call first detaches."""
-    return _DETACH_NOTE + (_WSPS_NOTE if wsps else "")
+    one; with ``wakes``, to end the turn rather than wait for one. Said
+    from the first request, so the descriptions don't change when a
+    call first detaches."""
+    return (
+        _DETACH_NOTE
+        + (_DETACH_WAKE_NOTE if wakes else "")
+        + (_WSPS_NOTE if wsps else "")
+    )
 
 
 FILE_WRITE_DESCRIPTION = """\

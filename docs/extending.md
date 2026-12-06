@@ -635,7 +635,7 @@ the same way.
 | `RunStarted(run_id)` | first, always; the run id is what a cancel names |
 | `TextDelta(text)`, `ThinkingDelta(text)` | streamed model output |
 | `ToolStarted(call_id, name, args)` | before a tool runs |
-| `Delivered(notes)` | notes that rode out on a tool result, before that result's `ToolEnded`; a delegate's note carries its `Answer` |
+| `Delivered(notes)` | notes delivered as a tool result landed, before that result's `ToolEnded`; a delegate's note carries its `Answer` |
 | `ToolEnded(call_id, name, result, is_error)` | after a tool returns |
 | `Usage(input_tokens, cached_tokens)` | once per model call, where the harness reports it |
 | `Compacted(through, runs, first, summary, tokens_before, tokens_after)` | a new compaction fold, with its summary |
@@ -648,10 +648,11 @@ harness hands it over, settles the inbox, and lands one commit stamped
 with the run and its status. With the context manager, an exception
 fails the turn and a `CancelledError` cancels it, so those endings hold
 by construction. A hook-based harness, whose run starts and ends in
-different callbacks, uses `ws.turns.begin` and `turn.end`. On each tool
-result the harness calls `turn.deliver(result)`, which appends the
-notes queued mid-turn so the model reads them, and the end settles
-them. Delegate answers arrive among them: a helper built with the
+different callbacks, uses `ws.turns.begin` and `turn.end`. As each tool
+result lands the harness calls `turn.deliver_apart()`, which hands
+back the notes queued mid-turn, and sends them in a user message after
+the round's tool results (where a model reads them as someone
+speaking, not as a tool's output); the end settles them. Delegate answers arrive among them: a helper built with the
 turn's inbox puts them there, and one built without it is read by a
 source (`answer_notes`).
 
@@ -663,8 +664,8 @@ note, so the model remembers the work it did before the cut.
 
 **The harness corpus** (`nontainer.conformance`) is the contract as
 scenarios, grouped in tiers: 0–1 how a turn ends and what each ending
-leaves, 2 the conversation in the branch, 3 notes delivered on tool
-results, 4 compaction, 5 delegation. Each runs a harness on a memory
+leaves, 2 the conversation in the branch, 3 notes delivered as tool
+results land, 4 compaction, 5 delegation. Each runs a harness on a memory
 store with a scripted model, and checks how each turn ended, the kinds
 of event it streamed (every stream opening with `RunStarted` and
 closing with `RunEnded`), the files, the stored runs, the commits, the
@@ -691,9 +692,12 @@ for scenario in SCENARIOS:
 A harness implements `Harness.open(ws, clock)`, returning a session
 that runs a turn, resumes, cancels, reads its stored runs and the run
 statuses a commit records. Its scripted model asks `clock.next(sent)`
-for each reply, passing the text of each message the request carried
-(how a scenario sees whether a fold is in force), and reports a step's
-`input_tokens` as the request's usage. It declares the capabilities it
+for each reply, passing each message the request carried as
+`(role, text)`, the role `"system"`, `"user"`, `"assistant"` or
+`"tool"` (how a scenario sees whether a fold is in force, and that a
+note went out in a message of its own rather than inside a tool
+result: `TurnExp.notes_apart`), and reports a step's `input_tokens` as
+the request's usage. It declares the capabilities it
 has (`resume`, `keeps-aborted-runs`, `compaction`, for which `open`
 also takes `budget=`, and `delegation`); a scenario that needs one it
 lacks does not apply. A harness also lists its `known_gaps`, the checks

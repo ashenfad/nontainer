@@ -57,6 +57,11 @@ agno = [
     # CI tests it beside 2.8 and 3.0. No upper bound: agno 3's breaking
     # changes are in surfaces the adapter does not use.
     "agno>=2.1",
+    # agno's Claude model reads an image's type with imghdr, which Python
+    # 3.13 removed, and falls back to filetype; without it any image the
+    # toolkit returns (view_image, test_app captures, a note's) fails
+    # the run.
+    "filetype>=1.2; python_version >= '3.13'",
 ]
 mcp = [
     # The adapter targets mcp.server.fastmcp, removed in MCP 2.0.

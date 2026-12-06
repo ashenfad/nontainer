@@ -107,7 +107,11 @@ class ScriptedModel(Model):
         self.calls = 0
 
     def _reply(self, messages: Any = ()) -> ModelResponse:
-        sent = [str(m.content) for m in messages or () if getattr(m, "content", None)]
+        sent = [
+            (str(m.role), str(m.content))
+            for m in messages or ()
+            if getattr(m, "content", None)
+        ]
         step = self.clock.next(sent)
         self.calls += 1
         if step.fail == "provider":
