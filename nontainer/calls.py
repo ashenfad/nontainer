@@ -167,14 +167,26 @@ def run_forked(
     why = unforkable(ws)
     if why is not None:
         raise ValueError(f"can't run a call on a fork: {why}")
-    with ws._calls_idle:
-        ws._calls_running += 1
+    hold_close(ws)
     try:
         return _run_forked(ws, tool, call, live)
     finally:
-        with ws._calls_idle:
-            ws._calls_running -= 1
-            ws._calls_idle.notify_all()
+        let_close(ws)
+
+
+def hold_close(ws: Workspace) -> None:
+    """Hold ``ws.close()`` off until a matching :func:`let_close`: for
+    work that lands on ``ws``, or reports how one of its calls ended,
+    after the code that started it has returned. Holds nest."""
+    with ws._calls_idle:
+        ws._calls_running += 1
+
+
+def let_close(ws: Workspace) -> None:
+    """End a hold :func:`hold_close` took."""
+    with ws._calls_idle:
+        ws._calls_running -= 1
+        ws._calls_idle.notify_all()
 
 
 def run_in_place(

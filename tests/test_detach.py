@@ -213,13 +213,28 @@ def test_a_call_that_raises_before_any_note_raises_as_it_did(ws, inbox):
     assert toolset.call_table.get("t1").state == "failed"
 
 
-def test_closing_the_session_waits_for_a_detached_call_to_land(store):
+def test_closing_the_session_waits_for_a_detached_call_to_land_and_be_told(
+    store, monkeypatch
+):
     ws = store.open("closing")
     inbox = ws.inbox()
     toolset = _toolset(ws, inbox)
+    put = inbox.put
+
+    def slow_put(text, **kwargs):
+        # The call has landed by now: only the note is left to write.
+        if kwargs.get("label") == "ws-ps":
+            time.sleep(0.5)
+        return put(text, **kwargs)
+
+    monkeypatch.setattr(inbox, "put", slow_put)
     inbox.put("go on")
     assert "still running" in toolset.run_python(SLOW.format(seconds=0.8)).text
+    inbox.drain()
     ws.close()
+    [note] = store.inbox("closing").pending()
+    assert note.id.startswith("call-t1-end.") and "slow done" in note.text
+    assert toolset.call_table.get("t1").state == "done"
     with store.open("closing") as again:
         assert again.files.read("/workspace/slow.txt") == b"slow"
 
