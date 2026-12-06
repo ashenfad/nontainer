@@ -9,14 +9,10 @@ and mounts are external effects: their data is not committed,
 restored, or copied by a fork. A fork does inherit the mount *points*,
 and sees the same live directories behind them.
 
-**The cwd is committed, mounts or not.** A commit records it, and a
-reopen, a frozen read, a fork and `ws.land` all start from it, whether
-the session had mounts or attachments or not. A cwd inside a mount is
-stored as a path. A handle that can't reach the stored cwd starts at the
-workspace root and writes nothing until the agent changes directory,
-whether the mount is missing for it or the directory is gone. The
-agent's tools give every call a `cwd`, so the agent's own `cd` never
-moves the stored one.
+**No cwd is committed.** Every call starts at the workspace root, or in
+the directory its `cwd` names (`ws.terminal(cwd=)`), so a reopen, a
+frozen read, a fork and `ws.land` all start at the root, mounts or not.
+A cwd key an older commit holds is not read.
 
 ```python
 ws.head: str | None      # current commit id; None if unversioned.
@@ -26,7 +22,7 @@ ws.uncommitted: bool     # the store's buffer holds writes no commit took
                          # (the framework's question; "does the AGENT have
                          # uncommitted work" is ws.index.status())
 ws.ref: Ref              # this session at its current commit
-ws.commit(info: dict | None = None) -> str   # everything: files+cache+cwd
+ws.commit(info: dict | None = None) -> str   # everything: files+cache
 ws.checkout(commit) -> str               # restore a commit of THIS session
                                          # (appends; returns the new commit)
 ws.take(ref, paths) -> str               # make those paths match any ref
@@ -135,7 +131,7 @@ left in the tree and out of the commit.
 lives says which.** The framework's are on the workspace:
 `ws.checkout(commit)` restores the whole session and
 `ws.land(base, theirs)` lands a fork's result, each moving the
-session's state (files, cache, cwd) as a framework commit and never
+session's state (files, cache) as a framework commit and never
 writing a conflict marker; a change `land` cannot make cleanly is
 refused whole. `ws.take(ref, paths)` is the host's too: it makes some
 paths match a ref, as ordinary writes. The agent's git is on
@@ -163,7 +159,7 @@ commit. `info` dicts must be JSON-serializable, and `ws.commit` raises
 bookkeeping.
 
 **`ws.checkout(commit)`** makes this session what it was at one of its
-own commits — files, cache, cwd, the ws-git blob, the stored
+own commits — files, cache, the ws-git blob, the stored
 conversation, everything it holds — and returns the id of the commit
 that lands. Uncommitted writes are replaced by the restored state
 (`ws.discard()` is the verb for dropping them on their own). It never
@@ -298,10 +294,7 @@ for a session from elsewhere. What lands is the source's **whole
 branch**, not what its own session can see: a delegate given a narrow
 view is exactly the one worth attaching. A point inside this session's
 root reaches every rung; outside it, an executor running elsewhere never
-sees it — the contract a `Mount` outside the root already has. The
-working directory is stored as it is with a mount, so a session
-committed with a tree attached reopens where its agent was standing, or
-at its root if that was inside the attachment.
+sees it — the contract a `Mount` outside the root already has.
 
 `trace=True` mounts the conversation stored at the same commit beside
 the files, at `<at>/.trace`, rendered by
@@ -433,7 +426,7 @@ work starts from, let the work commit its result in the fork (another
 process can do that, against the same store), then land the change from
 the fork point to that result here. It needs `caps.land`. What moves is
 the session's state: files (writes, deletes, empty directories,
-per-file metadata), cache sets and deletes, and the cwd. The session's
+per-file metadata), and cache sets and deletes. The session's
 bookkeeping stays as it is, whatever the result holds: the agent's
 ws-git blob, the view seed, the stored conversation and compaction's
 records. It lands as one framework commit, outside the agent's graph,
@@ -467,28 +460,22 @@ changed differently since `base` refuses the whole change
 or leaves merge state, and both refuse writes no commit has taken yet
 (`WorkspaceError`; see `ws.uncommitted`). Authoring output
 lands like any file, since the work counts as this session's, and a
-narrowed view's rule holds as it does for a take. The cwd lands where
-the result stored one, with mounts on either side or not. A result
-whose cwd is the filesystem root (a worker opened with mounts before
-0.11.12) stored none, and the session's cwd stays.
+narrowed view's rule holds as it does for a take.
 Queueing, retries, validation of what a change may touch, and deleting
 the fork afterwards are the embedder's.
 
-**`store.changes(base, theirs, *, root=None, max_entries=None,
-max_bytes=None)`** describes the change a land would apply, without
+**`store.changes(base, theirs, *, max_entries=None, max_bytes=None)`**
+describes the change a land would apply, without
 applying it, so a host can judge a result first. It takes the exact
 states `ws.land` does except a bare commit, which needs a session to
 be read against: `session@commit` (whole or short), a `Ref`, a store
 tag's ref or a published version's ref, validated as `store.resolve`
-validates a ref. `root` is the workspace root the two were made under,
-for a lineage not at the default `/workspace`. It opens, commits and
-moves nothing.
+validates a ref. It opens, commits and moves nothing.
 
 ```python
 StateChanges: .base, .theirs -> Ref
               .files -> tuple[FileChange, ...]    # by path
               .cache -> tuple[CacheChange, ...]   # by key
-              .cwd -> tuple[str | None, str] | None   # (before, after)
               .bookkeeping -> frozenset[str]      # differs; land leaves it
               .entries -> int, .stored_bytes -> int
 FileChange:   .path, .change ("added" | "removed" | "modified" |
@@ -502,8 +489,7 @@ directories, an empty one included. A path whose metadata alone changed
 (its timestamps, say) is `"metadata"`, and one that changed type (a
 file become a directory, or the reverse) is `"replaced"`, with `is_dir`
 saying what it is now. A cache key set to `None` is
-`"set"`, never `"deleted"`. `cwd` is set when a land would move the cwd,
-by the same rule a land reads it with. `bookkeeping` names the
+`"set"`, never `"deleted"`. `bookkeeping` names the
 framework state that also differs and that a land leaves alone:
 `"ws-git"`, `"view"`, `"conversation"`, `"compaction"` or `"other"`. A
 caller never reads a storage key, and `bool(changes)` is whether a
@@ -511,10 +497,9 @@ land would move anything.
 
 The change is measured from the store's own records before any of it
 is read: which keys differ, and the stored size kvgit keeps beside each
-value. Only the two cwd slots are read for that, to tell whether the
-cwd moves. A file that did not change is never read, however large. The
-two measures are `entries`, counting changed paths and cache keys plus
-the cwd if it moves, and `stored_bytes`, the stored size of every file
+value. A file that did not change is never read, however large. The
+two measures are `entries`, counting changed paths and cache keys, and
+`stored_bytes`, the stored size of every file
 and cache value the change writes. `max_entries` and `max_bytes` bound
 them, and a change past either raises `ChangesTooLarge` (with `entries`
 and `stored_bytes`) before anything more is read. Within the bounds,
@@ -646,7 +631,7 @@ is the everyday spelling and a published store tag needs no extra
 argument.
 `WorkspaceDiff` holds `added` / `removed` / `modified` as absolute
 workspace paths — `/workspace/data/in.csv`, the way agent code and
-`ws.files.fs` name files. Framework keys (cache, cwd, the stored
+`ws.files.fs` name files. Framework keys (the cache, the stored
 conversation, the filesystem's own bookkeeping) are not files and never
 appear; neither do paths that are never work (outside the root, the
 app runtime's authoring output, the embedder's `ignore=` patterns,

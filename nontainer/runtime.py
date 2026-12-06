@@ -1,7 +1,7 @@
 """Runtime: the executor half of a session.
 
 ``Workspace`` holds a session's state — the provider, the single-writer
-lock, the commit flow, cwd, the cache key rules. ``Runtime`` holds
+lock, the commit flow, the cache key rules. ``Runtime`` holds
 everything about *running code* against that state: which
 :class:`~nontainer.protocol.Executor` is bound, the terminal command
 registry, the shell environment, the python config, and the freshness
@@ -13,7 +13,7 @@ visible in the API:
 - **Runtime-side**: executor construction and lifecycle, the raw
   execution calls, command registration, shell variables, and the
   stale/sync bookkeeping a remote executor needs.
-- **Workspace-side**: the lock, the commit flow, cwd persistence, and
+- **Workspace-side**: the lock, the commit flow, and
   the absorb-or-unwind handling of an executor's write harvest.
   Executors never commit; a runtime returns results and the workspace
   decides what becomes a commit.

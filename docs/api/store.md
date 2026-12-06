@@ -141,10 +141,9 @@ a writable `open` (and a merge) of a head carrying either raises
 `LegacyLayoutError`, naming the session, the keys and the command that
 fixes it. Migrating a head is one commit on its branch: each table
 entry becomes that file's own metadata row (a row already there wins;
-an entry describing no file is dropped), `__cwd__` moves into the
-filesystem's cwd slot when that is empty or holds the filesystem root,
-and both keys are deleted. A head already in the current layout is left
-alone and gets no commit, so a second run changes nothing. `sessions`
+an entry describing no file is dropped), and both keys are deleted. A
+head already in the current layout is left alone and gets no commit,
+so a second run changes nothing. `sessions`
 is one id, several, or `None` for every session; naming one the store
 does not hold is a `ValueError` rather than a new branch. `dry_run`
 reports and writes nothing. The same thing from a shell:
@@ -155,11 +154,11 @@ python -m nontainer.migrate [--store DIR] [--backend kvgit|agentfs]
 ```
 
 It prints one line per session that needed it and a count. Each report
-is a `LayoutMigration(session, found, rows, kept, dropped, cwd, commit,
+is a `LayoutMigration(session, found, rows, kept, dropped, commit,
 dry_run)`: `found` is the legacy keys the head carried (empty, and
 `clean` true, for a head that needed nothing), `rows` / `kept` /
 `dropped` count table entries written, shadowed by an existing row, and
-describing no file, `cwd` is the working directory moved, and `commit`
+describing no file, and `commit`
 is the migration commit (`None` on a dry run, a clean head, or a
 backend without commits). `nontainer.migrate.migrate_provider(provider,
 *, dry_run=False)` does one provider, for a store built on a
@@ -179,7 +178,7 @@ otherwise.
 
 <a id="store-resolve"></a>
 **`store.resolve(ref)`** opens a frozen `Workspace` at the exact
-commit a ref names — files, cache and cwd, with no tag needed. A `Ref` is `session@commit`, optionally
+commit a ref names — files and cache, with no tag needed. A `Ref` is `session@commit`, optionally
 `session@commit:/path` (the path is carried, not yet interpreted);
 `Ref.parse(str)` and `str(ref)` are the two directions. Resolving into
 a session the store has never held raises rather than creating the
@@ -232,7 +231,7 @@ would commit a baseline and move the head, so that is refused with
 only while its head is still the commit, so a session another caller
 committed to meanwhile is left alone.
 
-It holds the commit's state as it is: files, cache and cwd, and the
+It holds the commit's state as it is: files and cache, and the
 bookkeeping too (the stored conversation, still the source's, the
 agent's ws-git state, a narrowed view), which `ws.land` leaves where it
 is. That suits an operation a host runs against the source's state. A
@@ -260,12 +259,11 @@ reads its files as missing (`FileNotFoundError`), so close frozen
 workspaces before deleting their session. A store tag keeps a commit
 past its session.
 
-**A commit made with live mounts holds the committed tree and the cwd.**
-The mounted contents were never in it. A frozen open given the same
-mounts (`store.resolve(ref, mounts=...)`) reads them and starts where
-the session stood, even inside a mount. Without them it reads no mount,
-and a cwd inside one starts it at the workspace root instead. A commit
-made with mounts before 0.11.12 holds no cwd and starts there too.
+**A commit made with live mounts holds the committed tree.** The
+mounted contents were never in it. A frozen open given the same mounts
+(`store.resolve(ref, mounts=...)`) reads them; without them it reads no
+mount. Either way it starts at the workspace root, as every workspace
+does.
 
 **`ws.expand_ref(ref) -> Ref`** spells that commit half whole up
 front: a short id, a whole one, or that session's own ws-git tag, and

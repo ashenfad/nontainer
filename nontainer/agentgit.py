@@ -323,7 +323,7 @@ def _encode_blob(state: Mapping[str, Any]) -> bytes:
 def reset_for_fork(provider: Any, parent: str) -> str | None:
     """Give a freshly forked branch a fresh ws-git state.
 
-    A fork carries the workspace — files, cache, cwd, and (with
+    A fork carries the workspace — files, cache, and (with
     ``inherit="full"``) the conversation. It does not carry the agent's
     INDEX: an index is a composition in progress, and a delegate does
     not start halfway through somebody else's. Nor does it carry the

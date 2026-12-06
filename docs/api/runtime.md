@@ -5,7 +5,7 @@ Part of the [API reference](../api.md).
 ## `Runtime` (`ws.runtime`)
 
 The executor half of a session. `Workspace` holds the state — the
-provider, the lock, the commit flow, cwd, the cache key rules;
+provider, the lock, the commit flow, the cache key rules;
 `Runtime` holds everything about *running code* against it.
 
 ```python

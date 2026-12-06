@@ -80,7 +80,7 @@ don't commit at all; `ws.head` pins the state they observed.
 Within a session, a branch head only ever moves forward. `ws.checkout`
 does not rewind it: the target's state is *written* into the working
 tree and committed, so going back is a new commit whose keyset equals
-the target's — files, cache, cwd, the ws-git blob, the stored
+the target's — files, cache, the ws-git blob, the stored
 conversation, everything the session holds. Going back is by
 identity: name a commit from `log()`, since counting positions in a
 log the verb itself appends to means something different each time.
@@ -259,7 +259,7 @@ nothing and cost the model a choice.
 ## Delegation: forks, views and merges
 
 A session is a kvgit branch carrying the whole world — files, cache,
-cwd, the conversation. Forking one is O(1) and kvgit already three-way
+the conversation. Forking one is O(1) and kvgit already three-way
 merges branches, so delegating to a subagent, spawning a fresh worker
 and consulting another session need no new primitives. They need a
 calling convention over the ones that exist, plus a sparse view.
@@ -324,7 +324,7 @@ takes ours:
 | `__cache__/*` | ours — a delegate's working memory does not come back |
 | `__conversation__/*`, and a session's older `__agno__/*` | ours — a delegate's conversation does not come back; what it has to say arrives as its answer. Both planes, so a delegate still on the old one brings neither |
 | `__compaction__/*` | ours — compaction's folds describe this session's conversation ([compaction.md](compaction.md)) |
-| cwd, the ws-git blob (head, staged set, tags, stash record, outstanding merge), the view record | ours |
+| the ws-git blob (head, staged set, tags, stash record, outstanding merge), the view record, and the cwd key older commits hold | ours |
 
 "Ours" has to own the *whole* prefix, not only contested keys: a merge
 function runs only where both sides changed a key, so a run the
@@ -350,7 +350,7 @@ conflicts uncommitted: here the conflicted state is itself a commit you
 can check out, and there is no working tree to leave things in.
 
 **A fork starts with a fresh ws-git state.** A branch carries the
-workspace — files, cache, cwd, and with `inherit="full"` the
+workspace — files, cache, and with `inherit="full"` the
 conversation — but never the agent's index, head, outstanding merge or
 tags. That reset is what lets the merge rule reach a delegate at all,
 since it is what gives the delegate a graph of its own to be measured
@@ -689,7 +689,7 @@ pitch; the pitch is the *workspace*.
   work.
 - **Merge-fn presets** for concurrent writers on one branch. kvgit has
   the CAS + three-way-merge machinery, and nontainer already registers
-  policies for its own keys (the cwd, the ws-git blob, the view record,
+  policies for its own keys (the ws-git blob, the view record,
   file metadata rows), so a commit that loses its CAS to another handle
   on the same session merges those rather than raising. Opinionated
   defaults for the contents themselves — files and `cache` entries both

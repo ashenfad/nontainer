@@ -1,7 +1,7 @@
-"""A call given a cwd: it starts there, its own ``cd`` lasts for the
-call only, and the session's cwd is where it was when the call ends.
-The agent's tools give every call one, so calls never inherit a
-directory another call left behind."""
+"""Every call starts at the workspace root, or in the directory its
+``cwd`` names, and its own ``cd`` lasts for the call only: calls never
+inherit a directory another call left behind, and nothing stores a
+cwd."""
 
 import threading
 
@@ -27,7 +27,7 @@ def ws(store):
     workspace.close()
 
 
-def test_a_call_given_a_cwd_starts_there_and_leaves_the_session_where_it_was(ws):
+def test_a_call_given_a_cwd_starts_there_and_the_next_starts_at_the_root(ws):
     r = ws.terminal("pwd && cd sub && pwd", cwd="app")
     assert r.stdout.split() == ["/workspace/app", "/workspace/app/sub"]
     assert r.cwd == "/workspace/app/sub"
@@ -36,21 +36,25 @@ def test_a_call_given_a_cwd_starts_there_and_leaves_the_session_where_it_was(ws)
 
 
 def test_a_relative_cwd_is_read_from_the_workspace_root(ws):
-    ws.terminal("cd app")
     assert ws.terminal("pwd", cwd="app").stdout.strip() == "/workspace/app"
+    assert ws.terminal("pwd", cwd="app/sub").stdout.strip() == "/workspace/app/sub"
     assert ws.terminal("pwd", cwd="/workspace/app/sub").stdout.strip() == (
         "/workspace/app/sub"
     )
-    # the session's own cwd, which the stateful call moved, is untouched
-    assert ws.files.fs.getcwd() == "/workspace/app"
 
 
-def test_a_call_given_no_cwd_still_moves_the_session(ws):
+def test_a_call_given_no_cwd_starts_at_the_root_and_its_cd_commits_nothing(ws):
     head = ws.head
-    r = ws.terminal("cd app")
-    # a cwd that moved is a change, committed like any other
-    assert r.commit is not None and ws.head != head
-    assert ws.terminal("pwd").stdout.strip() == "/workspace/app"
+    r = ws.terminal("cd app && pwd")
+    assert r.stdout.strip() == "/workspace/app" and r.cwd == "/workspace/app"
+    assert r.commit is None and ws.head == head
+    assert ws.terminal("pwd").stdout.strip() == "/workspace"
+    r = ws.run_python("import os\nos.chdir('app')\nprint(os.getcwd())")
+    assert r.stdout.strip() == "/workspace/app" and r.cwd == "/workspace/app"
+    assert ws.run_python("import os\nprint(os.getcwd())").stdout.strip() == (
+        "/workspace"
+    )
+    assert ws.head == head
 
 
 def test_a_cwd_that_is_not_a_directory_fails_the_call_without_running_it(ws):
@@ -99,22 +103,26 @@ def test_writes_staged_before_the_call_are_kept(store):
     try:
         ws.terminal("mkdir -p app")
         ws.files.write("/workspace/staged.txt", "s")
-        ws.terminal("cd app && ls", cwd="/workspace")
+        ws.terminal("cd app && ls")
         assert ws.uncommitted
         assert ws.files.read("/workspace/staged.txt") == b"s"
     finally:
         ws.close()
 
 
-def test_a_session_cwd_the_call_removed_puts_the_session_at_the_root(ws):
-    ws.terminal("cd app/sub")
-    ws.terminal("rm -rf app", cwd="/workspace")
+def test_a_call_that_removes_the_directory_it_ended_in_leaves_the_next_at_the_root(
+    ws,
+):
+    r = ws.terminal("cd app/sub && rm -rf /workspace/app")
+    assert r.exit_code == 0, r.stderr
+    assert not ws.files.exists("/workspace/app")
     assert ws.files.fs.getcwd() == "/workspace"
+    assert ws.terminal("pwd").stdout.strip() == "/workspace"
 
 
 def test_concurrent_forked_calls_that_cd_both_land(ws):
-    """Two calls that change directory at once: neither moves the
-    session's cwd, so their changes do not conflict on it."""
+    """Two calls that change directory at once: no cwd is stored, so
+    their changes cannot conflict on it."""
     ws.terminal("mkdir -p a b")
     started = threading.Barrier(2)
     landings = {}
@@ -122,9 +130,7 @@ def test_concurrent_forked_calls_that_cd_both_land(ws):
     def call(name):
         def work(fork):
             started.wait(timeout=10)
-            return fork.terminal(
-                f"cd {name} && echo {name} > out.txt", cwd="/workspace"
-            )
+            return fork.terminal(f"cd {name} && echo {name} > out.txt")
 
         _, landings[name] = run_forked(ws, "terminal", work)
 

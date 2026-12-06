@@ -111,7 +111,7 @@ def test_predirty_provider_preserves_staging_without_init_commit():
         assert p.kv["caller-pending"] == {"keep": True}
         assert ws.files.fs.isdir("/workspace")
         assert ws.files.fs.getcwd() == "/workspace"
-        assert p.kv[VirtualFS.CWD_KEY] == "/workspace"
+        assert VirtualFS.CWD_KEY not in p.kv
     finally:
         ws.close()
 
@@ -257,17 +257,17 @@ def test_checkout_appends_and_keeps_every_earlier_commit(kv_ws):
 
 
 def test_the_restore_commit_holds_the_targets_whole_world(kv_ws):
-    """Files, cache, cwd and the framework's own keys: the host
-    restored the whole session, so the appended commit's keyset is the
-    target's keyset — not its files alone."""
+    """Files, cache and the framework's own keys: the host restored the
+    whole session, so the appended commit's keyset is the target's
+    keyset — not its files alone."""
     provider = kv_ws._provider
     conversation = "__agno__/session"
-    kv_ws.terminal("mkdir -p one two; cd one; echo v1 > f.txt")
+    kv_ws.terminal("mkdir -p one two; echo v1 > one/f.txt")
     kv_ws.run_python("cache['gen'] = 1")
     provider.kv[conversation] = {"run_ids": ["r1"]}
     target = kv_ws.commit(info={"label": "v1"})
 
-    kv_ws.terminal("cd ../two; echo v2 > f.txt")
+    assert kv_ws.terminal("echo v2 > f.txt", cwd="two")
     kv_ws.run_python("cache['gen'] = 2")
     provider.kv[conversation] = {"run_ids": ["r1", "r2"]}
     kv_ws.commit(info={"label": "v2"})
@@ -275,11 +275,11 @@ def test_the_restore_commit_holds_the_targets_whole_world(kv_ws):
     landed = kv_ws.checkout(target)
 
     assert dict(provider.files_at(landed)) == dict(provider.files_at(target))
-    for key in (conversation, VirtualFS.CWD_KEY, "__cache__/gen"):
+    for key in (conversation, "__cache__/gen"):
         assert provider.key_at(landed, key) == provider.key_at(target, key)
     # ...and the live workspace reads that way too
-    assert kv_ws.terminal("cat f.txt").stdout.strip() == "v1"
-    assert kv_ws.terminal("pwd").stdout.strip() == "/workspace/one"
+    assert kv_ws.terminal("cat one/f.txt").stdout.strip() == "v1"
+    assert not kv_ws.files.exists("/workspace/two/f.txt")
     assert kv_ws.cache["gen"] == 1
     assert provider.kv[conversation] == {"run_ids": ["r1"]}
 
@@ -539,15 +539,6 @@ def test_checkout_an_earlier_commit_by_id(kv_ws):
     assert kv_ws.terminal("cat f.txt").stdout.strip() == "one"
 
 
-def test_checkout_restores_cwd(kv_ws):
-    kv_ws.terminal("echo start > f.txt")
-    before = kv_ws.head  # before the cd (mkdir+cd is one call/commit)
-    kv_ws.terminal("mkdir -p deep/nest; cd deep/nest")
-    assert kv_ws.terminal("pwd").stdout.strip().endswith("deep/nest")
-    kv_ws.checkout(before)
-    assert kv_ws.terminal("pwd").stdout.strip() == "/workspace"
-
-
 # -- discard (staging) --------------------------------------------------------
 
 
@@ -611,8 +602,8 @@ def test_disk_store_persists_across_instances(tmp_path):
         ws.run_python("cache['n'] = 7")
 
     with workspace("user-1", store=tmp_path, backend="kvgit") as ws2:
-        assert ws2.terminal("pwd").stdout.strip() == "/workspace/proj"
-        assert ws2.terminal("cat d.txt").stdout.strip() == "data"
+        assert ws2.terminal("pwd").stdout.strip() == "/workspace"
+        assert ws2.terminal("cat proj/d.txt").stdout.strip() == "data"
         assert ws2.cache["n"] == 7
         assert len(list(ws2.log())) >= 2
 
@@ -811,29 +802,26 @@ def test_fork_at_an_unknown_commit_raises(tmp_path):
 # -- cwd ---------------------------------------------------------------------
 
 
-def test_one_cwd_key_survives_fork_and_checkout(tmp_path):
-    """cwd lives under the filesystem's own key and nowhere else, so it
-    travels with the files: a fork starts where its parent stood, and a
-    checkout puts the agent back where it was."""
+def test_no_cwd_is_stored_through_fork_and_checkout(tmp_path):
+    """Nothing stores a cwd: a call's ``cd`` writes no key, a fork
+    starts at the root, and so does the call after a checkout."""
     store = Store(tmp_path)
     with store.open("walker") as ws:
         ws.terminal("mkdir -p one two; cd one")
         here = ws.commit()
-        assert ws.terminal("pwd").stdout.strip() == "/workspace/one"
+        assert ws.terminal("pwd").stdout.strip() == "/workspace"
 
         fork = ws.fork("follower")
         try:
-            assert fork.terminal("pwd").stdout.strip() == "/workspace/one"
+            assert fork.terminal("pwd").stdout.strip() == "/workspace"
         finally:
             fork.close()
 
-        ws.terminal("cd ../two")
-        assert ws.terminal("pwd").stdout.strip() == "/workspace/two"
+        ws.terminal("cd two && echo x > f.txt")
         ws.checkout(here)
-        assert ws.terminal("pwd").stdout.strip() == "/workspace/one"
+        assert ws.terminal("pwd").stdout.strip() == "/workspace"
 
-        keys = {k for k in ws._provider.kv.keys() if "cwd" in k}
-        assert keys == {VirtualFS.CWD_KEY}
+        assert not {k for k in ws._provider.kv.keys() if "cwd" in k}
 
 
 # -- short commit ids ------------------------------------------------------

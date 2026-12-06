@@ -1,11 +1,12 @@
 """KvgitProvider: the versioned substrate (default backend).
 
 One shared kvgit store; each session is a branch. Files (via monkeyfs
-``VirtualFS``), the agent cache, and framework keys (the working
-directory, the ws-git blob) all live in one flat kvgit ``Worktree`` —
-so one ``commit()`` commits the whole world atomically, and
-``checkout()`` restores all of it (including where the agent's cwd
-was) as a new commit.
+``VirtualFS``), the agent cache, and framework keys (the ws-git blob,
+the stored conversation) all live in one flat kvgit ``Worktree`` — so
+one ``commit()`` commits the whole world atomically, and ``checkout()``
+restores all of it as a new commit. The working directory is not among
+them: every call starts at the workspace root or in the directory it
+names, so there is none to store.
 
 Key coexistence in the flat mapping: ``VirtualFS`` encodes file paths
 under its own key prefix — one key per file, plus a metadata row beside
@@ -99,7 +100,9 @@ _GONE = object()
 
 
 def _keep_ours(old: Any, ours: Any, theirs: Any) -> Any:
-    """Positional session state (cwd): the merger's context wins."""
+    """The cwd key older commits hold, from when the filesystem stored
+    its working directory: nothing reads it, so the merger's side wins
+    and two such commits never conflict on it."""
     return ours if ours is not None else theirs
 
 
@@ -164,8 +167,10 @@ def state_kind(key: str) -> str | None:
     """What a key is to ``land``, which moves a session's state and no
     other key: ``"file"`` (a file's bytes), ``"row"`` (a metadata row, a
     file's or a directory's, which is how an empty directory exists),
-    ``"cache"`` (one key of ``ws.cache``) or ``"cwd"``. ``None`` is
-    bookkeeping a land never moves (see :func:`bookkeeping_kind`).
+    or ``"cache"`` (one key of ``ws.cache``). ``None`` is bookkeeping a
+    land never moves (see :func:`bookkeeping_kind`), and so is the cwd
+    key older commits hold, which shares the files' prefix and is not a
+    file.
 
     An allowlist, so a plane added later stays put until it is named
     here.
@@ -177,7 +182,7 @@ def state_kind(key: str) -> str | None:
     if not isinstance(key, str):
         return None
     if key == VirtualFS.CWD_KEY:
-        return "cwd"
+        return None
     if VirtualFS.is_metadata_key(key):
         return "row"
     if key.startswith(CACHE_PREFIX):
@@ -333,7 +338,7 @@ class _FileView(Mapping):
             # The VFS owns the path encoding, as it owns the decoding
             # the path index uses. A content key cannot collide with a
             # framework key under the same prefix (the metadata rows,
-            # the cwd): those are spelled in lowercase, which base32
+            # an old commit's cwd): those are spelled in lowercase, which base32
             # never produces.
             keys.setdefault(vfs._encode_path(path), []).append(path)
         if not keys:
@@ -355,10 +360,10 @@ class _Overlay(MutableMapping):
     """Writes held in memory over a read-only snapshot.
 
     A frozen provider reads one commit and commits nothing, but its
-    filesystem can still write: ``chdir`` records the cwd in the state,
-    and code run against a snapshot may write files it never keeps.
-    Those writes land here and read back, as they would in a worktree,
-    and go nowhere — there is no commit to take them.
+    filesystem can still write: code run against a snapshot may write
+    files it never keeps. Those writes land here and read back, as they
+    would in a worktree, and go nowhere — there is no commit to take
+    them.
 
     A checkout's ``adjust`` writes here too, over the target it is to
     restore, and the restore reads the target through it.
@@ -512,8 +517,9 @@ class KvgitProvider:
             # already uses for them, registered for ORDINARY commits too.
             # A commit whose CAS is lost to another handle on this session
             # three-way merges by key, and these are the keys two writers
-            # are bound to contend on: the cwd and the ws-git blob, and the
-            # metadata row of any file both of them wrote. Without a policy
+            # are bound to contend on: the ws-git blob, the view seed, the
+            # metadata row of any file both of them wrote, and the cwd key
+            # a restore of an older commit brings back. Without a policy
             # each of those turns a routine race into a raised conflict.
             # Rows are registered by prefix because their names are the
             # encoded paths, unknown until a file is written; a merge
@@ -753,7 +759,7 @@ class KvgitProvider:
         ``reset_to`` is deliberately not used.
 
         The whole keyset moves, not the files alone: the cache, the
-        cwd, the metadata rows, the ws-git blob and the stored
+        metadata rows, the ws-git blob and the stored
         conversation are keys like any other, and the host restored the
         whole world. The keys to touch come from kvgit's keyset diff
         between the head and the target, so the cost is the size of the
@@ -761,8 +767,8 @@ class KvgitProvider:
 
         A target written before per-file metadata rows lands in the
         current layout (see :mod:`nontainer.migrate`): its table
-        entries arrive as rows and its old cwd key in the cwd slot, and
-        neither legacy key is written to the head. The old commit
+        entries arrive as rows, and neither legacy key is written to the
+        head. The old commit
         itself is not touched.
 
         IT CONVERGES ON THE TARGET. Another handle on this session can
@@ -944,21 +950,6 @@ class KvgitProvider:
         else:
             self._wt.discard()
         self._invalidate_fs()
-
-    def drop_unmoved_cwd(self) -> bool:
-        if self._wt is None:
-            return False
-        from monkeyfs import VirtualFS
-
-        key = VirtualFS.CWD_KEY
-        status = self._wt.status()
-        if status.removed or status.updated != {key}:
-            return False
-        if self._wt.get(key) != self.key_at(self._wt.head, key):
-            return False
-        self._wt.discard()
-        self._invalidate_fs()
-        return True
 
     # -- read views ------------------------------------------------------
 
@@ -1318,7 +1309,7 @@ class KvgitProvider:
 
         kvgit diffs keys; this keeps the ones that are files and drops
         the rest, so an embedder sees the workspace's own paths and
-        never a framework key (the cache, cwd, the stored conversation,
+        never a framework key (the cache, the stored conversation,
         the filesystem's metadata).
 
         ``modified`` answers the content question, not the write
@@ -1362,7 +1353,7 @@ class KvgitProvider:
         and the outcome reports it. Framework state merges by rule, not
         by text: a file's metadata row merges field-aware beside its
         blob (timestamps are advisory) and carries the size of the
-        merged bytes, the cwd keeps ours, and anything else contested
+        merged bytes, an old commit's cwd key keeps ours, and anything else contested
         raises as a hard conflict rather than merging silently. A file
         is reported once, by path, however many of its keys were
         contested. The filesystem caches are invalidated afterwards;
@@ -1533,8 +1524,9 @@ class KvgitProvider:
         - a file's metadata row merges field-aware beside its blob,
           carrying the size of the merged bytes. Bound per key for the
           same reason: the function has to know which file it describes.
-        - the ws-git blob, the view seed and the cwd take ours: they
-          are this session's position, not content to reconcile.
+        - the ws-git blob and the view seed take ours: they are this
+          session's position, not content to reconcile. So does the cwd
+          key older commits hold, which nothing reads.
         - THE PLANE POLICY, whole: this is filesystem-only. The cache,
           the stored conversation and compaction's folds over it are
           session-scoped by construction — a delegate's working memory
@@ -1815,14 +1807,13 @@ class KvgitProvider:
         info: dict[str, Any] | None = None,
         expect_head: str | None = None,
         admit: Callable[[list[str]], None] | None = None,
-        cwd: bool = True,
     ) -> str | None:
         """Apply the change from ``base`` to ``theirs`` to this
         session's STATE as one appended commit; returns it, or ``None``
         when the change holds nothing this tree lacks.
 
         What moves is the allowlist in :meth:`_landed_keys`: file blobs
-        and metadata rows, cache keys and (with ``cwd``) the cwd. The
+        and metadata rows, and cache keys. The
         rest of the change is the other session's bookkeeping, its
         ws-git blob, view seed, conversation and compaction's records,
         and it stays out of this tree whatever it holds. ``info`` is
@@ -1832,8 +1823,7 @@ class KvgitProvider:
         no text merge: a key both sides changed to different values is
         a :class:`~nontainer.errors.LandConflict`, raised with nothing
         written. Metadata rows merge field by field, so two writers into
-        one directory do not collide on its row, and the cwd takes
-        theirs where the change moved it.
+        one directory do not collide on its row.
 
         THE GUARD. With ``expect_head``, the commit lands only as a
         fast-forward from that head, decided by kvgit's compare-and-swap
@@ -1861,7 +1851,7 @@ class KvgitProvider:
             )
         at_base = current_layout(self._snapshot(base))
         at_theirs = current_layout(self._snapshot(theirs))
-        changed = self._landed_keys(base, theirs, at_base, at_theirs, cwd=cwd)
+        changed = self._landed_keys(base, theirs, at_base, at_theirs)
         merge_fns = self._land_rules(changed, at_base, at_theirs)
         attempts = 0
         while True:
@@ -1935,23 +1925,17 @@ class KvgitProvider:
             return self._wt.head
 
     def _landed_keys(
-        self, base: str, theirs: str, at_base: Any, at_theirs: Any, *, cwd: bool
+        self, base: str, theirs: str, at_base: Any, at_theirs: Any
     ) -> set[str]:
         """The keys of a change that a land moves: the session's state.
 
         An allowlist rather than a list of what stays, so a plane added
         later stays put until it is named here. Files are their blobs
         and their metadata rows (a directory, empty or not, is a row);
-        the cache is every key under its prefix; the cwd is its one
-        key, left alone when ``cwd`` is false because the change's
-        commit stored no cwd of its own (see ``Workspace.land``).
+        the cache is every key under its prefix.
         """
         changed = self._changed_keys(base, theirs, at_base, at_theirs)
-        return {
-            key
-            for key in changed
-            if (kind := state_kind(key)) is not None and (cwd or kind != "cwd")
-        }
+        return {key for key in changed if state_kind(key) is not None}
 
     def _land_rules(
         self, changed: "Iterable[str]", at_base: Any, at_theirs: Any
@@ -1959,10 +1943,9 @@ class KvgitProvider:
         """The merge functions a land resolves by. A file's content and
         a cache value have none, so a key both sides changed to
         different values is a conflict rather than a merge."""
-        from kvgit import MergeChoice
         from monkeyfs import VirtualFS
 
-        merge_fns: dict[str, Any] = {VirtualFS.CWD_KEY: MergeChoice.THEIRS}
+        merge_fns: dict[str, Any] = {}
         for key in changed:
             if VirtualFS.is_metadata_key(key):
                 merge_fns[key] = self._row_merge_fn(key, at_theirs, at_base)
@@ -2256,8 +2239,8 @@ class KvgitProvider:
                 continue
             # A metadata row starts with the file prefix too, so the
             # scan has to say so: it describes a file, it is not one.
-            # The cwd slot is another key under the prefix that holds no
-            # file content, and so is the single metadata table monkeyfs
+            # An old commit's cwd key is another key under the prefix that
+            # holds no file content, and so is the single metadata table monkeyfs
             # kept before per-file rows: an old commit a frozen read
             # opens can still hold it, and it is never a file.
             if VirtualFS.is_metadata_key(key):

@@ -6,8 +6,8 @@ work — is [ws-git.md](ws-git.md); why delegation is shaped this way is
 in the [design notes](design.md#delegation-forks-views-and-merges);
 every other embedder verb is in the [API reference](api.md).
 
-A session is a branch carrying the whole world — files, cache, cwd,
-the conversation — so a delegate is a fork, and forking is O(1). What
+A session is a branch carrying the whole world — files, cache, the
+conversation — so a delegate is a fork, and forking is O(1). What
 the delegate does is a branch the parent reads with `ws.diff`, takes
 with `ws.take(ref, paths)` and lands with `ws.index.merge`. The answer
 names a commit rather than carrying the work.

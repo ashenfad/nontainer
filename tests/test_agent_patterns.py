@@ -62,19 +62,20 @@ def test_unbounded_recursion_is_a_result_not_a_crash(ws):
 # -- shared cwd across the two tools ------------------------------------
 
 
-def test_cd_in_terminal_then_relative_open_in_python(ws):
+def test_python_given_a_cwd_opens_relative_paths_there(ws):
     ws.terminal("mkdir -p proj && cd proj && echo hi > note.txt")
-    r = ws.run_python("print(open('note.txt').read().strip())")
+    r = ws.run_python("print(open('note.txt').read().strip())", cwd="proj")
     assert r, r.error
     assert r.stdout.strip() == "hi"
 
 
-def test_python_relative_write_visible_to_terminal_after_cd(ws):
-    ws.terminal("mkdir -p out && cd out")
-    ws.run_python("open('made.txt', 'w').write('by python')")
-    r = ws.terminal("cat made.txt")  # terminal still in out/
+def test_python_relative_write_visible_to_terminal_in_the_same_cwd(ws):
+    ws.terminal("mkdir -p out")
+    ws.run_python("open('made.txt', 'w').write('by python')", cwd="out")
+    r = ws.terminal("cat made.txt", cwd="out")
     assert r, r.stderr
     assert r.stdout.strip() == "by python"
+    assert ws.files.exists("/workspace/out/made.txt")
 
 
 # -- unicode round-trips through files, print, and json -----------------

@@ -37,14 +37,15 @@ def test_parse_error(plain_ws):
     assert "parse error" in r.stderr
 
 
-def test_cwd_stateful_across_calls(plain_ws):
+def test_a_cd_lasts_for_its_call_only(plain_ws):
     plain_ws.terminal("mkdir -p sub/deep")
-    plain_ws.terminal("cd sub/deep")
-    r = plain_ws.terminal("pwd")
+    r = plain_ws.terminal("cd sub/deep && pwd")
     assert r.stdout.strip().endswith("sub/deep")
+    assert r.cwd.endswith("sub/deep")
+    assert plain_ws.terminal("pwd").stdout.strip() == "/workspace"
 
 
-def test_cwd_persists_across_workspace_instances(tmp_path):
+def test_a_reopened_workspace_starts_at_the_root(tmp_path):
     from nontainer import Store
 
     store = Store(tmp_path)
@@ -52,7 +53,7 @@ def test_cwd_persists_across_workspace_instances(tmp_path):
         with store.open("s1") as ws1:
             ws1.terminal("mkdir -p keep; cd keep")
         with store.open("s1") as ws2:
-            assert ws2.terminal("pwd").stdout.strip().endswith("keep")
+            assert ws2.terminal("pwd").stdout.strip() == "/workspace"
     finally:
         store.close()
 

@@ -14,8 +14,8 @@ has the usage shape.
 ## Goal
 
 One kvgit commit holds everything a turn touched: files, `cache`,
-cwd, **and the agent's conversation**. `ws.checkout(commit)` rewinds
-all four together; `ws.fork(name)` branches all four together.
+**and the agent's conversation**. `ws.checkout(commit)` rewinds all
+three together; `ws.fork(name)` branches all three together.
 
 With any other agno db, the conversation lives wherever the embedder
 points agno's `db=` (sqlite, json, postgres), so an embedder that wants
@@ -70,7 +70,7 @@ Per-run keys also make runs individually addressable, which is what
 a rewind, a transcript projection, or an a2ui egress wants anyway.
 
 The `__conversation__/` prefix follows the existing convention:
-framework keys are `__`-prefixed (`__vfs_cwd__`, `__cache__/...`), and
+framework keys are `__`-prefixed (`__vfs_...`, `__cache__/...`), and
 the agent's `cache` view rejects `__` keys at write time, so agent code
 cannot reach these by construction.
 
@@ -188,7 +188,7 @@ that landed a run means walking the history for the first commit that
 names it. The post hook becomes a no-op on such a workspace, so wiring
 it stays harmless.
 
-So the turn's files, cache, cwd, and conversation land in one
+So the turn's files, cache, and conversation land in one
 commit, and the commit happens at the moment agno persists the run.
 
 Both are `ws.commit()` — everything uncommitted, which is what a
@@ -237,7 +237,7 @@ agno reads the session from the db at the start of every run
 the rewound conversation with no invalidation step.
 
 The rewind is a *restore commit*, not a rewind of the branch: the
-checkout writes the target's state — files, `cache`, cwd and the run
+checkout writes the target's state — files, `cache` and the run
 keys together — and commits it, so the turns it stepped off are still
 in `ws.log()` and checking out the commit it stepped off puts the
 conversation back. What the reader sees is rewound; what the store
@@ -364,7 +364,7 @@ store adds:
     direction, so a page boundary between them is stable.
 - **agno's own fork.** `Agent.fork_session` writes a session under a
   new id whose `session_data["forked_from_session_id"]` names the
-  parent. The store forks the parent's branch (files, cache, cwd, in
+  parent. The store forks the parent's branch (files, cache, in
   one kvgit operation) and seeds agno's copy of the runs into it,
   under agno's fresh run ids. The files are shared by hash; the
   conversation copy is agno's, so it is not. `fork_session(ws, name)`

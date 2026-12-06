@@ -54,7 +54,7 @@ def test_one_commit_has_the_commit_as_its_only_parent(store):
         assert ws.files.read("out.txt") == b"x"
 
 
-def test_it_holds_the_commits_cache_and_cwd(store):
+def test_it_holds_the_commits_cache_and_starts_at_the_root(store):
     with store.open("source", autocommit=False) as ws:
         ws.cache["count"] = 42
         ws.terminal("mkdir work && cd work")
@@ -62,7 +62,7 @@ def test_it_holds_the_commits_cache_and_cwd(store):
         ref = ws.ref
     with store.scratch(ref, "copy") as child:
         assert child.cache["count"] == 42
-        assert child.files.fs.getcwd() == "/workspace/work"
+        assert child.files.fs.getcwd() == "/workspace"
 
 
 def test_a_short_commit_and_a_string_ref_are_accepted(store):

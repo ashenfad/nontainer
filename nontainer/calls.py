@@ -7,7 +7,7 @@ write. A forked call holds the lock only to start and to land.
 
 :func:`run_forked` runs one call in a scratch session at the session's
 head (:meth:`~nontainer.Store.scratch`: the commit's state as it is,
-files, cache, cwd, the agent's ws-git state and a narrowed view alike).
+files, cache, the agent's ws-git state and a narrowed view alike).
 When the call ends, its change lands on the session as one commit under
 the call's own tool (:meth:`~nontainer.Workspace.land`), so the log, the
 agent's ``ws-git status`` and the call's result read as they would had
@@ -29,7 +29,7 @@ dud's pool, whose state affinity matches a parked machine by the commit
 its tree holds. The scratch session's head IS the session's head, so a
 machine parked under that commit resumes without a tree push. When the
 call lands onto a session still where the call started, the landed
-commit holds exactly the files and cwd the machine holds, so the
+commit holds exactly the files the machine holds, so the
 machine parks under that commit, which is where the next call starts.
 
 **What runs in place instead** (:func:`unforkable` says why):
@@ -283,8 +283,8 @@ def _land(
             return Landing(commit=ws.land(*change, info=info))
         if commit is not None:
             # The session was where the call started, so the landed
-            # commit holds exactly the scratch session's files and cwd:
-            # its machine parks under the commit the next call starts at.
+            # commit holds exactly the scratch session's files: its
+            # machine parks under the commit the next call starts at.
             scratch._state_alias = (commit, head)
         return Landing(commit=commit)
     except LandConflict as e:

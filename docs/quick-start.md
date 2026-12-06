@@ -54,7 +54,7 @@ for c in ws.log(limit=3):
     print(c.id[:8], c.info)
 
 fork = ws.fork("what-if")               # O(1); shares storage
-ws.checkout(c.id)                       # files + cache + cwd rewind together
+ws.checkout(c.id)                       # files + cache rewind together
 ```
 
 Each `run_python` is a **fresh execution** — there's no resident REPL
@@ -78,8 +78,9 @@ seam they belong to — `ws.files` (read/write/edit/put/get/export),
 `ws.runtime` (how code runs: the executor, commands, shell variables).
 
 Files live under the **workspace root** — `/workspace` by default
-(`workspace(..., root=)`) — and cwd starts there, so relative paths
-just work. The root is the one absolute-path contract shared across
+(`workspace(..., root=)`) — and every call starts there, so relative
+paths just work (`ws.terminal(cmd, cwd="app")` starts one elsewhere; a
+`cd` lasts for its call only). The root is the one absolute-path contract shared across
 executors: a dud VM mounts its guest workspace at the same path, so
 `/workspace/data/in.csv` names the same file whether agent code runs
 in the local sandbox or a real machine.
@@ -353,9 +354,9 @@ agent = Agent(model=..., db=db, session_id=ws.session, tools=[tk])
 child = fork_session(ws, "what-if")            # files + chat, O(1)
 ```
 
-One commit per turn then holds files, `cache`, cwd and the run agno
-just persisted; `ws.checkout(commit)` restores all four and
-`fork_session()` branches all four. Drive the fork with the same three
+One commit per turn then holds files, `cache` and the run agno just
+persisted; `ws.checkout(commit)` restores all three and
+`fork_session()` branches all three. Drive the fork with the same three
 objects built over `child`. When agno's cross-session features matter — its
 past-sessions tool, AgentOS, its own `fork_session` — use
 `KvgitStoreDb` over the whole store instead of a db per workspace.

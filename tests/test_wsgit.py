@@ -2109,10 +2109,10 @@ def test_show_path_spellings_of_the_path(peer_ws, author):
     for path in ("note.md", "/note.md", "/workspace/note.md"):
         r = peer_ws.terminal(f"ws-git show author:{path}")
         assert r.stdout == "hi\n", (path, r.stderr)
-    peer_ws.terminal("mkdir -p helpers && cd helpers")
-    r = peer_ws.terminal("ws-git show author:x.py")
+    peer_ws.terminal("mkdir -p helpers")
+    r = peer_ws.terminal("ws-git show author:x.py", cwd="helpers")
     assert r.exit_code == 1  # read from the root, not the cwd
-    r = peer_ws.terminal("ws-git show author:./x.py")
+    r = peer_ws.terminal("ws-git show author:./x.py", cwd="helpers")
     assert r.stdout == "x = 1\n", r.stderr
 
 

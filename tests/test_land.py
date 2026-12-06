@@ -1,4 +1,4 @@
-"""ws.land: a framework-level apply of files, cache and cwd between two
+"""ws.land: a framework-level apply of files and cache between two
 commits, for work run in a fork of the session (#302).
 
 The host forks the session at the commit the work starts from; the work
@@ -60,7 +60,7 @@ def ws(store):
     ws.close()
 
 
-def test_land_carries_files_cache_and_cwd_from_a_fork(tmp_path, store, ws):
+def test_land_carries_files_and_cache_from_a_fork(tmp_path, store, ws):
     """The issue's scenario: what a take leaves behind, a land brings."""
     ws.files.write("a.txt", "base")
     ws.files.write("gone.txt", "the task deletes this")
@@ -90,7 +90,7 @@ def test_land_carries_files_cache_and_cwd_from_a_fork(tmp_path, store, ws):
     assert ws.files.fs.stat("/workspace/out.txt").modified_at == stamps["out"]
     assert not ws.files.exists("/workspace/gone.txt")
     assert ws.files.fs.isdir("/workspace/w/empty")
-    assert ws.files.fs.getcwd() == "/workspace/w"
+    assert ws.files.fs.getcwd() == "/workspace"
     assert ws.cache["n"] == 2
     assert "obsolete" not in ws.cache
     assert "kept" in ws.cache and ws.cache["kept"] is None
@@ -336,9 +336,9 @@ def test_the_executor_is_told_its_view_moved(tmp_path, store, ws, monkeypatch):
     assert calls
 
 
-def test_a_mounted_session_takes_the_results_cwd(tmp_path):
-    """A mounted session stores its cwd like any other (#310), so its
-    fork starts there and a land moves the parent's to the result's."""
+def test_a_mounted_sessions_fork_and_land_start_at_the_root(tmp_path):
+    """A mounted session's fork starts at the root, as any workspace
+    does, and a land brings the result's files and no cwd."""
     src = tmp_path / "data"
     src.mkdir()
     st = Store(tmp_path / "store")
@@ -349,66 +349,64 @@ def test_a_mounted_session_takes_the_results_cwd(tmp_path):
         base = _dispatch(ws)
 
         def work(child):
-            assert child.files.fs.getcwd() == "/workspace/keep"
+            assert child.files.fs.getcwd() == "/workspace"
             child.files.write("/workspace/w/out.txt", "out")
             assert child.terminal("cd /workspace/w")
 
         theirs = _run_task(tmp_path / "store", "demo", base, work)
         ws.land(base, theirs, expect_head=base)
         assert ws.files.read("/workspace/w/out.txt") == b"out"
-        assert ws.files.fs.getcwd() == "/workspace/w"
-        assert ws.terminal("pwd").stdout.strip() == "/workspace/w"
+        assert ws.files.fs.getcwd() == "/workspace"
+        assert ws.terminal("pwd").stdout.strip() == "/workspace"
     finally:
         ws.close()
         st.close()
 
 
-def test_a_worker_opened_with_mounts_carries_its_cwd(tmp_path):
-    """The worker starts at the session's cwd and its move lands, as an
-    unmounted worker's does."""
+def test_a_worker_opened_with_mounts_lands_its_files(tmp_path):
     src = tmp_path / "data"
     src.mkdir()
     st = Store(tmp_path / "store")
     ws = st.open("demo", autocommit=False)
     try:
         ws.files.write("a.txt", "a")
-        assert ws.terminal("mkdir -p sub && cd sub")
+        assert ws.terminal("mkdir -p sub")
         base = _dispatch(ws)
         worker = Store(tmp_path / "store")
         worker.fork("demo", "_task", at=base).close()
         with worker.open("_task", autocommit=False, mounts={"/data": Mount(src)}) as w:
-            assert w.files.fs.getcwd() == "/workspace/sub"
-            assert w.terminal("mkdir -p /workspace/out && cd ../out && echo x > f")
+            assert w.files.fs.getcwd() == "/workspace"
+            assert w.terminal("mkdir -p ../out && cd ../out && echo x > f", cwd="sub")
             result = w.commit({"tool": "task"})
         worker.close()
 
         ws.land(base, f"_task@{result}")
         assert ws.files.read("/workspace/out/f") == b"x\n"
-        assert ws.files.fs.getcwd() == "/workspace/out"
+        assert ws.files.fs.getcwd() == "/workspace"
     finally:
         ws.close()
         st.close()
 
 
-def test_a_result_that_stored_the_root_leaves_the_cwd(tmp_path):
-    """A mounted worker of an earlier release committed the filesystem
-    root as its cwd. That is no cwd of its own, so the session's
-    stays."""
+def test_a_cwd_key_an_older_result_stored_does_not_land(tmp_path):
+    """Commits made before calls stopped carrying a cwd hold one under
+    the filesystem's key. A land leaves it where it is."""
     st = Store(tmp_path / "store")
     ws = st.open("demo", autocommit=False)
     try:
         ws.files.write("a.txt", "a")
-        assert ws.terminal("mkdir -p sub && cd sub")
+        assert ws.terminal("mkdir -p sub")
         base = _dispatch(ws)
 
         def work(child):
             child.files.write("/workspace/out.txt", "out")
-            child.provider.kv["__vfs_cwd__"] = "/"
+            child.provider.kv["__vfs_cwd__"] = "/workspace/sub"
 
         theirs = _run_task(tmp_path / "store", "demo", base, work)
         ws.land(base, theirs)
         assert ws.files.read("/workspace/out.txt") == b"out"
-        assert ws.files.fs.getcwd() == "/workspace/sub"
+        assert "__vfs_cwd__" not in ws.provider.kv
+        assert ws.files.fs.getcwd() == "/workspace"
     finally:
         ws.close()
         st.close()

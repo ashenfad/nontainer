@@ -75,24 +75,25 @@ def test_real_bash_upgrade_command_substitution(ws):
     assert r.stdout.strip() == "upgrade"
 
 
-def test_cwd_persists_across_calls(ws):
-    ws.terminal("mkdir -p sub && cd sub && echo x > here.txt")
-    r = ws.terminal("pwd")
-    assert r.stdout.strip().endswith("/sub")
-    # host-side mirror caught up once the diff landed files under sub/
+def test_a_cd_lasts_for_its_call_only(ws):
+    r = ws.terminal("mkdir -p sub && cd sub && echo x > here.txt")
+    assert r.cwd == "/workspace/sub"  # the mirror, once sub/ holds a file
     assert ws.files.fs.read("/workspace/sub/here.txt").strip() == b"x"
+    root = ws.terminal("pwd").stdout.strip()
+    assert not root.endswith("/sub")
+    assert ws.files.fs.getcwd() == "/workspace"
 
 
-def test_a_call_given_a_cwd_starts_there_and_the_guest_follows_the_session_back(ws):
+def test_a_call_given_a_cwd_starts_there_and_the_next_starts_at_the_root(ws):
     ws.terminal("mkdir -p a/b && echo x > a/b/f.txt")
     r = ws.terminal("pwd && cd b && pwd", cwd="a")
     first, second = r.stdout.split()
     assert first.endswith("/a") and second.endswith("/a/b")
     assert r.cwd == "/workspace/a/b"
     assert ws.files.fs.getcwd() == "/workspace"
-    # the guest shell was left in a/b; a call given no cwd starts where
-    # the session is, and so does a python call, which starts wherever
-    # the guest shell stands
+    # the guest shell was left in a/b; the next call starts at the root,
+    # and so does a python call, which starts wherever the guest shell
+    # stands
     root = ws.terminal("pwd").stdout.strip()
     assert not root.endswith(("/a", "/b"))
     ws.terminal("cd b", cwd="a")
@@ -111,9 +112,15 @@ def test_python_given_a_cwd_starts_there_on_the_guest(ws):
     assert ws.files.fs.getcwd() == "/workspace"
 
 
-def test_a_cd_into_a_new_empty_directory_still_holds_for_the_next_call(ws):
-    ws.terminal("mkdir e && cd e")
-    assert ws.terminal("pwd").stdout.strip().endswith("/e")
+def test_a_cd_into_a_new_empty_directory_lasts_for_its_call_only(ws):
+    """The host never sees the empty directory, so it cannot follow the
+    guest into it; the guest is moved back before the next call."""
+    root = os.path.realpath(ws.terminal("pwd").stdout.strip())
+    r = ws.terminal("mkdir e && cd e && pwd")
+    assert r.stdout.strip().endswith("/e") and r.cwd == "/workspace/e"
+    assert os.path.realpath(ws.terminal("pwd").stdout.strip()) == root
+    here = ws.run_python("import os\nprint(os.getcwd())").stdout.strip()
+    assert os.path.realpath(here) == os.path.realpath(root)
 
 
 # -- python ------------------------------------------------------------------
@@ -817,16 +824,14 @@ def test_dead_guest_recovers_with_state_and_retries():
         ws.terminal(
             "echo sturdy > f.txt && mkdir -p sub && cd sub && echo x > here.txt"
         )
-        # A writing call from within sub/: the cwd mirror lands (sub is
-        # in the provider now) and the commit persists it.
-        ws.terminal("echo y > also.txt")
-        assert ws.files.fs.getcwd() == "/workspace/sub"
         ex._session._proc.kill()  # VM crash / pool reclaim, guest's view
-        r = ws.terminal("cat ../f.txt")
+        r = ws.terminal("cat ../f.txt", cwd="sub")
         assert r, r.stdout + (r.stderr or "")
         assert r.stdout.strip() == "sturdy"
-        # recovery re-asserted the persisted cwd, not just the tree
-        assert ws.terminal("pwd").stdout.strip().endswith("/sub")
+        # recovery put the new guest where the call started, not just
+        # the tree back
+        assert ws.terminal("pwd", cwd="sub").stdout.strip().endswith("/sub")
+        assert not ws.terminal("pwd").stdout.strip().endswith("/sub")
     finally:
         ws.close()
 

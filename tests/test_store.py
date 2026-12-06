@@ -229,14 +229,14 @@ def test_resolve_reads_a_commit_while_the_session_moves_on(tmp_path):
     frozen = st.resolve(ref)
     short = st.resolve(f"demo@{ref.commit[:7]}")
     ws.commit()
-    ws.terminal("cd /workspace")
     ws.close()  # the live workspace closing takes nothing from them
     try:
         for snap in (frozen, short):
             assert snap.frozen
             assert snap.files.read("/workspace/input.txt") == b"staged"
             assert snap.cache["count"] == 2
-            assert snap.files.fs.getcwd() == "/workspace/work"
+            assert snap.files.fs.getcwd() == "/workspace"
+            assert snap.files.fs.isdir("/workspace/work")
             assert snap.ref == ref
     finally:
         frozen.close()

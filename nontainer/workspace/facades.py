@@ -748,7 +748,7 @@ class WorkspaceTags:
     def at(self, name: str) -> "Workspace":
         """A frozen workspace over the tagged state.
 
-        Reads see the tagged files, cache and cwd; nothing can be
+        Reads see the tagged files and cache; nothing can be
         written or committed (see :attr:`Workspace.frozen`). Close it
         when done — it holds an executor of its own.
 

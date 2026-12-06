@@ -172,7 +172,7 @@ from nontainer.wspytest import register_wspytest, run_pytest, render_report
 register_wspytest(ws)                  # the `ws-pytest` terminal verb
 report = run_pytest(ws, argv=())       # the record; argv is the verb's own
                                        # (cwd=: what paths resolve against;
-                                       # default the workspace's cwd)
+                                       # default the workspace root)
 print(render_report(report, verbosity=0, tb="short"))   # the terminal text
 ```
 
