@@ -1273,53 +1273,14 @@ class Sessions:
         as well as a loss.
 
         A lost run's asks are left unanswered, and their notes taken
-        back out of the child's inbox.
+        back out of the child's inbox, by the table's reconcile itself,
+        so a host that reconciles only the table gets the same.
 
         Not under the lock: it notifies waiters."""
         told = self._table.reconcile()
-        self._leave_lost_asks()
         if told:
             with self._lock:
                 self._notify_locked()
-
-    def _leave_lost_asks(self) -> None:
-        """Record the asks every lost run was to answer as unanswered,
-        then take their notes back: the dead run may live on and read a
-        note at a tool result, and must not get one requeued to it when
-        its delivery lease lapses. Never raises."""
-        try:
-            rows = self._rows()
-        except Exception:  # noqa: BLE001 - the next reconcile does it
-            return
-        if not any(
-            call.state == "lost" and leave_unanswered(call.asks, call.child_run)[1]
-            for call in rows.calls.values()
-            if call.child is not None and call.child_run is not None
-        ):
-            return
-
-        def leave(rows: CallRows, read: Any) -> Any:
-            left: list[tuple[str, list[str]]] = []
-            for call in list(rows.calls.values()):
-                if call.state != "lost" or call.child is None:
-                    continue
-                if call.child_run is None:
-                    continue
-                asks, unanswered = leave_unanswered(call.asks, call.child_run)
-                if unanswered:
-                    rows.calls[call.id] = replace(call, asks=asks)
-                    left.append((call.child, [ask.id for ask in unanswered]))
-            return left, {}, set()
-
-        try:
-            left = self._table.records.change(leave)
-        except Exception:  # noqa: BLE001 - the next reconcile does it
-            _logger.warning(
-                "sessions: could not settle a lost run's asks", exc_info=True
-            )
-            return
-        for name, ids in left:
-            self._retire(name, ids)
 
     def _post(self, row_id: str) -> None:
         """Tell the session how run ``row_id`` ended, in a note, unless

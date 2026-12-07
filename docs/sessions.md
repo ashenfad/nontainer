@@ -216,9 +216,10 @@ stores, and the order of steps is what keeps this exact:
   and recording, or one a run that has since died read.
 - *Cancel* leaves the asks the run was to answer `unanswered`, those
   sent to it and those carried into it, and retires their notes.
-  *A loss* marks them unanswered in the table first, then retires the
-  notes, so a run that only lost its lease cannot have one requeued to
-  it. A carried run that cannot start leaves its asks unanswered too.
+  *A loss* marks them unanswered in the change that marks the run lost,
+  then retires the notes, so a run that only lost its lease cannot have
+  one requeued to it. The table's own reconcile does this, so a host
+  that reconciles only the table gets it too. A carried run that cannot start leaves its asks unanswered too.
   Either way the unanswered asks are named in what the parent reads:
   the lost run's answer, the failed answer, and the cancel action's
   result. So `carried` always means an answer covers the ask.
