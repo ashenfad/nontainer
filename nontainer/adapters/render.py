@@ -745,10 +745,11 @@ left it, so resume one to revise its work (what to change, after
 reading its diff), and ask afresh for new work on your tree as it is
 now.
 
-A delegate's branch does not live forever: one that has gone unread
-long enough is swept, and its job then reads `expired` with nothing
-left to read. action="pin" exempts one for good — say so while you
-are reading the answer, if that branch should still be there later.
+A delegate's branch does not live forever: one left idle long enough
+(not asked, resumed or pinned since its last run ended; reading its
+answer does not count) is swept, and its job then reads `expired` with
+nothing left to read. action="pin" exempts one for good — say so while
+you are reading the answer, if that branch should still be there later.
 
 An answer names what the delegate LANDED: its branch head if it never
 used ws-git, its last ws-git commit if it did. If it committed and then
