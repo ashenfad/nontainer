@@ -34,6 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Storage: the delegate ledger (`nontainer.ledger`, `store.ledger()`) is gone**; call rows gain a delegate run's fields (`child`, `child_run`, `task`, `asks`, `answered`, `ref`, `changed`, `uncommitted`) and the table a `Child` record per delegate, with `run`, `scope` and `unsaid`.
 
 ### Fixed
+- **Reconciling the call table alone settles a lost delegate run's follow-ups**: they are left unanswered and their notes taken back in the reconcile that finds the run lost, not at the next `Sessions` verb.
 - **Closing a workspace waits for a forked call's row to record how it ended**, not only for its change to land, so a close that takes the store down no longer races that record.
 
 ## 0.20.0 - 2026-12-06

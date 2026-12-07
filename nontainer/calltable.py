@@ -55,7 +55,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
 
 from ._kvdoc import KvDocument, MemoryDocument, compact_json, drop_prefixes
-from .errors import BranchExpired, ScopeClosed
+from .errors import BranchExpired, NotSupportedError, ScopeClosed
 
 if TYPE_CHECKING:
     from .inbox import Inbox
@@ -791,7 +791,7 @@ class CallTable:
         now = time.time()
 
         def add(rows: CallRows, read: Any) -> Any:
-            owed = self._mark_lapsed(rows, now)
+            owed, left = self._mark_lapsed(rows, now)
             named = self.admit(rows, scope, run, tool)
             call_id = f"t{rows.next}"
             rows.next += 1
@@ -807,9 +807,10 @@ class CallTable:
                 scope=scope,
                 run=named,
             )
-            return (call_id, owed), {}, self.trim(rows)
+            return (call_id, owed, left), {}, self.trim(rows)
 
-        call_id, owed = self._records.change(add)
+        call_id, owed, left = self._records.change(add)
+        self._retire_asks(left)
         live = LiveCall(self, call_id, fork)
         with self._lock:
             self._live[call_id] = live
@@ -1342,20 +1343,56 @@ class CallTable:
             and now - call.beat >= self._orphan_after
         )
 
-    def _mark_lapsed(self, rows: CallRows, now: float) -> bool:
+    def _mark_lapsed(
+        self, rows: CallRows, now: float
+    ) -> tuple[bool, list[tuple[str, list[str]]]]:
         """Mark lost every call whose lease lapsed, on a shared table,
-        and forget scopes closed longer ago than ``orphan_after``;
-        whether the agent is owed a note about a call it has not had."""
+        and forget scopes closed longer ago than ``orphan_after``.
+        Returns whether the agent is owed a note about a call it has
+        not had, and the asks to take back out of children's inboxes
+        (:meth:`_retire_asks`), by child.
+
+        A delegate's run marked lost leaves the follow-ups it was to
+        answer unanswered (:attr:`Call.asks`), in the same change."""
+        from .answers import leave_unanswered
+
         for scope, at in list(rows.closed.items()):
             if now - at >= self._orphan_after:
                 del rows.closed[scope]
+        left: list[tuple[str, list[str]]] = []
         if self.shared:
             for call_id, call in rows.calls.items():
-                if self.lapsed(call, now):
-                    rows.calls[call_id] = replace(
-                        call, state="lost", finished=now, error=True
-                    )
-        return any(_owed(c) for c in rows.calls.values())
+                if not self.lapsed(call, now):
+                    continue
+                lost = replace(call, state="lost", finished=now, error=True)
+                if call.child is not None and call.child_run is not None:
+                    asks, unanswered = leave_unanswered(call.asks, call.child_run)
+                    lost = replace(lost, asks=asks)
+                    if unanswered:
+                        left.append((call.child, [ask.id for ask in unanswered]))
+                rows.calls[call_id] = lost
+        return any(_owed(c) for c in rows.calls.values()), left
+
+    def _retire_asks(self, left: list[tuple[str, list[str]]]) -> None:
+        """End the notes of asks a lost run left unanswered, in each
+        child's inbox: the dead run may live on and read a note at a
+        tool result, and must not get one requeued to it when its
+        delivery lease lapses. Needs the ``store`` the table was built
+        with. Never raises: a note left behind is retired as a stray
+        when the child's next run starts."""
+        if not left or self._store is None:
+            return
+        for child, ids in left:
+            try:
+                self._store.inbox(child).retire(ids)
+            except NotSupportedError:
+                continue  # a store with no shared inboxes holds no asks
+            except Exception:  # noqa: BLE001 - the next run retires strays
+                _logger.warning(
+                    "calltable: could not retire %s's unanswered asks",
+                    child,
+                    exc_info=True,
+                )
 
     def reconcile(self) -> bool:
         """On a shared table, mark lost the calls whose lease lapsed; on
@@ -1363,7 +1400,9 @@ class CallTable:
         about (a lost call, a delegate's answer, or a detached call
         whose own note telling of its end did not go in), and forget
         scopes closed longer ago than ``orphan_after``. Whether it
-        marked a call lost or told of one.
+        marked a call lost or told of one. A delegate's run found lost
+        leaves the follow-ups sent to it unanswered, and their notes are
+        taken back out of the child's inbox.
 
         The one way rows change without a call running here. The table
         does it when it starts a call, kills or waits for one, sweeps,
@@ -1382,9 +1421,9 @@ class CallTable:
         def mark(rows: CallRows, read: Any) -> Any:
             return self._mark_lapsed(rows, now), {}, set()
 
-        told = 0
-        if self._records.change(mark):
-            told = self.tell()
+        owed, left = self._records.change(mark)
+        self._retire_asks(left)
+        told = self.tell() if owed else 0
         return lapsed or told > 0
 
     def _tell_owed(self) -> None:

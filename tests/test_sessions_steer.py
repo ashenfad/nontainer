@@ -387,6 +387,26 @@ def test_an_orphan_leaves_its_asks_unanswered_and_says_so(store, parent):
         helper.close()
 
 
+def test_reconciling_only_the_table_settles_a_lost_runs_asks(store, parent):
+    """A host hears of a dead process's calls through the table alone,
+    with no helper open: the lost run's follow-ups are left unanswered
+    and their notes taken back, in the same reconcile that finds it."""
+    from nontainer.protocol import Ask
+
+    name = "analyst.ghost"
+    parent.fork(name).close()
+    store.inbox(name).put("also the date", id="ask:dead.1:aaaa", kind="principal")
+    table = store.calls("analyst")
+    ghost(table, name, asks=[Ask("ask:dead.1:aaaa", "also the date", "sent", 0.0)])
+    assert table.reconcile()
+    row = table.get("t1")
+    assert row.state == "lost"
+    assert [(ask.task, ask.state) for ask in row.asks] == [
+        ("also the date", "unanswered")
+    ]
+    assert states(store, name) == {"ask:dead.1:aaaa": "withdrawn"}
+
+
 def test_a_run_starting_retires_asks_meant_for_another_run(parent, store):
     """Left by an asker that died between putting and recording, or read
     by a run that has since died: the run starting now never gets them."""
