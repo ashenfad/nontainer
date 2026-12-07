@@ -51,6 +51,7 @@ import time
 import weakref
 from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, field, replace
+from functools import partial
 from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
 
 from ._kvdoc import KvDocument, MemoryDocument, compact_json, drop_prefixes
@@ -676,8 +677,9 @@ class CallTable:
     ``records`` is where the rows live (in memory by default;
     ``store.calls(session)`` builds a table on the store's shared one).
     ``store`` is the :class:`~nontainer.Store` holding the session, which
-    :meth:`sweep` deletes scratch sessions from. ``inbox`` is the
-    session's, where a shared table tells the agent about a lost call.
+    :meth:`sweep` deletes scratch sessions and delegates' branches from.
+    ``inbox`` is the session's, where a shared table tells the agent
+    about a lost call.
     ``keep`` finished calls are kept; ``beat_every``, ``orphan_after``
     and ``poll_every`` are the lease and polling periods, in seconds.
     """
@@ -1203,48 +1205,127 @@ class CallTable:
                 self._poll_every if left is None else min(left, self._poll_every)
             )
 
-    def sweep(self, *, older_than: float = 3600.0) -> list[str]:
-        """Delete the scratch sessions holding the work of calls that
-        were ``held`` or ``lost`` at least ``older_than`` seconds ago;
-        returns the sessions deleted. Their rows stay, without a
-        :attr:`Call.fork`, until the table forgets them. Needs the
-        ``store`` the table was built with."""
-        if self._store is None:
+    def sweep(
+        self,
+        *,
+        idle: float,
+        spare: Iterable[str] | str = (),
+        min_age: float = 3600,
+    ) -> list[str]:
+        """Delete the sessions the table's finished work left behind once
+        they have gone ``idle`` seconds unused; returns the sessions
+        deleted, sorted. Needs the ``store`` the table was built with.
+
+        Two kinds go. The scratch session of a call that ended ``held``
+        or ``lost``, holding work that never landed, ``idle`` seconds
+        after the call ended; its row stays, without a :attr:`Call.fork`,
+        until the table forgets it. And the branch of a delegate's child
+        that is not pinned (:meth:`pin`), has no run in flight (anywhere
+        on a shared table, or here until its runner lets go), has no
+        answer a turn is reading (its note delivered and not yet
+        settled), and has gone ``idle`` seconds since the latest of its
+        last ask, pin or un-pin (:attr:`Child.touched`) and the end of
+        its last run. Reads change nothing of that. The child's record
+        stays, marked :attr:`Child.expired`, so a later resume is told
+        why it cannot; its runs' answers go with the branch they
+        describe, and so do their notes while pending.
+
+        Only what the table records is swept: a delegate's own delegates
+        are in its child's table, and a session whose name merely looks
+        like a child's is not one. ``spare`` names children this sweep
+        leaves alone, for an embedder with retention rules of its own,
+        where a pin would outlast the reason. ``min_age`` is
+        :meth:`Store.delete`'s grace period for the orphan commits a
+        deleted branch leaves behind.
+
+        A child is marked expired before its branch is deleted, in one
+        change, so no run starts on a branch about to go: a run starting
+        meanwhile is found in flight and spares it. A delete that fails
+        puts the records back and raises."""
+        store = self._store
+        if store is None:
             raise ValueError(
                 "this call table was built without store=, so it has no "
                 "sessions to sweep"
             )
         self.reconcile()
-        now = time.time()
-        doomed = {
-            c.id: c.fork
-            for c in self._records.rows().calls.values()
-            if c.state in ("held", "lost")
-            and c.fork is not None
-            and c.finished is not None
-            and now - c.finished >= older_than
-        }
-        if not doomed:
-            return []
+        cutoff = time.time() - idle
+        spared = {spare} if isinstance(spare, str) else set(spare)
+        states = self._note_states()
+
+        def mark(rows: CallRows, read: Any) -> Any:
+            # Taken after the read, so a run whose row reads finished
+            # but whose runner is still letting go of its branch counts
+            # as in flight.
+            with self._lock:
+                live = set(self._live)
+            forks = {
+                c.id: c.fork
+                for c in rows.calls.values()
+                if c.state in ("held", "lost")
+                and c.fork is not None
+                and c.finished is not None
+                and c.finished <= cutoff
+            }
+            before: dict[str, Child] = {}
+            for name, child in rows.children.items():
+                runs = rows.runs(name)
+                if (
+                    name in spared
+                    or child.expired
+                    or child.pinned
+                    or not runs
+                    or any(r.running or r.id in live for r in runs)
+                    or max(child.touched, runs[-1].finished or 0.0) > cutoff
+                    or any(
+                        states.get(note_id(r.id, r.owner)) == "delivered" for r in runs
+                    )
+                ):
+                    continue
+                before[name] = child
+            for name, child in before.items():
+                rows.children[name] = replace(child, expired=True)
+            return (forks, before), {}, set()
+
+        forks, before = self._records.change(mark)
         swept: list[str] = []
-        for fork in doomed.values():
+        for fork in forks.values():
             assert fork is not None
             try:
-                if self._store.exists(fork):
-                    self._store.delete(fork)
+                if store.exists(fork):
+                    store.delete(fork)
                 swept.append(fork)
             except Exception:  # noqa: BLE001 - the next sweep tries again
                 continue
 
         def let_go(rows: CallRows, read: Any) -> Any:
-            for call_id, fork in doomed.items():
+            for call_id, fork in forks.items():
                 row = rows.calls.get(call_id)
                 if row is not None and row.fork == fork and fork in swept:
                     rows.calls[call_id] = replace(row, fork=None)
             return None, {}, self.trim(rows)
 
-        self._records.change(let_go)
-        return swept
+        if forks:
+            self._records.change(let_go)
+        if before:
+            names = sorted(before)
+            try:
+                store.delete(names, min_age=min_age)
+            except BaseException:
+                self._records.change(partial(_unexpire, before))
+                raise
+            rows = self._records.rows()
+            gone = [run for name in names for run in rows.runs(name)]
+            self._withdraw(gone)
+            self._records.change(lambda rows, read: (None, {}, {r.id for r in gone}))
+            swept.extend(names)
+        return sorted(swept)
+
+    def _note_states(self) -> dict[str, str]:
+        """Every note's state in the table's inbox, by id."""
+        if self._inbox is None:
+            return {}
+        return {row.id: row.state for row in self._inbox.store.rows()}
 
     # ------------------------------------------------------------------
     # leases
@@ -1477,6 +1558,16 @@ def note_parts(call: Call, output: str | None) -> tuple[str, str, dict[str, Any]
         f"delegate {call.child}",
         {"answer": answer},
     )
+
+
+def _unexpire(before: dict[str, Child], rows: CallRows, read: Any) -> Any:
+    """Put child records a sweep marked back as they were, for a sweep
+    whose delete failed."""
+    for name, old in before.items():
+        child = rows.children.get(name)
+        if child is not None and child.expired:
+            rows.children[name] = old
+    return None, {}, set()
 
 
 def _owed_text(call: Call) -> str:

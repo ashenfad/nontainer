@@ -219,7 +219,7 @@ def test_a_sweep_withdraws_the_answers_it_expires(helper, store):
     job = helper.ask("polish")
     landed(helper, job.name)
     age(helper, job.name, 120)
-    assert helper.sweep(idle=60, min_age=0) == [job.name]
+    assert helper.calls.sweep(idle=60, min_age=0) == [job.name]
     assert helper.inbox.pending() == []
 
 
@@ -233,7 +233,7 @@ def test_a_sweep_withdraws_every_runs_answer(helper, store):
     assert answered(helper) == [job.name, job.name]
     runs = helper.calls.records.rows().runs(job.name)
     age(helper, job.name, 120)
-    assert helper.sweep(idle=60, min_age=0) == [job.name]
+    assert helper.calls.sweep(idle=60, min_age=0) == [job.name]
     assert helper.inbox.pending() == []
     assert helper.calls.records.outputs([run.id for run in runs]) == {}
 
@@ -245,7 +245,7 @@ def test_an_earlier_answer_being_read_keeps_its_branch_from_the_sweep(helper, st
     helper.ask("and the docs", resume=job.name)
     landed(helper, job.name)
     age(helper, job.name, 120)
-    assert helper.sweep(idle=60, min_age=0) == []
+    assert helper.calls.sweep(idle=60, min_age=0) == []
     assert answered(helper) == [job.name]  # the later answer stays too
 
 
@@ -257,10 +257,10 @@ def test_an_answer_note_being_read_keeps_its_branch_from_the_sweep(helper, store
     landed(helper, job.name)
     age(helper, job.name, 120)
     helper.inbox.drain()  # a turn is reading it now
-    assert helper.sweep(idle=60, min_age=0) == []
+    assert helper.calls.sweep(idle=60, min_age=0) == []
     helper.inbox.settle()  # the turn ends
     assert helper._outstanding() == []
-    assert helper.sweep(idle=60, min_age=0) == [job.name]
+    assert helper.calls.sweep(idle=60, min_age=0) == [job.name]
 
 
 def test_a_child_with_a_long_name_still_gets_its_note(helper):

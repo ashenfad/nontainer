@@ -1,21 +1,23 @@
 """Retention for delegate branches: idle TTL and pins.
 
 A delegate leaves a branch behind and nothing here deletes one on its
-own — the embedder schedules ``sessions.sweep(idle=...)`` beside its
-other reapers, the way it schedules ``store.clean()``. What the file
-asserts is which branches that sweep may take (finished, unheld,
-unkept, unread for long enough), what it leaves alone (a running job, a
-kept one, a job the caller just read, and every branch this helper's
-own job table does not name), and how a job whose branch is gone
-answers afterwards.
+own — the embedder schedules the call table's ``sweep(idle=...)``
+beside its other reapers, the way it schedules ``store.clean()``. What
+the file asserts is which branches that sweep may take (finished,
+unpinned, idle for long enough), what it leaves alone (a running job, a
+pinned one, a job the caller just read, and every branch the table does
+not name), and how a job whose branch is gone answers afterwards. The
+same sweep takes the scratch sessions held and lost calls left.
 """
 
 import threading
+import time
 
 import pytest
 from delegate_notes import age
 
-from nontainer import BranchExpired, SessionsError, Store, Workspace
+from nontainer import BranchExpired, Store, Workspace
+from nontainer.calltable import Call
 from nontainer.inbox import Inbox
 from nontainer.providers import KvgitProvider
 from nontainer.sessions import Sessions, render_jobs, run_action
@@ -64,7 +66,7 @@ def test_a_finished_unpinned_job_past_idle_is_swept(parent, store):
         assert name in store.sessions()
 
         age(sessions, name, 120)
-        swept = sessions.sweep(idle=60, min_age=0)
+        swept = sessions.calls.sweep(idle=60, min_age=0)
 
         assert swept == [name]
         assert name not in store.sessions()
@@ -81,7 +83,7 @@ def test_a_pinned_job_is_spared_by_the_sweep(parent, store):
         sessions.pin(name)
         age(sessions, name, 120)
 
-        assert sessions.sweep(idle=60, min_age=0) == []
+        assert sessions.calls.sweep(idle=60, min_age=0) == []
         assert name in store.sessions()
         assert sessions.result(name).text == "done"
 
@@ -103,7 +105,7 @@ def test_a_running_job_is_not_swept(parent, store):
         started.wait(5)
         age(sessions, job.name, 120)
 
-        assert sessions.sweep(idle=60, min_age=0) == []
+        assert sessions.calls.sweep(idle=60, min_age=0) == []
         assert job.name in store.sessions()
 
         release.set()
@@ -119,7 +121,7 @@ def test_reading_an_answer_leaves_the_idle_clock_alone(parent, store):
 
         sessions.result(name)
 
-        assert sessions.sweep(idle=60, min_age=0) == [name]
+        assert sessions.calls.sweep(idle=60, min_age=0) == [name]
 
 
 def test_a_pin_after_the_sweep_is_refused(parent, store):
@@ -128,7 +130,7 @@ def test_a_pin_after_the_sweep_is_refused(parent, store):
     with Sessions(parent, Scripted(store), inbox=Inbox()) as sessions:
         name = sessions.ask("write notes", wait=True).branch
         age(sessions, name, 120)
-        sessions.sweep(idle=60, min_age=0)
+        sessions.calls.sweep(idle=60, min_age=0)
 
         with pytest.raises(BranchExpired, match="already swept"):
             sessions.pin(name)
@@ -142,15 +144,15 @@ def test_an_unpin_puts_the_job_back_in_the_sweep(parent, store):
         name = sessions.ask("write notes", wait=True).branch
         sessions.pin(name)
         age(sessions, name, 120)
-        assert sessions.sweep(idle=60, min_age=0) == []
+        assert sessions.calls.sweep(idle=60, min_age=0) == []
 
         job = sessions.pin(name, pinned=False)
         assert job.pinned is False
         assert sessions.list()[0].pinned is False
-        assert sessions.sweep(idle=60, min_age=0) == []  # touched just now
+        assert sessions.calls.sweep(idle=60, min_age=0) == []  # touched just now
 
         age(sessions, name, 120)
-        assert sessions.sweep(idle=60, min_age=0) == [name]
+        assert sessions.calls.sweep(idle=60, min_age=0) == [name]
 
 
 def test_unpinning_a_swept_job_changes_nothing(parent, store):
@@ -159,7 +161,7 @@ def test_unpinning_a_swept_job_changes_nothing(parent, store):
     with Sessions(parent, Scripted(store), inbox=Inbox()) as sessions:
         name = sessions.ask("write notes", wait=True).branch
         age(sessions, name, 120)
-        sessions.sweep(idle=60, min_age=0)
+        sessions.calls.sweep(idle=60, min_age=0)
 
         job = sessions.pin(name, pinned=False)
         assert job.status == "expired"
@@ -175,27 +177,27 @@ def test_a_spared_job_waits_for_the_next_sweep(parent, store):
         for name in (first, second):
             age(sessions, name, 120)
 
-        assert sessions.sweep(idle=60, min_age=0, spare=[first]) == [second]
+        assert sessions.calls.sweep(idle=60, min_age=0, spare=[first]) == [second]
         assert first in store.sessions()
         jobs = {job.name: job for job in sessions.list()}
         assert jobs[first].status != "expired"
         assert jobs[first].pinned is False
 
-        assert sessions.sweep(idle=60, min_age=0) == [first]
+        assert sessions.calls.sweep(idle=60, min_age=0) == [first]
 
 
-def test_spare_takes_a_name_as_the_agent_gave_it(parent, store):
-    """A job is spared by any spelling a verb takes: the name the agent
-    asked with as well as the scoped one, one name as well as a list,
-    and a name no job has is ignored."""
+def test_spare_names_children_in_full(parent, store):
+    """The table knows its children by their full names, as
+    ``store.sessions()`` lists them: one name as well as a list, and a
+    name no child has is ignored."""
     with Sessions(parent, Scripted(store), inbox=Inbox()) as sessions:
         name = sessions.ask("write notes", name="backend", wait=True).branch
         assert name == "analyst.backend"
         age(sessions, name, 120)
 
-        assert sessions.sweep(idle=60, min_age=0, spare=["backend", "nobody"]) == []
-        assert sessions.sweep(idle=60, min_age=0, spare="backend") == []
-        assert sessions.sweep(idle=60, min_age=0) == [name]
+        assert sessions.calls.sweep(idle=60, min_age=0, spare=[name, "nobody"]) == []
+        assert sessions.calls.sweep(idle=60, min_age=0, spare=name) == []
+        assert sessions.calls.sweep(idle=60, min_age=0) == [name]
 
 
 def test_resuming_an_expired_job_is_refused(parent, store):
@@ -204,7 +206,7 @@ def test_resuming_an_expired_job_is_refused(parent, store):
     with Sessions(parent, Scripted(store), inbox=Inbox()) as sessions:
         name = sessions.ask("write notes", wait=True).branch
         age(sessions, name, 120)
-        sessions.sweep(idle=60, min_age=0)
+        sessions.calls.sweep(idle=60, min_age=0)
 
         with pytest.raises(BranchExpired, match="nothing to resume"):
             sessions.ask("more notes", resume=name)
@@ -217,7 +219,7 @@ def test_base_still_answers_for_an_expired_job(parent, store):
         name = sessions.ask("write notes", wait=True).branch
         base = sessions.base(name)
         age(sessions, name, 120)
-        sessions.sweep(idle=60, min_age=0)
+        sessions.calls.sweep(idle=60, min_age=0)
 
         assert sessions.base(name) == base
 
@@ -230,7 +232,7 @@ def test_the_sweep_returns_every_name_it_took_sorted(parent, store):
         for name in (first, second):
             age(sessions, name, 120)
 
-        assert sessions.sweep(idle=60, min_age=0) == sorted([first, second])
+        assert sessions.calls.sweep(idle=60, min_age=0) == sorted([first, second])
         assert third in store.sessions()
 
 
@@ -240,8 +242,8 @@ def test_a_helper_without_a_store_cannot_sweep():
     ws = Workspace(KvgitProvider.open(None, session="solo"))
     try:
         with Sessions(ws, Scripted(None), inbox=Inbox()) as sessions:
-            with pytest.raises(SessionsError, match="not opened from a store"):
-                sessions.sweep(idle=0)
+            with pytest.raises(ValueError, match="without store="):
+                sessions.calls.sweep(idle=0)
     finally:
         ws.close()
 
@@ -259,7 +261,7 @@ def test_a_delegates_own_delegate_is_not_the_parents_to_sweep(parent, store):
         beside.close()
 
         age(sessions, name, 120)
-        assert sessions.sweep(idle=60, min_age=0) == [name]
+        assert sessions.calls.sweep(idle=60, min_age=0) == [name]
 
         assert name not in store.sessions()
         assert f"{name}.finch" in store.sessions()
@@ -270,10 +272,10 @@ def test_a_second_sweep_leaves_an_expired_job_alone(parent, store):
     with Sessions(parent, Scripted(store), inbox=Inbox()) as sessions:
         name = sessions.ask("write notes", wait=True).branch
         age(sessions, name, 120)
-        assert sessions.sweep(idle=60, min_age=0) == [name]
+        assert sessions.calls.sweep(idle=60, min_age=0) == [name]
 
         age(sessions, name, 120)
-        assert sessions.sweep(idle=60, min_age=0) == []
+        assert sessions.calls.sweep(idle=60, min_age=0) == []
 
 
 def test_the_tool_surface_reads_an_expired_job(parent, store):
@@ -282,9 +284,58 @@ def test_the_tool_surface_reads_an_expired_job(parent, store):
     with Sessions(parent, Scripted(store), inbox=Inbox()) as sessions:
         name = sessions.ask("write notes", wait=True).branch
         age(sessions, name, 120)
-        sessions.sweep(idle=60, min_age=0)
+        sessions.calls.sweep(idle=60, min_age=0)
 
         assert "expired" in render_jobs(sessions.list())
         text = run_action(sessions, "result", name=name)
         assert "expired" in text and "sessions ask" in text
         assert "Traceback" not in text
+
+
+def test_one_sweep_takes_a_held_calls_session_and_an_idle_delegate(parent, store):
+    """Calls and delegates share the table, so one sweep covers both:
+    the scratch session a held call left, once the call has been over
+    for ``idle`` seconds, and an idle delegate's branch."""
+    with Sessions(parent, Scripted(store), inbox=Inbox()) as sessions:
+        name = sessions.ask("write notes", wait=True).branch
+        age(sessions, name, 120)
+        held = store.fork("analyst", "analyst.call-t9")
+        held.close()
+        then = time.time() - 120
+
+        def plant(rows, read):
+            rows.calls["t9"] = Call(
+                id="t9",
+                tool="run_python",
+                summary="print(1)",
+                state="held",
+                started=then,
+                finished=then,
+                fork="analyst.call-t9",
+            )
+            return None, {}, set()
+
+        sessions.calls.records.change(plant)
+
+        assert sessions.calls.sweep(idle=60, min_age=0) == sorted(
+            [name, "analyst.call-t9"]
+        )
+        assert "analyst.call-t9" not in store.sessions()
+        assert sessions.calls.get("t9").fork is None
+        assert name not in store.sessions()
+
+
+def test_a_delegate_whose_runner_still_holds_it_is_not_swept(parent, store):
+    """A run's row can read finished while its runner is still letting
+    go of the branch: the table's live handle says so, and the sweep
+    leaves it."""
+    with Sessions(parent, Scripted(store), inbox=Inbox()) as sessions:
+        name = sessions.ask("write notes", wait=True).branch
+        age(sessions, name, 120)
+        row = sessions.calls.records.rows().latest(name)
+        live = sessions.calls.adopt(row.id, lambda: None)
+        try:
+            assert sessions.calls.sweep(idle=60, min_age=0) == []
+        finally:
+            live.forget()
+        assert sessions.calls.sweep(idle=60, min_age=0) == [name]

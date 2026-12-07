@@ -197,7 +197,7 @@ ws-ps out ID                 the result read for a call
   note in its shared inbox that names the scratch session holding the
   call's work. Reading changes nothing: `calls()`, `get()`, `output()`
   and `ws-ps`'s listing show a dead process's call as running until a
-  reconcile finds it. A table reconciles when it starts a call, kills or
+  reconcile finds it (`ws-ps` adds how long it has gone without a beat). A table reconciles when it starts a call, kills or
   waits for one, sweeps, and on its watcher's beat; a host calls
   `table.reconcile()` to hear about calls nobody here runs (opening a
   session after a restart, say). A forked call
@@ -223,12 +223,15 @@ ws-ps out ID                 the result read for a call
   quiet cancel selects: a running one is killed and puts no note when
   it ends, a finished one's note is withdrawn if still pending (from
   the table's inbox; the toolset hands its own to the table it makes),
-  and the row is marked `quiet`, which no reconcile tells of. A cancel
+  and the row is marked `quiet`, which no reconcile tells of and
+  `ws-ps` does not list. A cancel
   that isn't quiet leaves a detached call's end note to say it was
   stopped.
 - The newest `keep` (100) finished calls are kept, and every call whose
-  work is on a scratch session (`held`, `lost`) until `sweep` deletes
-  that session.
+  work is on a scratch session (`held`, `lost`) until `sweep(idle=)`
+  deletes that session, `idle` seconds after the call ended. The same
+  sweep retires idle delegates' branches
+  ([sessions.md](../sessions.md#retention-an-idle-ttl-the-embedder-sweeps)).
 
 **`test_app` as a call.** With `calls="fork"` and `apps` an
 `AppRuntime` over the workspace, a `test_app` run takes a fork as the
@@ -361,7 +364,9 @@ table.cancel(*, scopes=(), runs=(), quiet=False) -> list[str]
                                         # stop turn attempts' or runs' calls, refuse
                                         # later starts in them; quiet: unsay them
 table.wait(id, timeout=None) -> Call    # still .running if it did not end in time
-table.sweep(*, older_than=3600.0) -> list[str]   # delete held and lost calls' sessions
+table.sweep(*, idle, spare=(), min_age=3600) -> list[str]
+                                        # delete held and lost calls' sessions and
+                                        # idle, unpinned delegates' branches
 table.attach(ws)                        # the table ws's ws-ps reads (the toolset does this)
 table.start(tool, command, *, fork=None, scope=None, run=None) -> LiveCall
                                         # record a call your own

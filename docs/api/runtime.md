@@ -170,7 +170,7 @@ without asking which rung each is on.
 Nothing calls it for you. An expiry checked when the next request
 arrives would fire only under traffic, and the memory worth reclaiming
 is the memory held while nothing is happening, so the embedder
-schedules it on the timer it already runs for `sessions.sweep` and
+schedules it on the timer it already runs for the call table's `sweep` and
 `store.clean`. A worker's exit may take a moment, so an event-loop host
 reaps from a thread:
 

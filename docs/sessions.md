@@ -28,15 +28,14 @@ sessions = Sessions(ws, runner, *, inbox, budget=None, max_workers=4, chain=(), 
 sessions.ask(task, *, name=None, paths=None, inherit=None,
              fork_from=None, resume=None, wait=False, budget=None,
              runner=None) -> Job | Answer
-sessions.list() -> list[Job]
+sessions.list() -> list[Job]         # a read; a dead process's run shows running until a reconcile
 sessions.result(name) -> Answer      # a read; JobRunning while it runs
 sessions.cancel(name) -> Job        # stops the run: its answer discarded, a note says so
 sessions.pin(name, *, pinned=True) -> Job  # out of the retention sweep; pinned=False puts it back
 sessions.base(name) -> str | None    # the commit it was forked from
-sessions.sweep(idle, *, min_age=3600, spare=()) -> list[str]   # the branches it took
 sessions.close()                     # joins the workers (a second close waits for the first); the branches stay
 sessions.closed -> bool              # close() has begun; a wait on it ends at once
-sessions.calls -> CallTable          # where its jobs' runs are kept (below)
+sessions.calls -> CallTable          # where its jobs' runs are kept (below); .sweep(idle=) retires them
 sessions.inbox -> Inbox              # where its answers come back as notes (below)
 Sessions.of(ws) -> Sessions | None   # the helper open over ws, the latest built
 
@@ -345,23 +344,29 @@ in-memory inbox of the server's own, and the agent reads them with
 ### Retention: an idle TTL the embedder sweeps
 
 A delegate leaves a branch behind, and a delegating session accumulates
-them. `sessions.sweep(idle)` deletes the branch of every job that has
-finished, is held by no run, is not pinned, has been idle
-for `idle` seconds, and does not have its answer's note in a turn's
-hands (delivered and not yet settled):
+them. The call table's sweep, `sessions.calls.sweep(idle=)`, deletes
+the branch of every job that has finished, is held by no run (anywhere
+on a shared table, or here until its runner lets go), is not pinned,
+has been idle for `idle` seconds, and does not have its answer's note
+in a turn's hands (delivered and not yet settled):
 
 ```python
-sessions.sweep(idle=24 * 3600)        # beside store.clean(), on a timer
+sessions.calls.sweep(idle=24 * 3600)   # beside store.clean(), on a timer
 ```
 
-It returns the names it took, sorted; `min_age` is `store.delete`'s
+The same sweep deletes the scratch session a `held` or `lost` call
+left, once the call has been over for `idle` seconds
+([adapters.md](api/adapters.md#the-shared-toolset-nontaineradapterstools)):
+calls and delegates share the table, so one sweep retires both. It
+returns the sessions it took, sorted; `min_age` is `store.delete`'s
 grace period for the orphan commits a deleted branch leaves behind.
 
-`spare` names jobs this sweep leaves alone, spelled as any verb takes a
-job's name. It is for retention rules of the embedder's own (a
-delegate whose own delegates are still in use, say), where a pin
-would outlast the reason: a pin stays until `pin(name, pinned=False)`
-takes it back, and on a shared table it survives restarts.
+`spare` names children this sweep leaves alone, by their full names
+(`analyst.backend`, as `store.sessions()` lists them). It is for
+retention rules of the embedder's own (a delegate whose own delegates
+are still in use, say), where a pin would outlast the reason: a pin
+stays until `pin(name, pinned=False)` takes it back, and on a shared
+table it survives restarts.
 
 It is a verb the embedder **schedules** — the `reap_idle` pattern —
 and nothing calls it on the way past: an `ask` or a `list` that swept
@@ -412,7 +417,7 @@ Job(name, task, status, ref, started, finished, touched, changed, pinned,
 #         process stopped; shared table only) | expired (its branch was
 #         swept)
 # touched: when the task was given or last pinned or un-pinned — with
-#         the run's end, what sweep() measures
+#         the run's end, what the sweep measures
 # call: the latest run's row id in the call table
 # origin: (the fork point as spelled, its commit) — None when the
 #         child was forked from the asking session
@@ -495,7 +500,7 @@ sessions = Sessions(
 A helper built later, in this process or another, then finds the same
 jobs and answers, and the answers' notes in the shared inbox: an
 answer a turn has heard stays heard, across restarts and across every
-helper on the table. `sweep` takes what the table records, and
+helper on the table. The sweep takes what the table records, and
 deleting the session deletes its table.
 
 **Leases.** Once two processes see one job, neither can tell a run in
@@ -504,6 +509,8 @@ run holds a lease, as every call there does: its row names the table
 running it and carries a beat that table renews every `beat_every`
 seconds. A run whose lease has gone `orphan_after` seconds without a
 beat is lost, and so is its job: the first table to reconcile
+(`table.reconcile()`, which an ask, a cancel and a wait run, as does
+the beat of a table running calls; `list()` is a read and does not)
 marks it so and tells the session in a note (an answer with status
 `failed`, provenance `{"lost": True, ...}`), once, however many
 helpers notice. The branch holds whatever the run got done, and
@@ -561,7 +568,7 @@ arrives as it would have without the wait
 `ask` takes `fork_from` and `resume` as the host verb does, and a
 listing marks where a child came from when it was not forked here; a
 job whose branch the retention sweep has taken lists as `expired`, and
-`result` on one reads as a refusal naming the way forward. `sweep`
+`result` on one reads as a refusal naming the way forward. The sweep
 itself is not an action: retention is the embedder's schedule, not
 something a model decides mid-turn. The
 word is `fork_from` rather than `from` because a JSON argument's name

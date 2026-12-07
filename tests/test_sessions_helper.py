@@ -2050,7 +2050,7 @@ def test_an_expired_jobs_note_is_taken_back(parent, store):
         job = sessions.ask("go")
         landed(sessions, job.name)
         age(sessions, job.name, 120)
-        assert sessions.sweep(idle=60, min_age=0) == [job.name]
+        assert sessions.calls.sweep(idle=60, min_age=0) == [job.name]
         assert answers(sessions) == []
 
 
