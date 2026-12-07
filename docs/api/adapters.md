@@ -499,12 +499,10 @@ tool answers next.
 from a runner is made with `Sessions(..., inbox=tk.inbox)`, so each
 answer becomes a `mechanism` note in `tk.inbox` the moment it lands and
 goes out with the next tool result: mid-turn, not on the next one. A
-`Sessions` you build yourself gets the same delivery by passing
-`inbox=tk.inbox`. One built without an inbox still delivers: at each
-tool result the delivery hook takes its landed answers
-(`Sessions.take()`) as notes. Either way the `sessions` tool's
-`result` action reads an answer on demand, and no answer is handed over
-twice.
+`Sessions` you build yourself needs an inbox: pass `inbox=tk.inbox`
+for the same delivery. The `sessions` tool's `result` action reads an
+answer on demand, and takes back its note while it is pending, so the
+model doesn't read the answer twice.
 
 **Notes with images** (a detached `test_app` run's captures) reach the
 model on the notes' message. The hook puts them on the tool result

@@ -1015,16 +1015,9 @@ class WorkspaceTools(Toolkit):
 
     def _collect(self) -> "list[Note]":
         """Everything to deliver with this tool result: the queued
-        notes, which hold the delegate answers of a helper the toolkit
-        built (it puts them in ``tk.inbox`` as they land), then those of a
-        helper built without an inbox
-        (:func:`~nontainer.sessions.answer_notes`)."""
-        notes = self.inbox.drain()
-        if self.sessions is None:
-            return notes
-        from ..sessions import answer_notes
-
-        return notes + answer_notes(self.sessions, self.inbox)
+        notes, delegate answers among them (a helper puts them in its
+        inbox as they land)."""
+        return self.inbox.drain()
 
     def _with_notes(self, result: Any, notes: "list[Note]") -> Any:
         """The tool's result with the rendered notes appended, keeping

@@ -23,17 +23,13 @@ primitives.
 ```python
 from nontainer.sessions import Sessions
 
-sessions = Sessions(ws, runner, *, budget=None, max_workers=4, chain=(), on_answer=None, loop=None,
-                    ledger=None, beat_every=30, orphan_after=300, inbox=None)
+sessions = Sessions(ws, runner, *, inbox, budget=None, max_workers=4, chain=(), loop=None,
+                    ledger=None, beat_every=30, orphan_after=300)
 sessions.ask(task, *, name=None, paths=None, inherit=None,
              fork_from=None, resume=None, wait=False, budget=None,
              runner=None) -> Job | Answer
 sessions.list() -> list[Job]
-sessions.result(name) -> Answer      # JobRunning while it runs
-sessions.take() -> list[tuple[str, Answer]]   # every answer not yet collected
-sessions.outstanding() -> list[str]  # running, or answered and not yet collected
-sessions.wait(timeout=None) -> list[str]   # blocks until an answer is waiting or none runs
-sessions.on_answer = fn              # fn(name, answer), once per recorded answer
+sessions.result(name) -> Answer      # a read; JobRunning while it runs
 sessions.cancel(name) -> Job        # the answer is discarded (an unheard earlier one is kept); an async run is stopped
 sessions.keep(name, *, kept=True) -> Job   # out of the retention sweep; kept=False puts it back
 sessions.base(name) -> str | None    # the commit it was forked from
@@ -41,13 +37,11 @@ sessions.sweep(idle, *, min_age=3600, spare=()) -> list[str]   # the branches it
 sessions.close()                     # joins the workers (a second close waits for the first); the branches stay
 sessions.closed -> bool              # close() has begun; a wait on it ends at once
 sessions.ledger -> LedgerStore       # where its jobs are kept (below)
-sessions.inbox -> Inbox | None       # where its answers land as notes (below)
+sessions.inbox -> Inbox              # where its answers come back as notes (below)
 Sessions.of(ws) -> Sessions | None   # the helper open over ws, the latest built
 
 # from a coroutine
 await sessions.aask(task, *, wait=False, ...) -> Job | Answer
-await sessions.await_ready(timeout=None) -> list[str]    # wait(), awaited
-async for name, answer in sessions.answers(): ...        # each answer as it lands, once
 await sessions.aclose()
 ```
 
@@ -240,7 +234,7 @@ waits for the job to stop running, through the run a carried ask
 starts.
 
 **A job goes on until its answer is heard.** A resume of a job whose
-answer has not been heard (not collected, its note not yet delivered)
+answer has not been heard (its note not yet delivered)
 does not discard that answer: the job's first task stays, the new task
 is recorded as a `carried` ask, and the answer is kept as a prior that
 the job's next answer carries, oldest first, each under a line saying
@@ -252,8 +246,8 @@ ask reached a run, just missed one, or found it answered, so no resume
 may lose an answer it has not seen. A resume after the answer was heard
 starts a new job on the child, as before. Cancelling a job that carries
 unheard answers keeps them as the cancelled job's answer, followed by
-what was left unanswered (`Job.answer_kept` says so): `result()`,
-`take()` and the inbox hand it over, and the cancel action returns it.
+what was left unanswered (`Job.answer_kept` says so): it comes back as
+a note, `result()` reads it, and the cancel action returns it.
 
 `Job.asks` keeps the follow-ups in the order they were recorded, each
 with what became of it (`sent`, then `read`, `carried` or
@@ -295,99 +289,65 @@ staged, no inherited merge context, for `inherit="full"` as much as
 what it inherited never reads as its work and `ws-git add -A` takes
 only what it changed.
 
-Delivery is **pull** at its simplest: `ask` on one turn, `result` on a
-later one. How a parent learns a delegate finished — a dot in a rail, a
-note on its next tool result — is the embedder's, through `take()`, the
-hooks below, or an inbox the answers land in as notes (below). `cancel`
+An answer comes back as a **note** in the parent's inbox (below): a tool
+result delivers it mid-turn, and a woken turn opens with it. `result`
+reads an answer on demand, and `ask(wait=True)` hands it back as the
+tool result. What else a host shows (a dot in a rail, say) it reads
+off the same note. `cancel`
 means the answer will be discarded and the branch left as it is;
 nothing the helper does writes to the child's branch, so there is
 nothing to undo. A job that has already answered comes back unchanged.
 The one answer a cancel keeps is an earlier one the parent never heard
 (see [Asking a delegate that is still working](#asking-a-delegate-that-is-still-working)).
 
-`take()` is the collection point for an embedder that pushes: every
-answer that has landed and has not been collected, in landing order.
-It touches each job exactly as `result` does and marks it collected,
-and the two share that one mark — an embedder that reads answers
-between turns and takes them mid-turn never hands the same answer over
-twice. A cancelled job appears only with an earlier answer it kept
-(`Job.answer_kept`), since its own answer was discarded, and an expired
-one drops out with its branch; a delegate asked again
-(`resume`) lands a new answer and appears again.
-
-The helper says when an answer lands; what the parent does about it
-is the embedder's. Ways to hear it, none of them polling:
-
-- **`on_answer(name, answer)`** is called once for every answer that is
-  recorded, on the thread that landed it (the worker that ran a
-  synchronous job, a landing thread for an async one), after the job has
-  settled: the answer is collectable, the branch is free for a
-  `resume`, and the child handle is closed. An orphan's report (below)
-  is told by the helper that found it, on the thread of the verb that
-  did. An answer a `resume` has
-  replaced by then is still reported, since it was recorded. A
-  cancelled job's answer is discarded rather than recorded, so it calls
-  nothing, unless the job kept an earlier answer the parent had not
-  heard: that one is reported as the cancel records it. A hook that
-  raises is logged without touching the job. It is the place to start
-  the parent's next turn when nobody is talking to it.
-- **`wait(timeout=None)`** blocks until an answer is waiting to be
-  collected, or until no job is running, and returns the names with an
-  answer waiting. It collects nothing. An empty list means there was
-  nothing to wait for, the timeout passed, or the helper closed.
-- **From a coroutine**, `await sessions.await_ready()` is `wait()`
-  awaited, and `async for name, answer in sessions.answers()` yields
-  each answer as it lands, collecting it as `take()` does, until the
-  helper closes.
-
-**Waiting from agent code is safe.** A `run_python` call holds the
-parent's workspace lock while it runs. Landing an answer reads only
-committed history, through the child's handle, and never takes that
-lock, so code that asks a delegate and waits for it (`wait=True`, or
-`wait()` then `result()`) gets the answer, on every rung.
-
-`outstanding()` lists the jobs not yet heard the end of: still running,
-or answered and not collected.
-
-**Answers as inbox notes.** `Sessions(..., inbox=inbox)` puts every
-answer into the parent's [inbox](api/inbox.md) the moment it lands, as
-a `mechanism` note (the delegation mechanism speaking, not the person
-the agent works for) labelled `delegate <child>`, carrying the `Answer`,
+**Answers come back as inbox notes.** The helper needs the parent's
+[inbox](api/inbox.md) (`Sessions(..., inbox=ws.inbox())`, or the
+`Inbox()` the harness hands its turns), and puts every answer into it
+the moment it lands, as a `mechanism` note (the delegation mechanism
+speaking, not the person the agent works for) labelled
+`delegate <child>`, carrying the `Answer` (`note.job`, `note.answer`),
 under the id `answer:<child>:<run>` (a digest of the two when that is
-too long for a note id).
-Delivery is then the inbox's: a tool result drains it (mid-turn rather
-than on the next turn), a woken turn opens with it (`turn.opening()`),
-and the turn's end settles it. An orphan's report arrives the same way.
+too long for a note id). Delivery is then the inbox's: a tool result
+drains it (mid-turn rather than on the next turn), a woken turn opens
+with it (`turn.opening()`), and the turn's end settles it. A failure,
+an orphan's report (below) and the earlier answer a cancel keeps arrive
+the same way; a cancelled job's own answer is discarded and puts no
+note. To hear an answer land outside a turn, wait on the inbox
+(`inbox.wait()`, `await inbox.await_pending()`).
 
-The note's state is then whether the answer has reached the parent:
-`wait()` and `take()` see an answer whose note is still pending,
-`outstanding()` one whose note is pending or delivered and not yet
-settled. `take()` and `result()` withdraw a note still pending, so an
-answer is never handed over twice; a sweep withdraws the note of the
-answer it discards, and a resume that carries an unheard answer
-withdraws its note once the answer is kept. The answer is recorded first and
-noted second, since the ledger and the inbox are two stores; a put a
-crash cuts off is made again by the next verb, and the id makes it
-idempotent. On a shared ledger the inbox must be shared too
+`result(name)` is a read: it changes nothing, the note included. The
+agent's `sessions result` and an `ask` that waited hand the answer to
+the model themselves, so they withdraw its note while it is pending;
+one already delivered is the turn's, and stays. A sweep withdraws the
+note of the answer it discards, and a resume that carries an unheard
+answer withdraws its note once the answer is kept. The answer is
+recorded first and noted second, since the ledger and the inbox are two
+stores; a put a crash cuts off is made again by the next verb, and the
+id makes it idempotent. On a shared ledger the inbox must be shared too
 (`store.inbox(ws.session)`), or answers another process records would
 go to an inbox this one cannot see: the helper refuses an in-memory one
 there with `SessionsError`, as it does an inbox or a ledger that
 belongs to another session.
 
-The agno toolkit builds its helper this way, with `tk.inbox`; a helper
-passed to it built without an inbox is delivered through `take()` at
-each tool result instead. A harness on the turn API with such a helper
-does the same with a source: `ws.turn(run_id, inbox=inbox,
-sources=[lambda inbox: answer_notes(sessions, inbox)])`.
-`answer_notes` has nothing for a helper with an inbox.
+**Waiting from agent code is safe.** A `run_python` call holds the
+parent's workspace lock while it runs. Landing an answer reads only
+committed history, through the child's handle, and never takes that
+lock, so code that asks a delegate and waits for it (`wait=True`, or
+waiting on the inbox and then `result()`) gets the answer, on every
+rung.
+
+The agno toolkit builds its helper with `tk.inbox`. An MCP server has
+no turn to deliver a note, so the helper it builds puts answers in an
+in-memory inbox of the server's own, and the agent reads them with
+`sessions result`.
 
 ### Retention: an idle TTL the embedder sweeps
 
 A delegate leaves a branch behind, and a delegating session accumulates
 them. `sessions.sweep(idle)` deletes the branch of every job that has
-finished, is held by no run, was not `keep`-flagged, has gone
-untouched for `idle` seconds, and, with an inbox, does not have its
-answer's note in a turn's hands (delivered and not yet settled):
+finished, is held by no run, was not `keep`-flagged, has been idle
+for `idle` seconds, and does not have its answer's note in a turn's
+hands (delivered and not yet settled):
 
 ```python
 sessions.sweep(idle=24 * 3600)        # beside store.clean(), on a timer
@@ -407,12 +367,10 @@ and nothing calls it on the way past: an `ask` or a `list` that swept
 would make one delegate's retention depend on how often another is
 asked for.
 
-`Job.touched` is what it measures: when the caller last dealt with the
-job, set when the task is given and moved forward by `result` and
-`take()` (**touch on read**), by its answer's inbox note settling, and
-by `keep` either way. A delegate whose answer is read every turn is
-in use, however long ago its run ended — which is what an age measured
-from `finished` would get wrong.
+Idleness runs from the latest of `Job.touched` (set when the task is
+given, and moved forward by `keep` either way) and the end of the job's
+last run. Reading the answer changes nothing, since reads are pure: a
+delegate still in use is one that is asked again, or kept.
 
 The job's row survives its branch. Its status becomes `expired`, it
 keeps the time its run finished, and its answer is dropped, since what
@@ -451,14 +409,15 @@ Job(name, task, status, ref, started, finished, touched, changed, kept,
 # status: nontainer.JobStatus — running | answered | declined | capped
 #         | cancelled | failed | orphaned (its run's process stopped;
 #         shared ledger only) | expired (its branch was swept)
-# touched: when the caller last dealt with it — what sweep() measures
+# touched: when the task was given or last kept — with the run's end,
+#         what sweep() measures
 # origin: (the fork point as spelled, its commit) — None when the
 #         child was forked from the asking session
 # task: the task the job started with; asks: every follow-up since,
 #         Ask(id, task, state, asked, run), state sent | read | carried
 #         | unanswered (see "Asking a delegate that is still working")
 # answer_kept: a cancelled job kept an earlier answer the caller had
-#         not heard, collected as any answer is
+#         not heard, which comes back as any answer does
 
 Answer(text, status, ref, branch, changed, artifacts, provenance, uncommitted)
 # status: nontainer.AnswerStatus — answered | declined | capped |
@@ -495,12 +454,14 @@ beside its branches and outside every one, like a [shared
 inbox](api/inbox.md#a-shared-inbox):
 
 ```python
-sessions = Sessions(ws, runner, ledger=store.ledger(ws.session))
+sessions = Sessions(
+    ws, runner, ledger=store.ledger(ws.session), inbox=store.inbox(ws.session)
+)
 ```
 
 A helper built later, in this process or another, then finds the same
-jobs, answers and collection state: an answer `take()` or `result()`
-collected once stays collected, across restarts and across every
+jobs and answers, and the answers' notes in the shared inbox: an
+answer a turn has heard stays heard, across restarts and across every
 helper on the ledger. `sweep` takes what the ledger records, and
 deleting the session deletes its ledger.
 
@@ -511,8 +472,8 @@ beat it renews every `beat_every` seconds. A `running` job whose lease
 has gone `orphan_after` seconds without a beat is **orphaned**: the
 first helper to notice marks it so and records an answer saying what
 happened (status `failed`, provenance `{"orphaned": True, ...}`), which
-arrives as any answer does (`on_answer`, `take`, `answer_notes`, an
-inbox note), once, however many helpers notice. The branch holds
+arrives as any answer does, as a note, once, however many helpers
+notice. The branch holds
 whatever the run got done, and `ask(resume=name)` gives it a new turn
 there; nothing replays the lost run. A helper never orphans its own
 runs. A child whose run another helper holds takes no new run until

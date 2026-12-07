@@ -3,16 +3,24 @@
 A runner whose ``run`` is ``async def`` runs on the embedder's event
 loop rather than a worker thread: ``max_workers`` bounds the runs in
 flight, landing runs on a thread, and a cancel stops the run. From a
-coroutine, ``aask`` asks, ``await_ready`` waits, and ``answers`` yields
-each answer as it lands, once.
+coroutine, ``aask`` asks; an answer comes back as a note in the helper's
+inbox, which ``inbox.await_pending`` waits for.
 """
 
 import asyncio
 import threading
 
 import pytest
+from delegate_notes import (
+    after_recording,
+    aheard,
+    answered,
+    answers,
+    hold_after_recording,
+)
 
 from nontainer import Answer, SessionsError, Store
+from nontainer.inbox import Inbox
 from nontainer.sessions import Sessions
 from nontainer.wsgit import register_wsgit
 
@@ -84,7 +92,7 @@ def test_an_async_runner_runs_on_the_loop_and_aask_awaits_its_answer(parent, sto
     runner = Writing(store)
 
     async def main():
-        sessions = Sessions(parent, runner)
+        sessions = Sessions(parent, runner, inbox=Inbox())
         try:
             answer = await sessions.aask("api.py", wait=True)
             assert isinstance(answer, Answer) and answer.text == "did api.py"
@@ -99,20 +107,16 @@ def test_an_async_runner_runs_on_the_loop_and_aask_awaits_its_answer(parent, sto
 def test_aask_returns_once_its_run_is_over_and_a_close_on_the_loop_finds_none(
     parent, store, monkeypatch
 ):
-    """A run records its answer and then still has to end: tell
-    ``on_answer`` and give up its branch. An awaited ask that returned
-    in that gap left the run in flight, and leaving a ``with`` block on
-    the loop (a plain close) then refused. Here ``on_answer`` holds the
-    gap open while the waiter polls the ledger many times."""
+    """A run records its answer and then still has to end and give up
+    its branch. An awaited ask that returned in that gap left the run in
+    flight, and leaving a ``with`` block on the loop (a plain close)
+    then refused. Here the gap is held open while the waiter polls the
+    ledger many times."""
     monkeypatch.setattr("nontainer.sessions.POLL", 0.01)
-    entered, release = threading.Event(), threading.Event()
-
-    def on_answer(name, answer):
-        entered.set()
-        release.wait(10)
+    entered, release = hold_after_recording(monkeypatch)
 
     async def main():
-        with Sessions(parent, Writing(store), on_answer=on_answer) as sessions:
+        with Sessions(parent, Writing(store), inbox=Inbox()) as sessions:
             ask = asyncio.ensure_future(sessions.aask("api.py", wait=True))
             try:
                 assert await asyncio.to_thread(entered.wait, 10)
@@ -130,18 +134,16 @@ def test_max_workers_bounds_the_runs_in_flight(parent, store):
     async def main():
         gate = asyncio.Event()
         runner = Writing(store, gate)
-        sessions = Sessions(parent, runner, max_workers=2)
+        sessions = Sessions(parent, runner, max_workers=2, inbox=Inbox())
         try:
             for name in ("a.py", "b.py", "c.py"):
                 await sessions.aask(name)
             await asyncio.sleep(0.2)
             assert runner.running == 2
             gate.set()
-            seen = []
-            async for name, answer in sessions.answers():
-                seen.append(answer.text)
-                if len(seen) == 3:
-                    break
+            while len(answered(sessions)) < 3:
+                await sessions.inbox.await_pending(timeout=0.05)
+            seen = [answer.text for _, answer in answers(sessions)]
             assert sorted(seen) == ["did a.py", "did b.py", "did c.py"]
             assert runner.most == 2
         finally:
@@ -150,47 +152,32 @@ def test_max_workers_bounds_the_runs_in_flight(parent, store):
     asyncio.run(main())
 
 
-def test_answers_hands_each_answer_over_once(parent, store):
+def test_an_async_runs_answer_comes_back_as_a_note(parent, store):
     async def main():
-        sessions = Sessions(parent, Writing(store))
+        sessions = Sessions(parent, Writing(store), inbox=Inbox())
         try:
             job = await sessions.aask("api.py")
-            async for name, answer in sessions.answers():
-                assert (name, answer.text) == (job.name, "did api.py")
-                break
-            assert sessions.take() == []
-            assert sessions.outstanding() == []
+            assert await aheard(sessions) == [job.name]
+            assert [(n, a.text) for n, a in answers(sessions)] == [
+                (job.name, "did api.py")
+            ]
+            assert answers(sessions) == []
+            assert sessions._outstanding() == []
         finally:
             await sessions.aclose()
 
     asyncio.run(main())
 
 
-def test_answers_ends_when_the_helper_closes(parent, store):
-    async def main():
-        sessions = Sessions(parent, Writing(store))
-
-        async def drain():
-            return [pair async for pair in sessions.answers()]
-
-        draining = asyncio.create_task(drain())
-        await asyncio.sleep(0.05)
-        await sessions.aclose()
-        assert await asyncio.wait_for(draining, 5) == []
-
-    asyncio.run(main())
-
-
-def test_await_ready_is_wait_from_a_coroutine(parent, store):
+def test_a_coroutine_awaits_the_answers_note(parent, store):
     async def main():
         gate = asyncio.Event()
-        sessions = Sessions(parent, Writing(store, gate))
+        sessions = Sessions(parent, Writing(store, gate), inbox=Inbox())
         try:
-            assert await sessions.await_ready() == []  # nothing to wait for
             job = await sessions.aask("api.py")
-            assert await sessions.await_ready(timeout=0.1) == []  # timed out
+            assert await aheard(sessions, timeout=0.1) == []  # timed out
             gate.set()
-            assert await sessions.await_ready(timeout=5) == [job.name]
+            assert await aheard(sessions, timeout=5) == [job.name]
             assert sessions.result(job.name).text == "did api.py"
         finally:
             await sessions.aclose()
@@ -198,23 +185,10 @@ def test_await_ready_is_wait_from_a_coroutine(parent, store):
     asyncio.run(main())
 
 
-def test_await_ready_works_with_a_synchronous_runner(parent, store):
-    class Sync:
-        def run(self, session, task, *, budget=None):
-            return f"did {task}"
-
-    async def main():
-        with Sessions(parent, Sync()) as sessions:
-            job = sessions.ask("api.py")
-            assert await sessions.await_ready(timeout=5) == [job.name]
-
-    asyncio.run(main())
-
-
 def test_cancel_stops_an_async_run_and_frees_the_branch(parent, store):
     async def main():
         runner = Writing(store, asyncio.Event())  # never opens
-        sessions = Sessions(parent, runner)
+        sessions = Sessions(parent, runner, inbox=Inbox())
         try:
             job = await sessions.aask("api.py")
             await asyncio.sleep(0.05)
@@ -226,7 +200,7 @@ def test_cancel_stops_an_async_run_and_frees_the_branch(parent, store):
                 await asyncio.sleep(0.01)
             assert runner.stopped == ["api.py"]
             assert sessions.list()[0].status == "cancelled"
-            assert await sessions.await_ready(timeout=1) == []
+            assert await aheard(sessions, timeout=0.2) == []
             # the branch is free again for the child's next task
             runner.gate = None
             answer = await resume_when_free(sessions, job.name, "export.py")
@@ -240,7 +214,7 @@ def test_cancel_stops_an_async_run_and_frees_the_branch(parent, store):
 def test_a_cancel_before_the_run_starts_frees_its_branch(parent, store):
     async def main():
         gate = asyncio.Event()
-        sessions = Sessions(parent, Writing(store, gate), max_workers=1)
+        sessions = Sessions(parent, Writing(store, gate), max_workers=1, inbox=Inbox())
         try:
             first = await sessions.aask("a.py")
             second = await sessions.aask("b.py")  # waits for a slot
@@ -251,7 +225,7 @@ def test_a_cancel_before_the_run_starts_frees_its_branch(parent, store):
             # A run gives its slot back when its runner returns and lands
             # its answer a moment later on a thread, so with one slot the
             # c.py run can end before a.py's answer is recorded.
-            assert await sessions.await_ready(timeout=5) == [first.name]
+            assert await aheard(sessions, timeout=5) == [first.name]
             assert sessions.result(first.name).text == "did a.py"
         finally:
             await sessions.aclose()
@@ -265,7 +239,7 @@ def test_a_raising_async_runner_answers_failed(parent, store):
             raise RuntimeError("the model went away")
 
     async def main():
-        sessions = Sessions(parent, Raising())
+        sessions = Sessions(parent, Raising(), inbox=Inbox())
         try:
             answer = await sessions.aask("api.py", wait=True)
             assert answer.status == "failed" and "the model went away" in answer.text
@@ -277,7 +251,7 @@ def test_a_raising_async_runner_answers_failed(parent, store):
 
 def test_blocking_on_the_runners_own_loop_is_refused(parent, store):
     async def main():
-        sessions = Sessions(parent, Writing(store, asyncio.Event()))
+        sessions = Sessions(parent, Writing(store, asyncio.Event()), inbox=Inbox())
         try:
             with pytest.raises(SessionsError, match="aask"):
                 sessions.ask("api.py", wait=True)
@@ -293,7 +267,7 @@ def test_blocking_on_the_runners_own_loop_is_refused(parent, store):
 
 def test_an_async_runner_needs_a_loop(parent, store):
     with pytest.raises(SessionsError, match="event loop"):
-        Sessions(parent, Writing(store))
+        Sessions(parent, Writing(store), inbox=Inbox())
 
 
 def test_a_loop_in_another_thread_takes_asks_from_this_one(parent, store):
@@ -303,7 +277,7 @@ def test_a_loop_in_another_thread_takes_asks_from_this_one(parent, store):
     thread = threading.Thread(target=loop.run_forever, daemon=True)
     thread.start()
     try:
-        sessions = Sessions(parent, Writing(store), loop=loop)
+        sessions = Sessions(parent, Writing(store), loop=loop, inbox=Inbox())
         answer = sessions.ask("api.py", wait=True)
         assert answer.text == "did api.py"
         sessions.close()
@@ -313,20 +287,20 @@ def test_a_loop_in_another_thread_takes_asks_from_this_one(parent, store):
         loop.close()
 
 
-def test_a_cancel_stops_the_run_a_resume_just_started(parent, store):
+def test_a_cancel_stops_the_run_a_resume_just_started(parent, store, monkeypatch):
     """The branch is free as soon as an answer is recorded, before the
     run that recorded it has finished ending: a resume can start the
-    next run in that gap (here from ``on_answer``), and a cancel then
-    stops that new run, never the old one."""
+    next run in that gap, and a cancel then stops that new run, never
+    the old one."""
 
     async def main():
         runner = Writing(store)
         stopped = asyncio.Event()
         loop = asyncio.get_running_loop()
-        sessions = Sessions(parent, runner)
+        sessions = Sessions(parent, runner, inbox=Inbox())
         state = {}
 
-        def resume_and_cancel(name, answer):
+        def resume_and_cancel(helper, name):
             if state:
                 return
             runner.gate = asyncio.Event()  # the next run never finishes
@@ -334,7 +308,7 @@ def test_a_cancel_stops_the_run_a_resume_just_started(parent, store):
             sessions.cancel(name)
             loop.call_soon_threadsafe(stopped.set)
 
-        sessions.on_answer = resume_and_cancel
+        after_recording(monkeypatch, resume_and_cancel)
         try:
             first = await sessions.aask("api.py")
             await asyncio.wait_for(stopped.wait(), 5)
@@ -358,7 +332,7 @@ def test_an_ask_still_forking_when_aclose_runs_is_refused(parent, store):
 
     async def main():
         runner = Writing(store)
-        sessions = Sessions(parent, runner)
+        sessions = Sessions(parent, runner, inbox=Inbox())
         forking = threading.Event()
         proceed = threading.Event()
         fork = sessions._fork

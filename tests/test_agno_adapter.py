@@ -10,6 +10,7 @@ from nontainer.providers import KvgitProvider
 pytest.importorskip("agno")
 
 from nontainer.adapters.agno import WorkspaceTools  # noqa: E402
+from nontainer.inbox import Inbox
 
 
 def make_ws(**kwargs) -> Workspace:
@@ -353,7 +354,7 @@ def test_agno_sessions_tool_takes_a_prebuilt_helper(tmp_path):
         def run(self, session, task, *, budget=None):
             return "did it"
 
-    helper = Sessions(ws, Scripted())
+    helper = Sessions(ws, Scripted(), inbox=Inbox())
     tk = WorkspaceTools(ws, sessions=helper)
     try:
         assert tk.sessions is helper

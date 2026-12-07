@@ -8,6 +8,7 @@ import pytest
 
 from nontainer import PythonConfig, Store
 from nontainer.adapters.tools import Tool, ToolOutput, Toolset
+from nontainer.inbox import Inbox
 
 # a 1x1 transparent png
 PNG = base64.b64decode(
@@ -41,7 +42,7 @@ def test_the_set_follows_the_session(ws):
     ]
     assert "view_image" not in [t.name for t in Toolset(ws, vision=False).tools()]
     assert "run_python" not in [t.name for t in Toolset(ws, tools="terminal").tools()]
-    toolset = Toolset(ws, sessions=_Runner())
+    toolset = Toolset(ws, sessions=_Runner(), inbox=Inbox())
     assert [t.name for t in toolset.tools()][-1] == "sessions"
     toolset.sessions.close()
 
@@ -74,7 +75,7 @@ def test_the_schemas_name_the_parameters_agno_derives(ws):
     from nontainer.apps import enable_apps
 
     apps = enable_apps(ws)
-    toolset = Toolset(ws, apps=apps, sessions=_Runner())
+    toolset = Toolset(ws, apps=apps, sessions=_Runner(), inbox=Inbox())
     tk = WorkspaceTools(ws, apps=apps, sessions=toolset.sessions)
     derived = {}
     for name, fn in tk.functions.items():

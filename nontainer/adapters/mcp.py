@@ -28,6 +28,7 @@ from typing import Annotated, Any
 from mcp.server.fastmcp import FastMCP
 from mcp.types import CallToolResult, TextContent
 
+from ..inbox import Inbox
 from ..workspace import Workspace
 from .render import ToolsMode
 from .tools import Calls, ToolOutput, Toolset
@@ -152,7 +153,10 @@ def build_server(
     registered and the agent can delegate to forks of this session. No
     runner, no tool. A runner passed here builds a helper this server
     holds for its lifetime; pass a ``Sessions`` when you need to close
-    it yourself.
+    it yourself. An answer comes back as a note, and an MCP server has
+    no turn to deliver one: the helper built here puts them in an
+    in-memory inbox of the server's own, and the agent reads an answer
+    with ``sessions result`` (or an ask that waits).
 
     ``terminal_primer``/``python_primer`` append host guidance to the
     respective tool descriptions.
@@ -174,6 +178,7 @@ def build_server(
         tools=tools,
         apps=apps,
         sessions=sessions,
+        inbox=Inbox() if sessions is not None else None,
         terminal_primer=terminal_primer,
         python_primer=python_primer,
         calls=calls,

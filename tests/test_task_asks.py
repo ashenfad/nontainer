@@ -7,6 +7,7 @@ import json
 import pytest
 
 from nontainer import Answer, SessionsError, Store
+from nontainer.inbox import Inbox
 from nontainer.sessions import Sessions
 from nontainer.views import (
     VIEW_KEY,
@@ -162,7 +163,7 @@ class AsyncTyped:
 
 def test_an_ask_can_bring_its_own_runner(parent):
     default, typed = Default(), Typed()
-    with Sessions(parent, default) as helper:
+    with Sessions(parent, default, inbox=Inbox()) as helper:
         answer = helper.ask(
             "corners(shape='square')", paths=[], runner=typed, wait=True
         )
@@ -176,7 +177,7 @@ def test_an_ask_can_bring_its_own_runner(parent):
 def test_a_helper_runs_an_ask_on_an_async_runner_with_a_loop(parent):
     async def scenario():
         runner = AsyncTyped()
-        with Sessions(parent, Default()) as helper:
+        with Sessions(parent, Default(), inbox=Inbox()) as helper:
             answer = await helper.aask("t", paths=[], runner=runner, wait=True)
             assert answer.text == "async answer"
             assert runner.loops == {id(asyncio.get_running_loop())}
@@ -185,6 +186,6 @@ def test_a_helper_runs_an_ask_on_an_async_runner_with_a_loop(parent):
 
 
 def test_an_async_runner_with_no_loop_is_refused(parent):
-    with Sessions(parent, Default()) as helper:
+    with Sessions(parent, Default(), inbox=Inbox()) as helper:
         with pytest.raises(SessionsError, match="needs an event loop"):
             helper.ask("t", runner=AsyncTyped())

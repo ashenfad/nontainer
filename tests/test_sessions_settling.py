@@ -12,6 +12,7 @@ import threading
 import time
 
 import pytest
+from delegate_notes import answers
 
 from nontainer import Store
 from nontainer.inbox import Inbox
@@ -62,11 +63,19 @@ class Turns:
     def __call__(self, prompt):
         self.prompts.append(prompt)
         if prompt is None:
-            got = [str(a) for _, a in self.sessions.take()] if self.sessions else []
-            if self.inbox is not None:
-                got += [n.text for n in self.inbox.drain()]
-            self.delivered.append(got)
+            inbox = self.inbox if self.inbox is not None else self.sessions.inbox
+            notes = inbox.drain()
+            inbox.settle()
+            self.delivered.append(
+                [str(n.answer) if n.answer is not None else n.text for n in notes]
+            )
         return self.replies.pop(0) if self.replies else "(nothing more)"
+
+
+def test_two_in_memory_inboxes_are_refused(delegate):
+    with Sessions(delegate, Gated(), inbox=Inbox()) as sessions:
+        with pytest.raises(ValueError, match="reads one inbox"):
+            until_settled(lambda p: "done", sessions, Inbox(), prompt="go")
 
 
 def test_a_reply_with_nothing_outstanding_is_the_answer():
@@ -83,7 +92,7 @@ def test_a_reply_with_nothing_outstanding_is_the_answer():
 
 def test_a_delegate_waits_for_its_own_delegate_then_reads_its_answer(delegate):
     runner = Gated()
-    with Sessions(delegate, runner) as sessions:
+    with Sessions(delegate, runner, inbox=Inbox()) as sessions:
         turns = Turns(sessions, replies=["asking the helper", "north is 4"])
 
         def first(prompt):
@@ -116,7 +125,7 @@ def test_a_note_that_comes_while_a_delegate_runs_wakes_without_its_answer(delega
     caller's note is read at once, and the answer when it lands."""
     runner = Gated()
     inbox = Inbox()
-    with Sessions(delegate, runner) as sessions:
+    with Sessions(delegate, runner, inbox=inbox) as sessions:
         turns = Turns(sessions, inbox, replies=["asking", "noted", "north is 4"])
 
         def scripted(prompt):
@@ -137,7 +146,7 @@ def test_a_note_that_comes_while_a_delegate_runs_wakes_without_its_answer(delega
 
 def test_spent_wakes_answer_with_what_is_left_unread(delegate):
     runner = Gated()  # never answers in time
-    with Sessions(delegate, runner) as sessions:
+    with Sessions(delegate, runner, inbox=Inbox()) as sessions:
         job = None
 
         def asking(prompt):
@@ -178,7 +187,7 @@ def test_auntil_settled_awaits_the_turns_and_the_answers(delegate):
 
     async def main():
         runner = Async()
-        sessions = Sessions(delegate, runner)
+        sessions = Sessions(delegate, runner, inbox=Inbox())
         delivered = []
 
         async def turn(prompt):
@@ -186,7 +195,7 @@ def test_auntil_settled_awaits_the_turns_and_the_answers(delegate):
                 await sessions.aask("north")
                 asyncio.get_running_loop().call_later(0.05, runner.gate.set)
                 return "asking"
-            delivered.append([str(a) for _, a in sessions.take()])
+            delivered.append([str(a) for _, a in answers(sessions)])
             return "north is 4"
 
         try:
@@ -274,7 +283,7 @@ def test_a_helper_closed_while_its_delegate_runs_ends_the_wait(delegate):
     """Closing ends every wait at once, so a loop that kept waiting on
     a closed helper would spin until the run finished."""
     runner = Gated()
-    sessions = Sessions(delegate, runner)
+    sessions = Sessions(delegate, runner, inbox=Inbox())
     job = None
 
     def asking(prompt):
@@ -312,7 +321,7 @@ def test_auntil_settled_on_a_closed_helper_lets_the_loop_run(delegate):
 
     async def main():
         runner = Async()
-        sessions = Sessions(delegate, runner)
+        sessions = Sessions(delegate, runner, inbox=Inbox())
 
         async def asking(prompt):
             out["job"] = await sessions.aask("north")
@@ -336,7 +345,7 @@ def test_the_unread_note_offers_the_asker_no_verb_it_cannot_use(delegate):
     asker's helper does not hold: a ``sessions result`` there finds
     nothing."""
     runner = Gated()
-    with Sessions(delegate, runner) as sessions:
+    with Sessions(delegate, runner, inbox=Inbox()) as sessions:
 
         def asking(prompt):
             sessions.ask("north")

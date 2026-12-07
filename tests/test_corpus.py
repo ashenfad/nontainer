@@ -33,7 +33,7 @@ from nontainer.conformance.corpus import (
 from nontainer.conformance.harness import SCENARIOS, by_name
 from nontainer.inbox import Inbox, Note
 from nontainer.protocol import Answer
-from nontainer.sessions import answer_notes, run_action
+from nontainer.sessions import run_action
 from nontainer.turns import (
     TURN_EVENTS,
     Compacted,
@@ -91,12 +91,7 @@ class ReferenceSession:
         return self._run(turn, [{"role": "user", "text": turn.opening() or ""}])
 
     def _begin(self):
-        sources = []
-        if self.sessions is not None:
-            sources.append(lambda inbox: answer_notes(self.sessions, inbox))
-        return self.ws.turn(
-            uuid.uuid4().hex, inbox=self.inbox, harness="reference", sources=sources
-        )
+        return self.ws.turn(uuid.uuid4().hex, inbox=self.inbox, harness="reference")
 
     def resume(self):
         run_id = self._interrupted

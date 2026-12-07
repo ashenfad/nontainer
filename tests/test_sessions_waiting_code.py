@@ -28,6 +28,7 @@ CASE = textwrap.dedent(
     """
     import json, sys
     from nontainer import Profile, PythonConfig, Store
+    from nontainer.inbox import Inbox
     from nontainer.sessions import Sessions
     from nontainer.wsgit import register_wsgit
 
@@ -42,7 +43,7 @@ CASE = textwrap.dedent(
 
         def ask_then_wait(self, task: str) -> str:
             job = self.sessions.ask(task)
-            self.sessions.wait()
+            self.sessions.inbox.wait(timeout=30)  # the answer's note
             return str(self.sessions.result(job.name))
 
 
@@ -77,7 +78,7 @@ CASE = textwrap.dedent(
         register_wsgit(parent)
         parent.files.write("/workspace/report.md", "# Rates\\n")
         parent.index.commit("seed")
-        sessions = Sessions(parent, Writing(store))
+        sessions = Sessions(parent, Writing(store), inbox=Inbox())
         delegating.sessions = sessions
         out = parent.run_python(f"print(delegate.{how}('count the rows'))")
         (job,) = sessions.list()

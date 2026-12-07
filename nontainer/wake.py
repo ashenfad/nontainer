@@ -65,8 +65,7 @@ class Message:
 @dataclass(frozen=True)
 class Woken:
     """Only answers and events are waiting: start a woken turn for them,
-    one of the budget's. ``notes`` is empty when what is waiting is
-    outside the inbox (``answers_waiting``)."""
+    one of the budget's."""
 
     notes: tuple[Note, ...] = field(default=())
 
@@ -125,13 +124,10 @@ class Wake:
         if status in ("cancelled", "failed", "interrupted"):
             self.on = False
 
-    def next(self, inbox: Inbox | None, *, answers_waiting: bool = False) -> Decision:
+    def next(self, inbox: Inbox | None) -> Decision:
         """What comes next, read off what ``inbox`` holds pending.
 
-        ``answers_waiting`` says answers are waiting outside the inbox
-        too (a ``Sessions`` built without one, whose answers ``take``
-        collects): they count as the inbox's answers do. Taking a
-        ``Message`` refills the budget, as the principal speaking does
+        Taking a ``Message`` refills the budget, as the principal speaking does
         (with ``refill=False`` it spends one instead); taking a
         ``Woken`` spends one. Nothing is delivered here: the turn that
         follows does that.
@@ -145,7 +141,7 @@ class Wake:
         if principal and self.refill:
             self.heard()
             return Message(waiting)
-        if not waiting and not answers_waiting:
+        if not waiting:
             return Idle()
         if self.left > 0:
             self.left -= 1
@@ -178,9 +174,8 @@ class Wake:
         on no tool result, and the embedder records the message it sends.
 
         ``("", [])`` when nothing is left, when ``inbox`` is ``None``,
-        and for ``Idle`` and ``Spent``, which start nothing; a ``Woken``
-        for answers outside the inbox (``answers_waiting``) takes nothing
-        here either. Notes that cannot be rendered (a frame that raises)
+        and for ``Idle`` and ``Spent``, which start nothing. Notes that
+        cannot be rendered (a frame that raises)
         go back to the front of the queue and the error goes on.
 
         The text names the images the notes carry, which the embedder

@@ -37,6 +37,7 @@ def ask_and_hang(path: str, started: Any) -> None:
         ledger=store.ledger("analyst"),
         beat_every=0.05,
         orphan_after=60,
+        inbox=store.inbox("analyst"),
     )
     helper.ask("go", name="doomed")
     time.sleep(120)

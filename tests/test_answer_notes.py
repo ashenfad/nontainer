@@ -4,8 +4,8 @@
 it lands, under an id naming the run, so delivery is the inbox's: a
 tool result drains it, a woken turn opens with it, and a turn's end
 settles it. The note's state is then whether the answer has reached
-the parent, and ``take`` and ``result`` withdraw a note still pending
-so an answer is never handed over twice.
+the parent. ``result`` only reads; the agent's ``sessions result``
+withdraws a note still pending, so the answer isn't said twice.
 """
 
 from __future__ import annotations
@@ -14,10 +14,11 @@ import threading
 import time
 
 import pytest
+from delegate_notes import answered
 
 from nontainer import SessionsError, Store
 from nontainer.inbox import Inbox
-from nontainer.sessions import Sessions, answer_notes, until_settled
+from nontainer.sessions import Sessions, run_action, until_settled
 from nontainer.wsgit import register_wsgit
 
 
@@ -86,84 +87,37 @@ def test_an_answer_lands_as_a_mechanism_note(helper):
 def test_the_notes_state_is_whether_the_answer_reached_the_parent(helper):
     job = helper.ask("polish")
     landed(helper, job.name)
-    assert helper.wait(timeout=0) == [job.name]
-    assert helper.outstanding() == [job.name]
+    assert answered(helper) == [job.name]
+    assert helper._outstanding() == [job.name]
 
     helper.inbox.drain()  # delivered at a tool result
-    assert helper.wait(timeout=0) == []  # nothing left to collect
-    assert helper.take() == []
-    assert helper.outstanding() == [job.name]  # the turn has not ended
+    assert answered(helper) == []
+    assert helper._outstanding() == [job.name]  # the turn has not ended
 
     helper.inbox.settle()  # the turn ends
-    assert helper.outstanding() == []
+    assert helper._outstanding() == []
 
 
-def test_take_withdraws_the_note_so_it_is_not_delivered_too(helper):
+def test_the_result_verb_withdraws_the_note_so_it_is_not_delivered_too(helper):
     job = helper.ask("polish")
     landed(helper, job.name)
-    assert [(n, str(a)) for n, a in helper.take()] == [(job.name, "did polish")]
+    assert "did polish" in run_action(helper, "result", name=job.name)
     assert helper.inbox.pending() == []
-    assert helper.take() == []
-    assert helper.outstanding() == []
+    assert helper._outstanding() == []
 
 
-def test_take_and_a_tool_result_racing_hand_the_answer_over_once(store, parent):
-    for _ in range(20):
-        inbox = Inbox()
-        with Sessions(parent, Echo(store), inbox=inbox) as helper:
-            job = helper.ask("polish")
-            landed(helper, job.name)
-            barrier = threading.Barrier(2)
-            got: list[str] = []
-
-            def take():
-                barrier.wait()
-                got.extend(n for n, _ in helper.take())
-
-            def drain():
-                barrier.wait()
-                got.extend(note.job for note in inbox.drain())
-
-            threads = [threading.Thread(target=f) for f in (take, drain)]
-            for t in threads:
-                t.start()
-            for t in threads:
-                t.join(10)
-            assert got == [job.name]
-
-
-def test_a_tool_result_delivering_mid_take_wins(helper):
-    """``take`` reads the note pending, and a tool result drains it
-    before ``take`` withdraws it: the delivery wins, and ``take`` hands
-    over nothing."""
-    job = helper.ask("polish")
-    landed(helper, job.name)
-    inbox = helper.inbox
-    real_withdraw = inbox.withdraw
-    delivered: list[str] = []
-
-    def drain_first(note_id):
-        delivered.extend(note.job for note in inbox.drain())
-        return real_withdraw(note_id)
-
-    inbox.withdraw = drain_first
-    assert helper.take() == []
-    assert delivered == [job.name]
-
-
-def test_result_withdraws_a_pending_note(helper):
+def test_result_is_a_read_and_leaves_the_note(helper):
     job = helper.ask("polish")
     landed(helper, job.name)
     assert str(helper.result(job.name)) == "did polish"
-    assert helper.inbox.pending() == []
-    assert helper.outstanding() == []
+    assert answered(helper) == [job.name]
 
 
-def test_result_leaves_a_note_already_delivered(helper):
+def test_the_result_verb_leaves_a_note_already_delivered(helper):
     job = helper.ask("polish")
     landed(helper, job.name)
     [delivered] = helper.inbox.drain()
-    assert str(helper.result(job.name)) == "did polish"
+    assert "did polish" in run_action(helper, "result", name=job.name)
     assert [n.id for n in helper.inbox.delivered()] == [delivered.id]
 
 
@@ -212,16 +166,7 @@ def test_an_answer_read_while_the_job_went_on_is_not_carried_again(helper):
 def test_a_sweep_withdraws_the_answers_it_expires(helper, store):
     job = helper.ask("polish")
     landed(helper, job.name)
-    then = time.time() - 120
-
-    def rewind(rows, read):
-        from dataclasses import replace
-
-        row = rows[job.name]
-        rows[job.name] = replace(row, job=replace(row.job, touched=then))
-        return None, {}, set()
-
-    helper.ledger.change(rewind)
+    _age(helper, job.name, 120)
     assert helper.sweep(idle=60, min_age=0) == [job.name]
     assert helper.inbox.pending() == []
 
@@ -233,27 +178,24 @@ def _age(helper, name, seconds):
 
     def rewind(rows, read):
         row = rows[name]
-        rows[name] = replace(row, job=replace(row.job, touched=then))
+        finished = then if row.job.finished is not None else None
+        rows[name] = replace(row, job=replace(row.job, touched=then, finished=finished))
         return None, {}, set()
 
     helper.ledger.change(rewind)
 
 
-def test_receiving_an_answer_note_keeps_its_branch_from_the_sweep(helper, store):
-    """Retention is an idle TTL from when the caller last dealt with the
-    job, and receiving the answer is dealing with it: a note in flight
-    is never swept, and settling it touches the job."""
+def test_an_answer_note_being_read_keeps_its_branch_from_the_sweep(helper, store):
+    """A turn reading the answer may merge its branch next, so a note in
+    flight is never swept. Once it is settled, the job's own idle clock
+    (its last ask, keep or run) decides: hearing it changes nothing."""
     job = helper.ask("polish")
     landed(helper, job.name)
-    _age(helper, job.name, 120)  # it ran longer than the idle TTL
+    _age(helper, job.name, 120)
     helper.inbox.drain()  # a turn is reading it now
     assert helper.sweep(idle=60, min_age=0) == []
     helper.inbox.settle()  # the turn ends
-    assert helper.sweep(idle=60, min_age=0) == []
-    [seen] = helper.list()
-    assert seen.touched > time.time() - 5
-    assert helper.outstanding() == []
-    _age(helper, job.name, 120)
+    assert helper._outstanding() == []
     assert helper.sweep(idle=60, min_age=0) == [job.name]
 
 
@@ -263,15 +205,8 @@ def test_a_child_with_a_long_name_still_gets_its_note(helper):
     landed(helper, job.name)
     [note] = helper.inbox.pending()
     assert len(note.id) <= 200 and note.job == job.name
-    assert str(helper.result(job.name)) == "did polish"
+    assert "did polish" in run_action(helper, "result", name=job.name)
     assert helper.inbox.pending() == []  # withdrawn under the same id
-
-
-def test_answer_notes_has_nothing_for_a_helper_with_an_inbox(helper):
-    job = helper.ask("polish")
-    landed(helper, job.name)
-    assert answer_notes(helper, helper.inbox) == []
-    assert [n.job for n in helper.inbox.pending()] == [job.name]
 
 
 def test_an_answer_whose_note_could_not_be_put_is_put_later(store, parent):
@@ -293,7 +228,7 @@ def test_an_answer_whose_note_could_not_be_put_is_put_later(store, parent):
             assert time.time() < deadline
             time.sleep(0.01)
         assert inbox.pending() == []  # the put failed when it landed
-        assert helper.outstanding() == [job.name]  # the next verb puts it
+        assert helper._outstanding() == [job.name]  # the next verb puts it
         [note] = inbox.pending()
         assert str(note.answer) == "did polish"
         helper.list()
@@ -328,13 +263,13 @@ def test_settling_waits_out_an_answer_another_turn_is_reading(store, parent):
         elsewhere = Inbox(store=inbox.store)
         elsewhere.drain()  # another turn is reading the answer
         looks = []
-        real = helper.outstanding
+        real = helper._outstanding
 
         def counted():
             looks.append(1)
             return real()
 
-        helper.outstanding = counted
+        helper._outstanding = counted
         threading.Timer(0.3, elsewhere.settle).start()
         started = time.monotonic()
         settled = until_settled(

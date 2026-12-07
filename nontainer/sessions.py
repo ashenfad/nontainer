@@ -33,13 +33,12 @@ Two rules earn their place here rather than in the runner:
   checkpoints they were. Authoring output (app logs, test_app
   captures; see :mod:`nontainer.ignore`) is never part of it.
 
-Delivery is pull: :meth:`Sessions.ask` returns a :class:`Job` and the
-answer is collected later with :meth:`Sessions.result`. How a parent
-LEARNS that a delegate finished — a dot in a rail, a message injected
-into the next turn — is the embedder's, not nontainer's.
-:meth:`Sessions.take` is the collection point for an embedder that
-pushes: every answer that landed and has not been collected, so the
-same answer never arrives twice however it is read.
+Delivery is a note: :meth:`Sessions.ask` returns a :class:`Job`, and
+the answer, when it lands, is put in the session's inbox, which the
+helper requires. The next tool result delivers it, or a woken turn
+opens with it (:mod:`nontainer.wake`); :meth:`Sessions.result` reads it
+again at any time. How a parent hears that a note is waiting while it
+is idle (a dot in a rail, a turn started for it) is the embedder's.
 
 An ask starts from this session unless it is told otherwise. ``fork_from``
 names another fork point — a commit somebody else tends, spelled
@@ -64,7 +63,7 @@ import secrets
 import threading
 import time
 import weakref
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator
+from collections.abc import Awaitable, Callable, Iterable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -100,7 +99,7 @@ from .protocol import (
 )
 
 if TYPE_CHECKING:
-    from .inbox import Inbox, Note
+    from .inbox import Inbox
     from .store import Ref
     from .workspace import Workspace
 
@@ -229,19 +228,13 @@ class Sessions:
     ``Sessions`` for a delegate passes the delegate's chain, so an
     answer three hops down still names every source.
 
-    ``on_answer(name, answer)`` is called once for every answer that is
-    recorded, on the worker thread that ran the job, once the job has
-    settled: the answer is collectable, the branch is free for a
-    resume, and the child handle is closed. An answer a resume has
-    replaced by then is still reported: it was recorded. It is how an
-    embedder hears that an answer landed without polling — to start
-    the parent's next turn, say, when nobody is talking to it. A cancelled job's answer
-    is discarded rather than recorded, so it calls nothing, unless the
-    job kept an earlier answer the parent had not heard: that one is
-    reported as the cancel records it. The hook
-    may also be set after construction; one that raises is logged and
-    the job is unaffected. :meth:`wait` is the same news for a caller
-    that would rather block for it.
+    ``inbox`` is the session's :class:`~nontainer.inbox.Inbox`, and
+    required: every answer is put there as a note the moment it lands,
+    which is how it reaches the parent's model (a tool result delivers
+    it, or a woken turn opens with it) and how an embedder hears of it
+    (``inbox.await_pending()``, or a watcher of its own). A helper on a
+    shared ledger needs the session's shared inbox
+    (``store.inbox(session)``).
 
     **An async runner** (``run`` is ``async def``) runs on an event loop
     rather than a worker thread: ``loop``, or the loop the helper is
@@ -249,9 +242,7 @@ class Sessions:
     flight at once, and landing an answer, which does store work, runs
     on a thread so the loop never waits on it. :meth:`cancel` stops such
     a run, where a synchronous runner can only have its answer
-    discarded. From a coroutine, :meth:`aask` asks, :meth:`await_ready`
-    is :meth:`wait`, and :meth:`answers` yields every answer as it
-    lands.
+    discarded. From a coroutine, :meth:`aask` asks.
 
     **The job table is a ledger** (:mod:`nontainer.ledger`). By default
     it is in memory and lasts as long as the helper. ``ledger=
@@ -263,6 +254,8 @@ class Sessions:
     seconds (its process died, or stopped) is reported as an answer
     saying so, with the job ``orphaned``, and the child is free to be
     resumed. A run that was only slow lands nothing once orphaned.
+    Answers are then notes in the session's shared inbox, where every
+    process sees them.
 
     Not a context the parent workspace owns: build it, and
     :meth:`close` it (or use it as a context manager) when the session
@@ -278,7 +271,6 @@ class Sessions:
         budget: Any = None,
         max_workers: int = 4,
         chain: Iterable[str] = (),
-        on_answer: "Callable[[str, Answer], None] | None" = None,
         loop: "asyncio.AbstractEventLoop | None" = None,
         ledger: "LedgerStore | None" = None,
         beat_every: float = BEAT_EVERY,
@@ -296,22 +288,26 @@ class Sessions:
                 f"that ledger is session {named!r}'s, and these jobs are "
                 f"{workspace.session!r}'s: pass store.ledger({workspace.session!r})"
             )
-        if inbox is not None:
-            named = inbox.name
-            if named is not None and named != workspace.session:
-                raise SessionsError(
-                    f"that inbox is session {named!r}'s, and these answers are "
-                    f"for {workspace.session!r}: pass "
-                    f"store.inbox({workspace.session!r})"
-                )
-            if ledger is not None and ledger.shared and not inbox.store.shared:
-                raise SessionsError(
-                    "a shared ledger needs a shared inbox: another helper on "
-                    "the ledger would record answers into an inbox this "
-                    "process cannot see. Pass store.inbox(session) too"
-                )
-        self.on_answer = on_answer
-        self._inbox = inbox
+        if inbox is None:
+            raise SessionsError(
+                "sessions needs an inbox: an answer comes back as a note. Pass "
+                f"inbox=store.inbox({workspace.session!r}), or an Inbox() the "
+                "harness also hands to ws.turn(inbox=)"
+            )
+        named = inbox.name
+        if named is not None and named != workspace.session:
+            raise SessionsError(
+                f"that inbox is session {named!r}'s, and these answers are "
+                f"for {workspace.session!r}: pass "
+                f"store.inbox({workspace.session!r})"
+            )
+        if ledger is not None and ledger.shared and not inbox.store.shared:
+            raise SessionsError(
+                "a shared ledger needs a shared inbox: another helper on "
+                "the ledger would record answers into an inbox this "
+                "process cannot see. Pass store.inbox(session) too"
+            )
+        self._inbox: Inbox = inbox
         self._ledger: LedgerStore = MemoryLedgerStore() if ledger is None else ledger
         self._beat_every = beat_every
         self._orphan_after = orphan_after
@@ -336,9 +332,9 @@ class Sessions:
         self._lock = threading.Lock()
         if _is_async(runner):
             self._adopt(loop or _running_loop())
-        #: Notified, under the lock, whenever an answer becomes
-        #: collectable or a job stops running without one (a cancel, a
-        #: close), which is everything :meth:`wait` waits for.
+        #: Notified, under the lock, whenever an answer lands or a job
+        #: stops running without one (a cancel, a close): what a wait
+        #: for one job's answer waits for.
         self._settled = threading.Condition(self._lock)
         self._futures: dict[str, Future] = {}
         # The run token each child's future in _futures belongs to: after
@@ -364,17 +360,13 @@ class Sessions:
         #: earlier run's exit must not then hand it away.
         self._busy: dict[str, int] = {}
         self._token = 0
-        #: The runs whose answer ``_record`` recorded, by token, until
-        #: ``on_answer`` has been told. Kept apart from ``_answers``,
-        #: which a resume may already have emptied by then.
-        self._recorded: set[int] = set()
         #: An async runner's runs in flight, by run token, so a cancel
         #: stops the run that holds the branch now and never one a
         #: resume has superseded.
         self._tasks: dict[int, asyncio.Task] = {}
-        #: The coroutines waiting for news (:meth:`await_ready`,
-        #: :meth:`answers`): each one's loop and the event to set, under
-        #: the lock, when :attr:`_settled` is notified.
+        #: The coroutines waiting for one job's answer (``aask(wait=
+        #: True)``): each one's loop and the event to set, under the
+        #: lock, when :attr:`_settled` is notified.
         self._watchers: set[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = set()
         self._closed = False
         #: Each child's shared inbox, opened on first use: where an ask
@@ -408,9 +400,8 @@ class Sessions:
         return self._ledger
 
     @property
-    def inbox(self) -> "Inbox | None":
-        """The inbox answers are put into as they land, if the helper
-        was given one."""
+    def inbox(self) -> "Inbox":
+        """The inbox answers are put into as they land."""
         return self._inbox
 
     @classmethod
@@ -537,8 +528,9 @@ class Sessions:
         async one runs on the helper's loop, the ``loop=`` it was built
         with, or the loop the ask is made from.
 
-        The runner drives the child on a worker thread and its answer
-        is collected with :meth:`result`. A runner that raises does not
+        The runner drives the child on a worker thread, and its answer
+        comes back as a note in the session's inbox (:meth:`result`
+        reads it again). A runner that raises does not
         lose the job: it resolves as ``failed`` with the exception's
         text as the answer. Whatever the child does stays on its
         branch: merging it, taking files from it or leaving it is the
@@ -707,130 +699,63 @@ class Sessions:
         """The answer for job ``name``.
 
         Raises :class:`~nontainer.JobRunning` while the delegate is
-        still working — delivery is pull, so an unfinished job gives
-        the turn back rather than blocking it —
+        still working — an unfinished job gives the turn back rather
+        than blocking it —
         :class:`~nontainer.BranchExpired` for a job whose branch
         :meth:`sweep` has taken, and
         :class:`~nontainer.SessionsError` for a name no job has, or a
         job whose answer was discarded by :meth:`cancel`.
 
-        Reading an answer TOUCHES the job. Retention for a delegate's
-        branch is an idle TTL, and collecting the answer is the caller
-        dealing with the job, so the branch of a delegate whose answer
-        is read every turn is never idle however long ago its run
-        ended.
+        A read: it changes nothing, and the answer's note stays as it
+        is. The agent's ``sessions result`` takes the note back when it
+        is still pending, so the agent doesn't read the answer twice.
         """
-        self._reconcile()
-        now = time.time()
-
-        def collect(rows: dict[str, JobRow], read: ReadAnswers) -> Any:
-            key = self._resolve(name, rows)
-            row = rows.get(key)
-            if row is None:
-                raise SessionsError(self._unknown(key, rows))
-            if row.job.status == "running":
-                raise JobRunning(
-                    f"job {key!r} is still running; ask again on a later turn "
-                    "(sessions list shows what is outstanding)"
-                )
-            if row.job.status == "expired":
-                raise BranchExpired(
-                    f"job {key!r} expired: its branch was swept after going "
-                    "unread long enough for the retention sweep to take it, so "
-                    "there is nothing left to read. Ask again (sessions ask), "
-                    "and keep the next one (sessions keep) if it should "
-                    "outlive that."
-                )
-            answer = self._answer_of(row, read)
-            if answer is None:
-                raise SessionsError(
-                    f"job {key!r} was cancelled, so its answer was discarded. "
-                    f"The branch is still there as the delegate left it: "
-                    f"ws-git diff {key} shows what it had done."
-                )
-            rows[key] = replace(
-                row, uncollected=False, job=replace(row.job, touched=now)
+        rows = self._ledger.rows()
+        key = self._resolve(name, rows)
+        row = rows.get(key)
+        if row is None:
+            raise SessionsError(self._unknown(key, rows))
+        if row.job.status == "running":
+            raise JobRunning(
+                f"job {key!r} is still running; ask again on a later turn "
+                "(sessions list shows what is outstanding)"
             )
-            return (answer, key, row.run if row.noted else None), {}, set()
-
-        with self._lock:
-            answer, key, noted = self._ledger.change(collect)
-        if noted is not None:
-            # Read here, so not delivered too; a note already delivered
-            # is the caller's in its turn, and stays.
-            self._withdraw(key, noted)
+        if row.job.status == "expired":
+            raise BranchExpired(
+                f"job {key!r} expired: its branch was swept after going "
+                "idle long enough for the retention sweep to take it, so "
+                "there is nothing left to read. Ask again (sessions ask), "
+                "and keep the next one (sessions keep) if it should "
+                "outlive that."
+            )
+        answer = self._answer_of(row, self._ledger.answers)
+        if answer is None:
+            raise SessionsError(
+                f"job {key!r} was cancelled, so its answer was discarded. "
+                f"The branch is still there as the delegate left it: "
+                f"ws-git diff {key} shows what it had done."
+            )
         return answer
 
-    def take(self) -> "list[tuple[str, Answer]]":
-        """Every answer that landed and has not been collected yet, as
-        ``(job name, answer)`` pairs in landing order.
-
-        The push half of delivery, for a caller that wants to hand
-        answers to the parent the moment they exist rather than
-        waiting for it to ask: an embedder polls this where it can
-        reach the model. Taking never blocks; ``on_answer`` and
-        :meth:`wait` are how a caller learns there is something to take.
-        For a helper with an inbox, the answers are notes there already,
-        delivered when it is drained; taking one withdraws its note
-        while the note is still pending, so it is not delivered too.
-
-        Collecting through this TOUCHES each job exactly as
-        :meth:`result` does, and marks it collected, so an answer is
-        taken once — by one caller, however many helpers share the
-        ledger. A job whose delegate is asked again (``resume``)
-        records a new answer and appears again. A job resumed before its
-        answer was read has nothing to take until the job's next answer
-        lands, and that one carries the earlier. A cancelled job appears
-        only with an earlier answer it kept (see :meth:`cancel`), and an
-        expired one drops out with its branch.
-        """
-        self._reconcile()
-        states = self._note_states()
+    def _collect(self, name: str) -> Answer:
+        """:meth:`result`, for a caller that hands the answer to the
+        model itself (the ``sessions result`` verb, an ask that waited):
+        the answer's note is taken back while still pending, so the
+        model doesn't read it twice. One already delivered is the
+        caller's in its turn, and stays."""
+        answer = self.result(name)
         rows = self._ledger.rows()
-        ready = self._ready(rows, states)
-        if not ready:
-            return []  # nothing to take: no change, and so no write
-        # An answer that is a note is taken by withdrawing the note: the
-        # inbox settles a race with a tool result delivering it, and the
-        # withdrawal is this caller's alone. Any other is taken in the
-        # ledger change below, which settles a race between helpers.
-        withdrawn = {
-            name
-            for name in ready
-            if states is not None
-            and rows[name].noted
-            and self._withdraw(name, rows[name].run)
-        }
-        runs = {name: rows[name].run for name in ready}
-        now = time.time()
+        key = self._resolve(name, rows)
+        row = rows.get(key)
+        if row is not None and row.noted:
+            self._withdraw(key, row.run)
+        return answer
 
-        def collect(rows: dict[str, JobRow], read: ReadAnswers) -> Any:
-            taken: list[tuple[str, Answer]] = []
-            for key in ready:
-                row = rows.get(key)
-                if row is None or row.run != runs[key] or not row.answered:
-                    continue
-                if key not in withdrawn and (row.noted or not row.uncollected):
-                    continue
-                answer = self._answer_of(row, read)
-                rows[key] = replace(
-                    row, uncollected=False, job=replace(row.job, touched=now)
-                )
-                if answer is not None:
-                    taken.append((key, answer))
-            return taken, {}, set()
-
-        with self._lock:
-            return self._ledger.change(collect)
-
-    def outstanding(self) -> list[str]:
+    def _outstanding(self) -> list[str]:
         """The jobs this session has not heard the end of: still
-        running, or answered and not yet collected. Oldest ask first.
-
-        A runner asks this of a child that has just replied. A reply
-        given while the child's own delegates are outstanding is the
-        child waiting for them, not its answer (see ``SessionRunner``).
-        """
+        running, or answered with the note not yet settled. Oldest ask
+        first: what :func:`until_settled` asks of a delegate that has
+        just replied."""
         self._reconcile()
         states = self._note_states()
         rows = self._ledger.rows()
@@ -842,90 +767,44 @@ class Sessions:
         ]
         return sorted(names, key=lambda n: (rows[n].job.started, n))
 
-    def wait(self, timeout: float | None = None) -> list[str]:
-        """Block until an answer is waiting to be collected, or until no
-        job is running; the names with an answer waiting, in landing
-        order.
-
-        Collects nothing: :meth:`take` or :meth:`result` does that, and
-        the names returned are the ones they will hand over. An empty
-        list means there is nothing to wait for (no job running and
-        none answered), or that ``timeout`` seconds passed first, or
-        that the helper closed. A job cancelled while this waits stops
-        counting as running, so a wait on it alone ends. On a shared
-        ledger, where another process may land an answer, the ledger is
-        read again every :data:`POLL` seconds.
-        """
-        deadline = None if timeout is None else time.monotonic() + timeout
-        while True:
-            self._reconcile()
-            with self._settled:
-                rows = self._ledger.rows()
-                ready = self._ready(rows, self._note_states())
-                if ready or not self._waiting_locked(rows):
-                    return ready
-                left = None if deadline is None else deadline - time.monotonic()
-                if left is not None and left <= 0:
-                    return []
-                self._settled.wait(self._nap(left))
-
-    async def await_ready(self, timeout: float | None = None) -> list[str]:
-        """:meth:`wait`, from a coroutine: it awaits, and blocks nothing."""
-        loop = asyncio.get_running_loop()
-        deadline = None if timeout is None else loop.time() + timeout
-        while True:
-            self._reconcile()
-            event = asyncio.Event()
-            watcher = (loop, event)
-            with self._lock:
-                rows = self._ledger.rows()
-                ready = self._ready(rows, self._note_states())
-                if ready or not self._waiting_locked(rows):
-                    return ready
-                self._watchers.add(watcher)
-            try:
-                left = None if deadline is None else deadline - loop.time()
-                if left is not None and left <= 0:
-                    return []
-                try:
-                    await asyncio.wait_for(event.wait(), self._nap(left))
-                except asyncio.TimeoutError:
-                    pass  # look again: the deadline, or a shared ledger's poll
-            finally:
-                with self._lock:
-                    self._watchers.discard(watcher)
-
-    async def answers(self) -> "AsyncIterator[tuple[str, Answer]]":
-        """Every answer as it lands, as ``(job name, answer)`` pairs,
-        for as long as the helper is open: the push half of delivery,
-        from a coroutine. Each is collected as :meth:`take` collects it,
-        so an answer is handed over once however it is read."""
-        loop = asyncio.get_running_loop()
-        while True:
-            event = asyncio.Event()
-            watcher = (loop, event)
-            with self._lock:
-                closed = self._closed
-                self._watchers.add(watcher)
-            try:
-                for pair in self.take():
-                    yield pair
-                if closed:
-                    return
-                try:
-                    await asyncio.wait_for(event.wait(), self._nap(None))
-                except asyncio.TimeoutError:
-                    pass  # a shared ledger: look again
-            finally:
-                with self._lock:
-                    self._watchers.discard(watcher)
-
     @property
     def closed(self) -> bool:
         """Whether :meth:`close` has begun. A closed helper asks nothing
         more, and a wait on it ends at once."""
         with self._lock:
             return self._closed
+
+    def _await_news(self, timeout: float) -> None:
+        """Wait up to ``timeout`` seconds for news of this helper: an
+        answer recorded (its note is in the inbox by then), a job
+        cancelled, or a close. On a shared ledger, where another
+        process's answer wakes nobody here, no longer than :data:`POLL`."""
+        with self._settled:
+            if self._closed or self._answer_pending():
+                return
+            self._settled.wait(self._nap(timeout))
+
+    async def _aawait_news(self, timeout: float) -> None:
+        """:meth:`_await_news`, from a coroutine: it awaits, and blocks
+        nothing."""
+        loop = asyncio.get_running_loop()
+        event = asyncio.Event()
+        watcher = (loop, event)
+        with self._lock:
+            if self._closed or self._answer_pending():
+                return
+            self._watchers.add(watcher)
+        try:
+            await asyncio.wait_for(event.wait(), self._nap(timeout))
+        except asyncio.TimeoutError:
+            pass
+        finally:
+            with self._lock:
+                self._watchers.discard(watcher)
+
+    def _answer_pending(self) -> bool:
+        """Whether an answer's note is pending in the inbox."""
+        return any(note.job is not None for note in self._inbox.pending())
 
     def _nap(self, left: float | None) -> float | None:
         """How long one wait for news may last: ``left``, or no longer
@@ -934,25 +813,6 @@ class Sessions:
         if not self._ledger.shared:
             return left
         return POLL if left is None else min(left, POLL)
-
-    @staticmethod
-    def _ready(
-        rows: dict[str, JobRow], states: "dict[str, str] | None" = None
-    ) -> list[str]:
-        """The jobs with an answer waiting, in landing order: with an
-        inbox, an answer whose note is still pending."""
-        ready = [
-            name
-            for name, row in rows.items()
-            if Sessions._unheard(name, row, states, pending_only=True)
-        ]
-        return sorted(ready, key=lambda n: (rows[n].job.finished or 0.0, n))
-
-    def _waiting_locked(self, rows: dict[str, JobRow]) -> bool:
-        """Whether there is anything to wait for: a job running, on a
-        helper still open. Under the lock."""
-        running = any(row.job.status == "running" for row in rows.values())
-        return running and not self._closed
 
     def _notify_locked(self) -> None:
         """Wake everything waiting for news, threads and coroutines.
@@ -1002,9 +862,8 @@ class Sessions:
         back. An earlier answer the job was carrying, one the parent
         never heard, is finished work and is not discarded: it becomes
         the cancelled job's answer, with what was left unanswered after
-        it (:attr:`Job.answer_kept` says so), and :meth:`result`,
-        :meth:`take` and the inbox hand it over as they hand over any
-        answer.
+        it (:attr:`Job.answer_kept` says so), and its note and
+        :meth:`result` hand it over as they hand over any answer.
         """
         self._reconcile()
         now = time.time()
@@ -1038,7 +897,6 @@ class Sessions:
                 row,
                 job=job,
                 answered=True,
-                uncollected=True,
                 noted=False,
                 prior=(),
             )
@@ -1052,7 +910,7 @@ class Sessions:
             name, job, stopped, unanswered, kept, prior = self._ledger.change(stop)
             if not stopped:
                 return job
-            if kept is not None and self._inbox is not None:
+            if kept is not None:
                 self._post(name, self._ledger.rows()[name].run, kept)
             self._notify_locked()
             token = self._busy.get(name)
@@ -1074,8 +932,6 @@ class Sessions:
                 self._stillborn.add(token)
         self._retire(name, [ask.id for ask in unanswered])
         self._withdraw_priors(name, prior, states)
-        if kept is not None:
-            self._tell(name, kept)
         if stillborn:
             self._stop_unbegun(name, token)
             return job
@@ -1164,9 +1020,10 @@ class Sessions:
 
         A branch goes when all of this holds: its job has finished (a
         run still driving it is not idle, whatever the clock says), no
-        caller has asked to :meth:`keep` it, and ``Job.touched`` — the
-        moment the caller last dealt with it, moved by :meth:`result` and
-        :meth:`keep` — is at least ``idle`` seconds ago. The job's row
+        caller has asked to :meth:`keep` it, and it has been idle for
+        ``idle`` seconds: since the latest of its last ask, its last
+        :meth:`keep` (``Job.touched``) and the end of its last run.
+        Reading its answer changes nothing, the idle clock included. The job's row
         stays and its status becomes ``expired``, keeping the time its
         run finished; its answer is dropped, since the branch the
         answer describes is gone. :meth:`base` still answers, because
@@ -1204,7 +1061,7 @@ class Sessions:
         cutoff = now - idle
         # An answer whose note a turn is reading right now is being
         # collected: its branch is what the turn may merge next.
-        states = self._note_states() or {}
+        states = self._note_states()
 
         spared = [spare] if isinstance(spare, str) else list(spare)
 
@@ -1218,7 +1075,7 @@ class Sessions:
                 and name not in self._busy
                 and not row.held(now, self._orphan_after)
                 and not row.job.kept
-                and row.job.touched <= cutoff
+                and max(row.job.touched, row.job.finished or 0.0) <= cutoff
                 and not (
                     row.noted and states.get(_note_id(name, row.run)) == "delivered"
                 )
@@ -1226,9 +1083,7 @@ class Sessions:
             before = {name: replace(rows[name]) for name in names}
             for name in names:
                 row = rows[name]
-                rows[name] = replace(
-                    row, uncollected=False, job=replace(row.job, status="expired")
-                )
+                rows[name] = replace(row, job=replace(row.job, status="expired"))
             return before, {}, set()
 
         # The rows are marked expired first and the branches deleted
@@ -1419,21 +1274,15 @@ class Sessions:
         any other, and the child is free again. Never this helper's own
         runs, which it renews while they run.
 
-        With an inbox, put every answer not yet there into it as a
-        note: an orphan's, and one whose put a crash cut off. And mark
-        collected every answer whose note has settled, touching its job
-        as of the settling, as :meth:`take` would have.
+        Put every answer not yet in the inbox there as a note: an
+        orphan's, and one whose put a crash cut off.
 
-        Not under the lock: it notifies waiters and calls
-        ``on_answer``."""
+        Not under the lock: it notifies waiters."""
         found = self._orphan_lapsed() if self._ledger.shared else []
         posted = self._post_unnoted()
-        self._sync_collected()
         if found or posted:
             with self._lock:
                 self._notify_locked()
-        for name, answer in found:
-            self._tell(name, answer)
 
     def _orphan_lapsed(self) -> "list[tuple[str, Answer]]":
         """Mark every lapsed run orphaned; the answers recorded for them."""
@@ -1466,7 +1315,6 @@ class Sessions:
                     row,
                     job=replace(row.job, status="orphaned", finished=now, asks=asks),
                     answered=True,
-                    uncollected=True,
                     noted=False,
                     owner=None,
                     prior=(),
@@ -1487,18 +1335,13 @@ class Sessions:
         return found
 
     def _post_unnoted(self) -> bool:
-        """Put every uncollected answer the inbox lacks into it; whether
-        any was put."""
-        if self._inbox is None:
-            return False
+        """Put every answer the inbox lacks into it; whether any was
+        put."""
         rows = self._ledger.rows()
         due = [
             (name, row)
             for name, row in rows.items()
-            if row.answered
-            and row.uncollected
-            and not row.noted
-            and row.job.status != "expired"
+            if row.answered and not row.noted and row.job.status != "expired"
         ]
         if not due:
             return False
@@ -1510,58 +1353,18 @@ class Sessions:
                 posted = True
         return posted
 
-    def _sync_collected(self) -> None:
-        """Mark collected the answers whose notes have settled (a turn
-        read them and ended), were withdrawn, or are gone, and touch their jobs then:
-        retention is an idle TTL from when the caller last dealt with a
-        job, and receiving its answer is dealing with it."""
-        if self._inbox is None:
-            return
-        rows = self._ledger.rows()
-        notes = {note.id: note for note in self._inbox.store.rows()}
-        now = time.time()
-        done: dict[str, tuple[str, float]] = {}
-        for name, row in rows.items():
-            if not (row.noted and row.uncollected and row.answered):
-                continue
-            note = notes.get(_note_id(name, row.run))
-            if note is None:
-                done[name] = (row.run, now)
-            elif note.state in ("settled", "withdrawn"):
-                # Read and done, or taken back: the caller took the
-                # answer another way (``take``, ``result``).
-                done[name] = (row.run, note.at)
-        if not done:
-            return
-
-        def collect(rows: dict[str, JobRow], read: ReadAnswers) -> Any:
-            for name, (run, at) in done.items():
-                row = rows.get(name)
-                if row is None or row.run != run or not row.uncollected:
-                    continue
-                touched = max(row.job.touched, at)
-                rows[name] = replace(
-                    row, uncollected=False, job=replace(row.job, touched=touched)
-                )
-            return None, {}, set()
-
-        try:
-            self._ledger.change(collect)
-        except Exception:  # noqa: BLE001 - the next verb tries again
-            _logger.warning("sessions: could not mark answers collected", exc_info=True)
-
     def _post(self, name: str, run: str, answer: Answer) -> bool:
         """Put run ``run``'s answer into the inbox as a note, then mark
         the row noted; whether the note stands.
 
         Two steps, because the ledger and the inbox are two stores: the
         answer is recorded first, and a put a crash cuts off is made
-        again (the note's id makes that idempotent). A row collected
-        meanwhile (``take`` or ``result`` before the note existed) gets
-        no note: the one just put is withdrawn. Never raises."""
+        again (the note's id makes that idempotent). A row a resume or
+        a sweep moved on meanwhile gets no note: the one just put is
+        withdrawn. Never raises."""
         note_id = _note_id(name, run)
         try:
-            self._inbox.put(  # type: ignore[union-attr]
+            self._inbox.put(
                 render_answer(answer),
                 id=note_id,
                 kind="mechanism",
@@ -1575,7 +1378,12 @@ class Sessions:
 
         def mark(rows: dict[str, JobRow], read: ReadAnswers) -> Any:
             row = rows.get(name)
-            if row is None or row.run != run or not row.uncollected:
+            if (
+                row is None
+                or row.run != run
+                or not row.answered
+                or row.job.status == "expired"
+            ):
                 return False, {}, set()
             if not row.noted:
                 rows[name] = replace(row, noted=True)
@@ -1593,8 +1401,6 @@ class Sessions:
     def _withdraw(self, name: str, run: str) -> bool:
         """Take run ``run``'s answer note back out of the inbox while it
         is pending; whether it was. Never raises."""
-        if self._inbox is None:
-            return False
         try:
             return self._inbox.withdraw(_note_id(name, run))
         except Exception:  # noqa: BLE001 - a stray note says what it is
@@ -1603,22 +1409,20 @@ class Sessions:
             )
             return False
 
-    def _note_states(self) -> "dict[str, str] | None":
-        """Every note's state in the inbox, by id; ``None`` without one."""
-        if self._inbox is None:
-            return None
+    def _note_states(self) -> "dict[str, str]":
+        """Every note's state in the inbox, by id."""
         return {row.id: row.state for row in self._inbox.store.rows()}
 
     @staticmethod
     def _unheard(
-        name: str, row: JobRow, states: "dict[str, str] | None", *, pending_only: bool
+        name: str, row: JobRow, states: "dict[str, str]", *, pending_only: bool
     ) -> bool:
         """Whether ``row``'s answer is still to reach its caller: landed,
-        not collected, and, once it is a note, that note pending (or,
-        unless ``pending_only``, delivered and not yet settled)."""
-        if not (row.answered and row.uncollected and row.job.status != "expired"):
+        and not yet a note, or its note pending (or, unless
+        ``pending_only``, delivered and not yet settled)."""
+        if not (row.answered and row.job.status != "expired"):
             return False
-        if states is None or not row.noted:
+        if not row.noted:
             return True
         state = states.get(_note_id(name, row.run))
         return state == "pending" or (not pending_only and state == "delivered")
@@ -1858,9 +1662,9 @@ class Sessions:
                         origin=job.origin or current.job.origin,
                     )
                     at, src = current.base, current.source
-                # The previous answer goes with its uncollected mark: a
-                # resumed job has nothing to take until the new one lands.
-                # A resume removes it once its child is open, so a failed
+                # The previous answer goes with its note: a resumed job
+                # has nothing to hand over until the new one lands. A
+                # resume removes it once its child is open, so a failed
                 # open can put the row back whole.
                 gone = set(current.prior) if current is not None else set()
                 if current is not None and current.answered:
@@ -2071,14 +1875,13 @@ class Sessions:
         landed, while that run has yet to end; ``None`` when there is
         none to wait for.
 
-        A run records its answer and then still tells ``on_answer`` and
-        gives up its branch. A wait that ended at the record would hand
-        back an answer whose run is still in flight, which a close on
-        the loop then refuses. Never for a cancelled or orphaned job: a
-        sync runner cannot be stopped, and a wait on one must end with
-        the cancel rather than with the runner. Never on a thread of
-        this helper's either (``on_answer`` itself, say), which may be
-        the very run it would wait on."""
+        A run records its answer and then still gives up its branch. A
+        wait that ended at the record would hand back an answer whose
+        run is still in flight, which a close on the loop then refuses.
+        Never for a cancelled or orphaned job: a sync runner cannot be
+        stopped, and a wait on one must end with the cancel rather than
+        with the runner. Never on a thread of this helper's either,
+        which may be the very run it would wait on."""
         if row is None or row.job.status not in _LANDED:
             return None
         if getattr(self._worker, "active", False):
@@ -2096,8 +1899,9 @@ class Sessions:
         to date on every look: a run in another process whose lease
         lapses is reported orphaned only by a reconcile, and nothing
         else may come along to make one. An answer this helper's own run
-        landed is returned once that run has ended, ``on_answer``
-        included. Seeing a run end is a look like any other, bounded by
+        landed is returned once that run has ended. The answer's note is
+        withdrawn: the waiter has it. Seeing a run end is a look like
+        any other, bounded by
         :data:`POLL`: its branch is free by then, and a resume and a
         cancel there move the job on without it."""
         answer = self._wait_until(name, None)
@@ -2114,8 +1918,8 @@ class Sessions:
         """:meth:`_wait_job`, which also ends, returning ``None``, once
         ``stop`` answers true. It is asked on every look, after the look
         has found no answer to return, so an answer that is there wins.
-        The job goes on: its answer is collected, or delivered as a note,
-        as if nobody had waited."""
+        The job goes on: its answer comes back as a note, as if nobody
+        had waited."""
         while True:
             self._reconcile()
             rows = self._ledger.rows()
@@ -2123,7 +1927,7 @@ class Sessions:
             if row is None or row.job.status != "running":
                 future = self._ending(name, row)
                 if future is None:
-                    return self.result(name)
+                    return self._collect(name)
             else:
                 with self._lock:
                     future = self._futures.get(name)
@@ -2150,7 +1954,7 @@ class Sessions:
             if row is None or row.job.status != "running":
                 future = self._ending(name, row)
                 if future is None:
-                    return self.result(name)
+                    return self._collect(name)
             else:
                 with self._lock:
                     future = self._futures.get(name)
@@ -2519,10 +2323,9 @@ class Sessions:
         return {"forked_at": base}
 
     def _settle(self, name: str, task: str, answer: Answer, token: int) -> Answer:
-        """Land the run's answer and announce it. Never raises: a failure
-        to land is the answer plus what went wrong. The thread counts as
-        a worker throughout, ``on_answer`` included: a close in flight
-        joins it, so a close from the callback must not wait on that."""
+        """Land the run's answer. Never raises: a failure to land is the
+        answer plus what went wrong. The thread counts as a worker
+        throughout: a close in flight joins it."""
         with self._as_worker():
             try:
                 settled = self._land(name, task, answer, token)
@@ -2537,31 +2340,7 @@ class Sessions:
                     branch=name,
                 )
                 settled = self._record(name, settled, token)
-            self._announce(name, settled, token)
         return settled
-
-    def _announce(self, name: str, answer: Answer, token: int) -> None:
-        """Call ``on_answer`` for an answer this run recorded. Not for a
-        job cancelled first: its answer was discarded, and that is not
-        news. Asked of the run rather than of the job's current answer,
-        because a resume between the recording and here has already
-        replaced that, and the answer was recorded all the same. Never
-        raises, because the job has already resolved."""
-        with self._lock:
-            if token not in self._recorded:
-                return
-            self._recorded.discard(token)
-        self._tell(name, answer)
-
-    def _tell(self, name: str, answer: Answer) -> None:
-        """Call ``on_answer``. Never raises."""
-        callback = self.on_answer
-        if callback is None:
-            return
-        try:
-            callback(name, answer)
-        except Exception:  # noqa: BLE001 - the job is settled either way
-            _logger.warning("sessions: on_answer raised for %s", name, exc_info=True)
 
     def _land(self, name: str, task: str, answer: Answer, token: int) -> Answer:
         """Describe what the delegate did and record the answer.
@@ -2883,7 +2662,6 @@ class Sessions:
                     asks=asks,
                 ),
                 answered=True,
-                uncollected=True,
                 owner=None,
                 prior=(),
             )
@@ -2898,11 +2676,9 @@ class Sessions:
                 # that records it: a caller that reads a finished status
                 # can give the child its next task at once.
                 self._release_locked(name, token)
-                self._recorded.add(token)
-                if self._inbox is not None:
-                    # Noted before anyone is woken, so a waiter that
-                    # looks at the inbox finds the answer there.
-                    self._post(name, run, recorded)
+                # Noted before anyone is woken, so a waiter that looks
+                # at the inbox finds the answer there.
+                self._post(name, run, recorded)
                 self._notify_locked()
             elif outcome == "carried":
                 # The next run holds the branch from here, as the ledger
@@ -2944,13 +2720,11 @@ class Sessions:
                 raise
         return recorded
 
-    def _settle_priors(self, *names: str) -> "dict[str, str] | None":
+    def _settle_priors(self, *names: str) -> "dict[str, str]":
         """Take back every prior answer of these children whose note is
         still pending, then read the parent's inbox: the states a fold
         decides by. A prior taken back here was never heard, and is
         carried; one a turn got to first is heard, and is not."""
-        if self._inbox is None:
-            return None
         rows = self._ledger.rows()
         priors = [
             (name, prior)
@@ -2959,7 +2733,7 @@ class Sessions:
             for prior in row.prior
         ]
         if priors:
-            states = self._note_states() or {}
+            states = self._note_states()
             for name, prior in priors:
                 if states.get(_note_id(name, prior)) == "pending":
                     self._withdraw(name, prior)
@@ -3037,8 +2811,7 @@ class Sessions:
             branch=name,
         )
         try:
-            recorded = self._record(name, answer, token, carry=False)
-            self._announce(name, recorded, token)
+            self._record(name, answer, token, carry=False)
         finally:
             self._release(name, token)
 
@@ -3371,10 +3144,11 @@ def until_settled(
     first turn is the task's. After each reply the delegate is settled
     when its own delegates (``sessions``) have nothing outstanding and
     its ``inbox`` holds no note: a reply given while either is pending is
-    the delegate waiting, not its answer. While delegates are still
-    running it waits for one to answer, looking at the inbox every
-    ``poll`` seconds, since a note from the delegate's caller counts too;
-    then it wakes the delegate to read what came.
+    the delegate waiting, not its answer. A delegate's answer comes back
+    as a note in ``sessions.inbox``, which is the default ``inbox`` and
+    should be the delegate's own (``ws.inbox()``). While delegates are
+    still running it waits for a note, for at most ``poll`` seconds at a
+    time, then wakes the delegate to read what came.
 
     What wakes it is :class:`nontainer.wake.Wake`'s policy, with
     ``max_wakes`` as the budget and no refill: a delegate's principal is
@@ -3389,17 +3163,17 @@ def until_settled(
     """
     from .wake import Message, Spent, Wake, Woken
 
+    inbox = _settling_inbox(sessions, inbox)
     policy = Wake(max_wakes, refill=False)
     reply = run_turn(prompt)
     wakes = 0
     while True:
-        ready = sessions.wait(timeout=0) if sessions is not None else []
-        decision = policy.next(inbox, answers_waiting=bool(ready))
+        decision = policy.next(inbox)
         if isinstance(decision, (Message, Woken)):
             reply = run_turn(None)
             wakes += 1
             continue
-        outstanding = sessions.outstanding() if sessions is not None else []
+        outstanding = sessions._outstanding() if sessions is not None else []
         if isinstance(decision, Spent):
             return _spent(reply, wakes, outstanding, inbox)
         if not outstanding:
@@ -3412,12 +3186,34 @@ def until_settled(
         _nap(sessions, inbox, poll)
 
 
+def _settling_inbox(
+    sessions: "Sessions | None", inbox: "Inbox | None"
+) -> "Inbox | None":
+    """The inbox a settling loop reads: ``inbox``, or the one ``sessions``
+    puts answers in. Two in-memory inboxes are refused: an answer put in
+    the helper's would never wake a loop reading the other."""
+    if sessions is None:
+        return inbox
+    if inbox is None:
+        return sessions.inbox
+    if inbox is not sessions.inbox and not (
+        inbox.store.shared and sessions.inbox.store.shared
+    ):
+        raise ValueError(
+            "until_settled reads one inbox: the delegate's own, where its "
+            "sessions helper puts the answers. Pass the helper's inbox, or "
+            "leave inbox out."
+        )
+    return inbox
+
+
 def _nap(sessions: "Sessions", inbox: "Inbox | None", poll: float) -> None:
-    """Wait up to ``poll`` seconds for news: an answer, while a delegate
-    runs; otherwise a note (what is outstanding is then an answer a turn
-    elsewhere is reading)."""
+    """Wait up to ``poll`` seconds for news: of the helper, while a
+    delegate runs (an answer, a cancel, a close); otherwise a note from
+    the caller (what is outstanding is then an answer a turn elsewhere
+    is reading)."""
     if any(job.status == "running" for job in sessions.list()):
-        sessions.wait(timeout=poll)
+        sessions._await_news(poll)
     elif inbox is not None:
         inbox.wait(timeout=poll)
     else:
@@ -3437,17 +3233,17 @@ async def auntil_settled(
     and so is the wait for an answer."""
     from .wake import Message, Spent, Wake, Woken
 
+    inbox = _settling_inbox(sessions, inbox)
     policy = Wake(max_wakes, refill=False)
     reply = await run_turn(prompt)
     wakes = 0
     while True:
-        ready = sessions.wait(timeout=0) if sessions is not None else []
-        decision = policy.next(inbox, answers_waiting=bool(ready))
+        decision = policy.next(inbox)
         if isinstance(decision, (Message, Woken)):
             reply = await run_turn(None)
             wakes += 1
             continue
-        outstanding = sessions.outstanding() if sessions is not None else []
+        outstanding = sessions._outstanding() if sessions is not None else []
         if isinstance(decision, Spent):
             return _spent(reply, wakes, outstanding, inbox)
         if not outstanding:
@@ -3456,7 +3252,7 @@ async def auntil_settled(
         if policy.left == 0 or sessions.closed:
             return _spent(reply, wakes, outstanding, inbox)
         if any(job.status == "running" for job in sessions.list()):
-            await sessions.await_ready(timeout=poll)
+            await sessions._aawait_news(poll)
         elif inbox is not None:
             await inbox.await_pending(timeout=poll)
         else:
@@ -3548,22 +3344,18 @@ def render_job(job: Job, *, wakes: bool = False) -> str:
 
 
 def render_unwaited(
-    job: Job, task: str, why: str, *, sent: bool, noted: bool, wakes: bool = False
+    job: Job, task: str, why: str, *, sent: bool, wakes: bool = False
 ) -> str:
     """What a caller reads when it stopped waiting for a delegate before
     the answer: what the ask did, as it reads without a wait, and why
     the wait ended (``why`` goes on from "stopped waiting for it"). The
     delegate goes on working either way. ``wakes`` as for
-    :func:`render_sent`, where the answer comes as a note (``noted``)."""
+    :func:`render_sent`."""
     head = (render_sent(job, task) if sent else render_job(job)).splitlines()[0]
-    then = (
-        "its answer arrives as a note when it lands"
-        if noted
-        else f"`sessions result {job.name}` collects its answer once it lands"
-    )
     return (
         f"{head}\n[stopped waiting for it {why}. {job.name} goes on working, "
-        f"and {then}: don't assume what it says.{_wake(wakes and noted)}]"
+        "and its answer arrives as a note when it lands: don't assume what "
+        f"it says.{_wake(wakes)}]"
     )
 
 
@@ -3604,41 +3396,6 @@ def render_jobs(jobs: "list[Job]") -> str:
             line += " [kept]"
         lines.append(line)
     return "\n".join(lines)
-
-
-def answer_notes(helper: Any, inbox: Inbox) -> list[Note]:
-    """Every delegate answer that has landed since the last collection,
-    as notes being delivered (``inbox.deliver_now``), in landing order.
-
-    Nothing, for a helper built with an inbox (``Sessions(...,
-    inbox=)``): its answers are put there as notes the moment they land,
-    and draining the inbox delivers them.
-
-    ``helper`` is the session's :class:`Sessions` (anything with its
-    ``take()``). A delegate's answer is framed as the mechanism rather
-    than the principal, because that is what it is: prose another model
-    wrote, evidence rather than instruction. Taking it here, at a tool
-    result, is what makes an answer arrive mid-turn at all; the
-    ``sessions`` tool's ``result`` action still reads answers on demand,
-    and neither hands over the same answer twice. Recorded as delivered,
-    the notes are settled with the turn or put back by a requeue, like
-    any other.
-
-    A turn takes this as a source: ``ws.turn(..., sources=[lambda inbox:
-    answer_notes(helper, inbox)])``.
-    """
-    if getattr(helper, "inbox", None) is not None:
-        return []
-    return [
-        inbox.deliver_now(
-            render_answer(answer),
-            kind="mechanism",
-            label=f"delegate {name}",
-            job=name,
-            answer=answer,
-        )
-        for name, answer in helper.take()
-    ]
 
 
 def render_answer(answer: Answer) -> str:
@@ -3730,8 +3487,7 @@ def run_action(
     answer: it is asked while the ask waits, and a reason it returns
     (words that go on from "stopped waiting for it", such as "after
     41 s: the run was cancelled") ends the wait. The delegate goes on,
-    and its answer is collected, or delivered as a note, as if the ask
-    had not waited.
+    and its answer comes back as a note, as if the ask had not waited.
 
     ``wakes`` tells the caller to end its turn rather than wait for a
     delegate's answer that comes as a note, for a harness that starts a
@@ -3763,21 +3519,22 @@ def run_action(
             )
             if isinstance(out, Answer):
                 return render_answer(out)
-            noted = wakes and sessions.inbox is not None
             if wait and stop is not None:
                 return _waited(
-                    sessions, out, task, stop, sent=bool(resume), wakes=noted
+                    sessions, out, task, stop, sent=bool(resume), wakes=wakes
                 )
             if resume:
-                return render_sent(out, task, wakes=noted)
-            return render_job(out, wakes=noted)
+                return render_sent(out, task, wakes=wakes)
+            return render_job(out, wakes=wakes)
         if action == "list":
             return render_jobs(sessions.list())
         if action in ("result", "cancel", "keep"):
             if not name.strip():
                 return f"sessions {action} needs a name (`sessions list` has them)."
             if action == "result":
-                return render_answer(sessions.result(name))
+                # Read here, the answer's pending note would only say it
+                # again.
+                return render_answer(sessions._collect(name))
             # The job's own name, not the one typed: a short name finds
             # its child, and the verbs these lines suggest take the whole
             # branch name (ws-git knows no short one).
@@ -3792,7 +3549,7 @@ def run_action(
                     # It kept answers you had not read: collected here, so
                     # they reach you once, in this result.
                     try:
-                        kept = sessions.result(job.name)
+                        kept = sessions._collect(job.name)
                     except SessionsError:
                         kept = None
                     if kept is not None:
@@ -3854,6 +3611,4 @@ def _waited(
     answer = sessions._wait_until(job.name, look)
     if answer is not None:
         return render_answer(answer)
-    return render_unwaited(
-        job, task, why[0], sent=sent, noted=sessions.inbox is not None, wakes=wakes
-    )
+    return render_unwaited(job, task, why[0], sent=sent, wakes=wakes)

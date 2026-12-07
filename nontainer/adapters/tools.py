@@ -588,7 +588,8 @@ class Toolset:
     vision keeps them from the model. The primers extend the terminal
     and python descriptions.
     ``inbox`` is the one a helper built from a runner puts its answers
-    into as they land (``Sessions(inbox=)``).
+    into as they land (``Sessions(inbox=)``), and is needed for one: a
+    delegate's answer comes back as a note.
 
     ``calls="fork"`` runs each ``terminal`` and ``run_python`` call,
     and each ``test_app`` run where ``apps`` is an ``AppRuntime`` over
@@ -703,6 +704,12 @@ class Toolset:
         if sessions is not None:
             from ..sessions import Sessions
 
+            if not isinstance(sessions, Sessions) and inbox is None:
+                raise ValueError(
+                    "sessions needs an inbox: a delegate's answer comes back "
+                    "as a note. Pass inbox= (ws.inbox(), or an Inbox()) with "
+                    "the runner, or a Sessions built with one."
+                )
             self.sessions = (
                 sessions
                 if isinstance(sessions, Sessions)

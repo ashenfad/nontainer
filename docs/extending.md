@@ -577,13 +577,14 @@ settled = until_settled(
 return settled.text      # the reply, naming any delegates still unread
 ```
 
-After each reply it checks the delegate's own delegates
-(`outstanding()`) and its inbox. While either holds something, the
-reply is the delegate waiting: it waits for an answer (looking at the
-inbox every half second, since a note counts too) and runs a woken
-turn, `run_turn(None)`, which the runner opens with `turn.opening()`
-(`await turn.aopening()` from a coroutine): the inbox's notes and the
-answers its sources hand over, rendered. Once nothing is pending, the
+After each reply it checks the delegate's own delegates (running, or
+answered and not yet heard) and its inbox, which is where their answers
+come back too: pass the helper's inbox, or leave `inbox` out. While
+either holds something, the reply is the delegate waiting: it waits for
+news (half a second at a time, since a note counts too) and runs a
+woken turn, `run_turn(None)`, which the runner opens with
+`turn.opening()` (`await turn.aopening()` from a coroutine): the
+inbox's notes, answers among them, rendered. Once nothing is pending, the
 last reply is the answer. `max_wakes` bounds the woken turns, a
 parent's note included (the loop runs the [wake
 policy](api/inbox.md#the-wake-policy) with no refill), and when they run out,
@@ -652,9 +653,8 @@ different callbacks, uses `ws.turns.begin` and `turn.end`. As each tool
 result lands the harness calls `turn.deliver_apart()`, which hands
 back the notes queued mid-turn, and sends them in a user message after
 the round's tool results (where a model reads them as someone
-speaking, not as a tool's output); the end settles them. Delegate answers arrive among them: a helper built with the
-turn's inbox puts them there, and one built without it is read by a
-source (`answer_notes`).
+speaking, not as a tool's output); the end settles them. Delegate answers arrive among them: the helper is built with the
+turn's inbox and puts them there.
 
 A run ends `completed`, `cancelled` (stopped from outside), `interrupted`
 (an error the harness may resume from, such as a provider failure: the

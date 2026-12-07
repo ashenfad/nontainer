@@ -509,25 +509,23 @@ def test_an_async_callback_is_awaited_by_adeliver_and_discarded_by_deliver(ws, c
 
 
 def test_a_delegates_answer_arrives_as_a_mechanism_note(ws):
-    """``answer_notes`` as a turn source: what the session's helper has
-    taken arrives on the next tool result, framed as the mechanism, and
-    is settled with the turn."""
-    from nontainer import Answer
-    from nontainer.sessions import answer_notes
+    """A helper puts a delegate's answer in the inbox as a note framed as
+    the mechanism: it arrives on the next tool result, once, and is
+    settled with the turn."""
+    from nontainer import Store
+    from nontainer.sessions import Sessions
 
-    class Helper:
-        def __init__(self, answers):
-            self.answers = answers
+    class Answering:
+        def run(self, session, task, *, budget=None):
+            return "the totals add up"
 
-        def take(self):
-            taken, self.answers = self.answers, []
-            return taken
-
-    helper = Helper([("s.child", Answer(text="the totals add up"))])
+    store = Store(memory=True)
+    parent = store.open("s")
     inbox = Inbox()
-    with ws.turn(
-        "r1", inbox=inbox, sources=[lambda i: answer_notes(helper, i)]
-    ) as turn:
+    with Sessions(parent, Answering(), inbox=inbox) as sessions:
+        sessions.ask("add them up", name="child")
+        assert inbox.wait(timeout=10)
+    with ws.turn("r1", inbox=inbox) as turn:
         text, (note,) = turn.deliver("ok")
         assert turn.deliver("ok") == ("ok", [])  # taken once
     assert (note.kind, note.label, note.job) == (

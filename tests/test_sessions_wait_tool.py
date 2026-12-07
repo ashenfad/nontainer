@@ -10,6 +10,7 @@ import threading
 import time
 
 import pytest
+from delegate_notes import aheard, heard
 
 from nontainer import Store
 from nontainer.adapters.tools import Toolset
@@ -48,6 +49,7 @@ def ws(store):
 
 
 def _toolset(ws, runner, *, inbox=None, **options) -> Toolset:
+    inbox = inbox if inbox is not None else Inbox()
     return Toolset(
         ws, sessions=Sessions(ws, runner, inbox=inbox), inbox=inbox, **options
     )
@@ -157,8 +159,7 @@ def test_the_harness_cancel_ends_the_wait(ws):
         thread.join(5)
         text = box["out"].text
         assert "the run was cancelled" in text
-        # No inbox: the answer is collected, not noted.
-        assert "`sessions result lead." in text
+        assert "its answer arrives as a note when it lands" in text
         assert toolset.call_table.get("t1").state == "done"
     finally:
         runner.gate.set()
@@ -219,9 +220,9 @@ def test_an_answer_that_is_there_wins_over_a_stop(ws):
     """The stop is asked only once a look has found no answer."""
     runner = Gated()
     runner.gate = None
-    with Sessions(ws, runner) as sessions:
+    with Sessions(ws, runner, inbox=Inbox()) as sessions:
         job = sessions.ask("read the notes")
-        assert sessions.wait(timeout=10) == [job.name]
+        assert heard(sessions) == [job.name]
         answer = sessions._wait_until(job.name, lambda: True)
         assert answer is not None and answer.text == "did read the notes"
 
@@ -236,13 +237,13 @@ def test_no_wait_is_made_on_the_loop_the_runner_needs(ws):
             return f"did {task}"
 
     async def main() -> None:
-        sessions = Sessions(ws, Async())
+        sessions = Sessions(ws, Async(), inbox=Inbox())
         toolset = Toolset(ws, sessions=sessions)
         try:
             out = toolset.sessions_action("ask", task="read the notes", wait=True)
             assert out.text.startswith("delegated to ")
             assert "stopped waiting" not in out.text
-            assert await sessions.await_ready(timeout=10)
+            assert await aheard(sessions)
         finally:
             await sessions.aclose()
 
@@ -324,7 +325,7 @@ def test_a_cancelled_mcp_request_ends_the_wait(ws):
     from nontainer.calltable import CallTable
 
     runner = Gated()
-    helper = Sessions(ws, runner)
+    helper = Sessions(ws, runner, inbox=Inbox())
     table = CallTable(store=ws.store)
     server = build_server(ws, sessions=helper, call_table=table)
 

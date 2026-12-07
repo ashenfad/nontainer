@@ -8,6 +8,7 @@ from nontainer.providers import KvgitProvider
 pytest.importorskip("mcp")
 
 from nontainer.adapters.mcp import build_server  # noqa: E402
+from nontainer.inbox import Inbox
 
 
 def make_ws(**kwargs) -> Workspace:
@@ -325,7 +326,7 @@ async def test_mcp_sessions_tool_round_trips_a_delegate(tmp_path):
                 child.close()
             return "polished the report"
 
-    helper = Sessions(ws, Scripted())
+    helper = Sessions(ws, Scripted(), inbox=Inbox())
     server = build_server(ws, sessions=helper)
     try:
         assert "sessions" in {t.name for t in await server.list_tools()}
@@ -375,7 +376,7 @@ async def test_mcp_sessions_tool_asks_from_a_fork_point_and_resumes(tmp_path):
                 child.close()
             return f"answering: {task}"
 
-    helper = Sessions(ws, Scripted())
+    helper = Sessions(ws, Scripted(), inbox=Inbox())
     server = build_server(ws, sessions=helper)
     try:
         descs = {t.name: t.description for t in await server.list_tools()}
