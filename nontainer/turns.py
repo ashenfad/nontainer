@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import secrets
 import threading
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
@@ -318,6 +319,12 @@ class Turn:
         self.opened: list[Note] = []
         """The notes :meth:`opening` delivered, for a harness that sends
         the images they carry (``note.images``) with the opening."""
+        self.scope = f"turn-{secrets.token_hex(6)}"
+        """This attempt's scope, fresh for every turn (a resume of the
+        same run included): the calls it starts are recorded under it
+        (:attr:`Call.scope <nontainer.calltable.Call.scope>`), and
+        ``CallTable.cancel(scopes=[turn.scope])`` stops them. A turn that
+        ends cancelled or interrupted closes it itself."""
         self._ending = False
 
     def __repr__(self) -> str:
@@ -343,6 +350,14 @@ class Turn:
                 f"this turn's run is {self._run_id!r}; it cannot become {run_id!r}"
             )
         self._run_id = run_id
+        table = self._ws._call_table
+        if table is not None:
+            try:
+                table._bind_run(self.scope, run_id)
+            except Exception:  # noqa: BLE001 - the calls stay findable by scope
+                _logger.warning(
+                    "naming run %s on its calls failed", run_id, exc_info=True
+                )
 
     # -- delivery -----------------------------------------------------------
 
@@ -603,6 +618,10 @@ class Turn:
                 raise RuntimeError("this turn already ended: another end is landing it")
             self._ending = True
         ws = self._ws
+        if status in ("cancelled", "interrupted"):
+            # Before the lock: a call running in place holds it until a
+            # kill stops it.
+            self._close_scope()
         with ws.lock:
             try:
                 if body is not None or record is not _KEEP:
@@ -627,6 +646,19 @@ class Turn:
                 self.status = status
                 self._turns._release(self)
         return self.commit
+
+    def _close_scope(self) -> None:
+        """Stop the calls this attempt started, and refuse any it starts
+        from now on (``CallTable.cancel``)."""
+        table = self._ws._call_table
+        if table is None:
+            return
+        try:
+            table.cancel(scopes=[self.scope])
+        except Exception:  # noqa: BLE001 - the turn ends regardless
+            _logger.warning(
+                "closing turn %s's scope failed", self._run_id, exc_info=True
+            )
 
     def _store(self, body: Any, record: Any) -> None:
         if self._run_id is None:
@@ -700,11 +732,21 @@ class Turns:
         self._ws = ws
         self._lock = threading.Lock()
         self._current: Turn | None = None
+        self._stopped: Turn | None = None
 
     @property
     def current(self) -> Turn | None:
         """The open turn, or ``None``."""
         return self._current
+
+    def for_call(self) -> Turn | None:
+        """The turn a call starting now belongs to, whose scope and run
+        its row records: the open turn; with none open, the last turn if
+        it was stopped (ended cancelled or interrupted), so a tool call
+        still on its way from it finds that scope closed rather than
+        running outside any turn; else ``None``."""
+        with self._lock:
+            return self._current if self._current is not None else self._stopped
 
     def begin(
         self,
@@ -746,9 +788,12 @@ class Turns:
                 harness=harness,
                 sources=sources,
             )
+            self._stopped = None
             return self._current
 
     def _release(self, turn: Turn) -> None:
         with self._lock:
             if self._current is turn:
                 self._current = None
+                stopped = turn.status in ("cancelled", "interrupted")
+                self._stopped = turn if stopped else None

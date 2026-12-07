@@ -7,7 +7,7 @@ import time
 
 import pytest
 
-from nontainer import NotSupportedError, PythonConfig, Store
+from nontainer import NotSupportedError, PythonConfig, ScopeClosed, Store
 from nontainer.adapters.tools import Toolset
 from nontainer.calls import run_forked
 from nontainer.calltable import CallTable, note_id, summarize
@@ -712,3 +712,100 @@ def test_leases_are_renewed_on_the_beat_whatever_the_polling(store):
         assert other.get(live.id).running, "a healthy call was counted lost"
     finally:
         live.finish("done")
+
+
+# -- scopes and cancel ---------------------------------------------------------
+
+
+def test_cancel_stops_a_scopes_calls_and_refuses_its_later_starts():
+    table = CallTable()
+    mine = table.start("terminal", "sleep 9", scope="turn-a", run="r1")
+    theirs = table.start("terminal", "sleep 9", scope="turn-b", run="r2")
+    unscoped = table.start("terminal", "sleep 9")
+    assert table.cancel(scopes=["turn-a"]) == [mine.id]
+    assert mine.killed and not theirs.killed and not unscoped.killed
+    with pytest.raises(ScopeClosed):
+        table.start("terminal", "echo late", scope="turn-a")
+    # nothing was recorded for the refused start
+    assert [c.id for c in table.calls()] == [mine.id, theirs.id, unscoped.id]
+    table.start("terminal", "echo", scope="turn-b").finish("done")
+    table.start("terminal", "echo").finish("done")
+    for live in (mine, theirs, unscoped):
+        live.finish("killed" if live.killed else "done")
+
+
+def test_cancel_closes_a_scope_before_any_call_starts_in_it():
+    table = CallTable()
+    assert table.cancel(scopes=["turn-a"]) == []
+    with pytest.raises(ScopeClosed):
+        table.start("terminal", "echo", scope="turn-a")
+
+
+def test_cancel_by_run_reaches_every_attempt_of_it():
+    table = CallTable()
+    first = table.start("terminal", "sleep 9", scope="turn-a", run="r1")
+    first.finish("done")
+    second = table.start("terminal", "sleep 9", scope="turn-b", run="r1")
+    other = table.start("terminal", "sleep 9", scope="turn-c", run="r2")
+    assert table.cancel(runs=["r1"]) == [second.id]
+    assert second.killed and not other.killed
+    for scope in ("turn-a", "turn-b"):
+        with pytest.raises(ScopeClosed):
+            table.start("terminal", "echo", scope=scope)
+    second.finish("killed")
+    other.finish("done")
+
+
+def test_a_closed_scope_is_forgotten_after_orphan_after():
+    table = CallTable(beat_every=0.01, orphan_after=0.05)
+    table.cancel(scopes=["turn-a"])
+    with pytest.raises(ScopeClosed):
+        table.start("terminal", "echo", scope="turn-a")
+    time.sleep(0.1)
+    table.start("terminal", "echo", scope="turn-a").finish("done")
+
+
+def test_a_quiet_cancel_marks_finished_and_running_calls_quiet():
+    table = CallTable()
+    done = table.start("terminal", "echo", scope="turn-a", run="r1")
+    done.finish("done")
+    running = table.start("terminal", "sleep 9", scope="turn-a", run="r1")
+    assert table.cancel(runs=["r1"], quiet=True) == [running.id]
+    running.finish("killed")
+    assert table.get(done.id).quiet and table.get(running.id).quiet
+    assert table.get(running.id).state == "killed"
+
+
+def test_a_cancel_from_another_table_asks_the_owner_to_stop(store):
+    owner = store.calls("s", poll_every=0.05)
+    live = owner.start("terminal", "sleep 9", scope="turn-a", run="r1")
+    other = store.calls("s")
+    assert other.cancel(scopes=["turn-a"]) == [live.id]
+    assert other.get(live.id).kill_requested
+    deadline = time.monotonic() + 5
+    while not live.killed:
+        assert time.monotonic() < deadline, "the owner never stopped its call"
+        time.sleep(0.02)
+    live.finish("killed")
+    # the closed scope is in the shared rows: the owner refuses it too
+    with pytest.raises(ScopeClosed):
+        owner.start("terminal", "echo", scope="turn-a")
+
+
+def test_a_run_named_late_reaches_the_calls_already_started():
+    table = CallTable()
+    live = table.start("terminal", "sleep 9", scope="turn-a")
+    assert table.get(live.id).run is None
+    table._bind_run("turn-a", "r1")
+    assert table.get(live.id).run == "r1"
+    assert table.cancel(runs=["r1"]) == [live.id]
+    live.finish("killed")
+
+
+def test_scopes_and_quiet_survive_the_shared_encoding(store):
+    table = store.calls("s")
+    live = table.start("terminal", "echo", scope="turn-a", run="r1")
+    live.finish("done")
+    table.cancel(runs=["r1"], quiet=True)
+    again = store.calls("s").get(live.id)
+    assert (again.scope, again.run, again.quiet) == ("turn-a", "r1", True)

@@ -94,6 +94,15 @@ class TurnInProgress(WorkspaceError):
     second on a fork (a delegate is a workspace of its own)."""
 
 
+class ScopeClosed(WorkspaceError):
+    """A call was started in a turn attempt that was stopped.
+
+    ``CallTable.cancel(scopes=)`` closes a turn's scope, and a turn that
+    ends cancelled or interrupted closes its own: a call starting in it
+    afterwards (a tool call already on its way when the stop came) is
+    refused, and runs nothing."""
+
+
 class LegacyLayoutError(WorkspaceError):
     """A branch head still carries the layout written before monkeyfs 0.1.10.
 
