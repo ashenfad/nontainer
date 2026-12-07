@@ -633,7 +633,7 @@ library means every embedder pays for a policy only some of them want —
 or an embedder-driven `Runtime.reap_idle(max_age)` called from a
 periodic task the host already owns. It is the latter, which is how
 the rest of this splits: mechanism here, policy and scheduling with the
-embedder, the same shape as `sessions.sweep` and `store.clean`. It
+embedder, the same shape as the call table's `sweep` and `store.clean`. It
 answers 0 on every rung with nothing to reap, so an embedder calls it
 across every workspace it holds without branching on the executor.
 

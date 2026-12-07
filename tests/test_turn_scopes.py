@@ -189,6 +189,24 @@ def test_a_quiet_cancel_unsays_a_cut_turns_detached_calls(ws, inbox):
     assert not any(n.call for n in inbox.pending())
 
 
+def test_ws_ps_leaves_out_the_calls_a_cut_turn_made(ws, inbox):
+    """As far as the agent knows, a call an edit unsaid never ran, so
+    its listing has no row for it; the table still keeps the row."""
+    toolset = Toolset(ws, inbox=inbox)
+    first = ws.turn("r1")
+    toolset.terminal("echo cut")
+    first.end("completed")
+    second = ws.turn("r2")
+    toolset.terminal("echo kept")
+    second.end("completed")
+    table = toolset.call_table
+    assert table.cancel(runs=["r1"], quiet=True) == []
+    assert table.get("t1").quiet
+    listing = toolset.terminal("ws-ps -a").text
+    assert "echo kept" in listing and "echo cut" not in listing
+    assert "\nt1 " not in listing
+
+
 def test_a_call_unsaid_as_its_note_goes_in_takes_the_note_back(ws, inbox, monkeypatch):
     toolset = _detaching(ws, inbox)
     table = toolset.call_table

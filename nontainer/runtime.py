@@ -749,7 +749,7 @@ class Runtime:
         next call arrives would fire only under traffic, and the memory
         worth reclaiming is the memory held while nothing is happening,
         so the embedder schedules it on a timer it already owns — beside
-        ``sessions.sweep`` and ``store.clean``. It may block while
+        the call table's ``sweep`` and ``store.clean``. It may block while
         workers exit, so an event-loop host runs it in a thread.
 
         Returns 0 wherever there is nothing idle to release: a closed

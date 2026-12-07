@@ -32,7 +32,8 @@ Calls are the terminal, run_python and test_app calls this session's
 tools ran, and the runs of its delegates (sessions): t1, t2 and on. A
 killed call that runs on a fork of the session lands nothing, so
 nothing it wrote reaches the workspace. A killed delegate's run stops,
-and its answer is discarded."""
+and a note says so. A call that runs in another process and has not
+renewed its lease shows how long it has gone without a beat."""
 
 #: How many calls a bare ``ws-ps`` lists.
 DEFAULT_LIMIT = 20
@@ -118,16 +119,20 @@ def _list(table: CallTable, args: list[str]) -> tuple[str, int]:
                 raise _Usage("-n needs a number that is not negative")
         else:
             raise _Usage(f"unknown option {flag!r}")
-    calls = table.calls()
+    # A quiet row was cut along with the turn that made it: as far as
+    # the agent knows, that call never happened.
+    calls = [call for call in table.calls() if not call.quiet]
     shown = calls if limit is None else calls[-limit:] if limit else []
     if not shown:
         return "no calls\n", 0
     now = time.time()
     rows = [("ID", "STATE", "TIME", "TOOL", "COMMAND")]
     for call in shown:
-        rows.append(
-            (call.id, _state(call), _elapsed(call, now), call.tool, call.summary)
-        )
+        state = _state(call)
+        if table.lapsed(call, now):
+            # A read changes nothing: the next reconcile marks it lost.
+            state += f", no beat for {_seconds(now - call.beat)}"
+        rows.append((call.id, state, _elapsed(call, now), call.tool, call.summary))
     widths = [max(len(r[i]) for r in rows) for i in range(4)]
     lines = [
         "  ".join(r[i].ljust(widths[i]) for i in range(4)) + "  " + r[4] for r in rows

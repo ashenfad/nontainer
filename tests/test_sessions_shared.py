@@ -21,6 +21,7 @@ from delegate_notes import age, answered, answers, ghost, heard, latest
 from nontainer import BranchExpired, SessionsError, Store
 from nontainer.sessions import Sessions, render_answer, render_jobs
 from nontainer.wsgit import register_wsgit
+from nontainer.wsps import _list as _wsps_list
 
 
 @pytest.fixture
@@ -100,6 +101,10 @@ def landed(helper, name, timeout=10):
 
 
 def status(helper, name):
+    """Job ``name``'s status once ``helper``'s table has reconciled, as
+    a host's would before it lists: :meth:`Sessions.list` is a pure
+    read, so a lapsed lease reads as running until something does."""
+    helper.calls.reconcile()
     return next(j for j in helper.list() if j.name == name).status
 
 
@@ -180,6 +185,20 @@ def test_a_running_lease_still_held_is_not_orphaned(helpers, store):
     other = helpers(orphan_after=60)
     assert status(other, "analyst.alive") == "running"
     assert other._outstanding() == ["analyst.alive"]
+
+
+def test_listing_a_lapsed_lease_changes_nothing(helpers, store):
+    """A listing is a read: a run whose owner died reads as running,
+    and ``ws-ps`` says how long it has gone without a beat, until
+    something reconciles the table. Then it reads as lost."""
+    helper = helpers()
+    ghost(store.calls("analyst"), "analyst.ghost")
+    assert [job.status for job in helper.list()] == ["running"]
+    assert helper.calls.get("t1").state == "running"
+    listed, _ = _wsps_list(helper.calls, [])
+    assert "running, no beat for" in listed
+    helper.calls.reconcile()
+    assert [job.status for job in helper.list()] == ["lost"]
 
 
 def test_an_orphan_can_be_resumed(helpers, store, parent):
@@ -339,7 +358,7 @@ def test_a_restarted_helper_sweeps_what_the_table_records(helpers, store):
 
     second = helpers()
     age(second, job.name, 120)
-    assert second.sweep(idle=60, min_age=0) == [job.name]
+    assert second.calls.sweep(idle=60, min_age=0) == [job.name]
     assert job.name not in store.sessions()
     assert status(helpers(), job.name) == "expired"
     row = latest(second, job.name)
@@ -358,12 +377,12 @@ def test_a_pin_from_before_a_restart_can_be_taken_back(helpers, store):
 
     second = helpers()
     age(second, job.name, 120)
-    assert second.sweep(idle=60, min_age=0) == []
+    assert second.calls.sweep(idle=60, min_age=0) == []
 
     assert second.pin(job.name, pinned=False).pinned is False
     assert {j.name: j for j in helpers().list()}[job.name].pinned is False
     age(second, job.name, 120)
-    assert second.sweep(idle=60, min_age=0) == [job.name]
+    assert second.calls.sweep(idle=60, min_age=0) == [job.name]
 
 
 def test_a_resume_overtaken_by_a_sweep_is_refused(helpers, store):
@@ -381,7 +400,7 @@ def test_a_resume_overtaken_by_a_sweep_is_refused(helpers, store):
 
     def check_then_sweep(*args):
         found = check(*args)
-        assert sweeper.sweep(idle=60, min_age=0) == [job.name]
+        assert sweeper.calls.sweep(idle=60, min_age=0) == [job.name]
         return found
 
     resumer._resumed = check_then_sweep
@@ -418,7 +437,7 @@ def test_a_failed_sweep_puts_the_jobs_back(helpers, store, monkeypatch):
 
     monkeypatch.setattr(store, "delete", refuse)
     with pytest.raises(RuntimeError):
-        first.sweep(idle=60, min_age=0)
+        first.calls.sweep(idle=60, min_age=0)
     assert status(first, job.name) == "answered"
     assert str(first.result(job.name)) == "kept"
 
@@ -462,7 +481,7 @@ def test_a_delegate_whose_process_died_is_reported_lost(store, parent, tmp_path)
     )
     try:
         deadline = time.monotonic() + 10
-        while status(helper, "analyst.doomed") != "lost":  # list reconciles
+        while status(helper, "analyst.doomed") != "lost":
             assert time.monotonic() < deadline, "the dead delegate was never found"
             time.sleep(0.05)
         assert answered(helper) == ["analyst.doomed"]

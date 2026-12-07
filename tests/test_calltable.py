@@ -539,14 +539,14 @@ def test_a_sweep_deletes_the_sessions_held_and_lost_calls_left(store, ws):
     _settled(ws)
     fork = table.get(call_id).fork
     assert fork in store.sessions()
-    assert table.sweep(older_than=3600) == []
-    assert table.sweep(older_than=0) == [fork]
+    assert table.sweep(idle=3600) == []
+    assert table.sweep(idle=0) == [fork]
     assert fork not in store.sessions() and table.get(call_id).fork is None
 
 
 def test_a_table_without_a_store_has_nothing_to_sweep():
     with pytest.raises(ValueError, match="store="):
-        CallTable().sweep()
+        CallTable().sweep(idle=0)
 
 
 def test_deleting_a_session_deletes_its_calls(store):

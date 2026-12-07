@@ -711,8 +711,13 @@ class Sessions:
         """Every job this session has asked for, oldest first: each
         child as its latest run left it. A child an edit unsaid
         (:attr:`Child.unsaid <nontainer.calltable.Child.unsaid>`) is left
-        out: as far as the agent knows, it never asked for it."""
-        self._reconcile()
+        out: as far as the agent knows, it never asked for it.
+
+        A read: it changes nothing. A run whose owner died shows as
+        running until something reconciles the table
+        (:meth:`CallTable.reconcile <nontainer.calltable.CallTable.reconcile>`):
+        an ask, a cancel, a wait, the beat of a table running calls, or
+        the host."""
         rows = self._rows()
         jobs = [
             _job(child, rows.latest(name))
@@ -727,8 +732,9 @@ class Sessions:
         Raises :class:`~nontainer.JobRunning` while the delegate is
         still working — an unfinished job gives the turn back rather
         than blocking it —
-        :class:`~nontainer.BranchExpired` for a job whose branch
-        :meth:`sweep` has taken, and
+        :class:`~nontainer.BranchExpired` for a job whose branch the
+        sweep (:meth:`CallTable.sweep <nontainer.calltable.CallTable.sweep>`)
+        has taken, and
         :class:`~nontainer.SessionsError` for a name no job has. A run
         that was lost, or stopped before it answered (:meth:`cancel`, a
         kill, a stop of the turn that asked), reads as a failed answer
@@ -1050,8 +1056,9 @@ class Sessions:
         """Pin job ``name`` out of the retention sweep, or with
         ``pinned=False`` put it back in; returns the job.
 
-        :meth:`sweep` deletes the branch of a finished job that has
-        gone idle for long enough; a pin exempts one from it until it is
+        :meth:`CallTable.sweep <nontainer.calltable.CallTable.sweep>`
+        deletes the branch of a finished job that has gone idle for long
+        enough; a pin exempts one from it until it is
         taken back. A caller says so at the moment it decides — while it
         is reading the answer — rather than whenever a sweep happens to
         be scheduled, and the job is touched here too, because deciding
@@ -1067,7 +1074,7 @@ class Sessions:
         (:meth:`CallTable.pin <nontainer.calltable.CallTable.pin>`), and
         lasts as long as it does, across restarts on a shared one. To
         spare a job from one sweep for reasons of the embedder's own,
-        pass it to :meth:`sweep` as ``spare`` instead.
+        pass its full name to the sweep as ``spare`` instead.
         """
         rows = self._rows()
         key = self._resolve(name, rows)
@@ -1083,117 +1090,6 @@ class Sessions:
                 "pin the new job while its answer is fresh."
             ) from None
         return _job(child, self._rows().latest(key))
-
-    def sweep(
-        self, idle: float, *, min_age: float = 3600, spare: Iterable[str] = ()
-    ) -> list[str]:
-        """Delete the branches of jobs idle for ``idle`` seconds;
-        returns the names swept, sorted.
-
-        Retention for a delegate's branch is an idle TTL, and this is
-        the reaper the embedder schedules for it — a
-        ``sessions.sweep(idle=24 * 3600)`` beside ``store.clean()`` and
-        whatever else it sweeps on a timer. Nothing calls it for the
-        embedder: an ask that swept would make the retention of one
-        delegate depend on how often another is asked for.
-
-        A branch goes when all of this holds: its job has finished (a
-        run still driving it is not idle, whatever the clock says), no
-        caller has pinned it (:meth:`pin`), and it has been idle for
-        ``idle`` seconds: since the latest of its last ask, its last
-        :meth:`pin` (``Job.touched``) and the end of its last run.
-        Reading its answer changes nothing, the idle clock included. The
-        child's record stays and its job's status becomes ``expired``,
-        keeping the time its run finished; its answer is dropped, since
-        the branch the answer describes is gone. :meth:`base` still
-        answers, because the fork point is recorded in the table rather
-        than read off the branch.
-
-        **Only this session's own jobs**: the children in its call table,
-        which on a shared table includes jobs other helpers asked for it.
-        A delegate's own delegates — ``<child>.<pet>`` — are in that
-        child's table, and are the helper the runner built for it to
-        sweep. Ownership is what the table records, never inferred from
-        the dot in a name: a human may create ``foo.notes`` beside
-        ``foo``, and a sweep that deleted by prefix would take it. A run
-        in flight anywhere holds its child, cancelled or not.
-
-        ``spare`` names jobs this sweep leaves alone, spelled as any
-        verb takes a job's name; one no job has is ignored. It is for
-        an embedder that decides retention by rules of its own — a
-        delegate whose own delegates are still in use, say — where
-        :meth:`pin` would outlast the reason: the pin stays until it
-        is taken back, and a shared table keeps it across restarts.
-
-        ``min_age`` is :meth:`Store.delete`'s grace period for the
-        orphan commits a deleted branch leaves behind.
-        """
-        store = self._ws.store
-        if store is None:
-            raise SessionsError(
-                f"cannot sweep the branches of {self._ws.session!r}: that "
-                "session was not opened from a store, so there is no store to "
-                "delete them from"
-            )
-        self._reconcile()
-        now = time.time()
-        cutoff = now - idle
-        # An answer whose note a turn is reading right now is being
-        # collected: its branch is what the turn may merge next.
-        states = self._note_states()
-
-        spared = [spare] if isinstance(spare, str) else list(spare)
-
-        def mark(rows: CallRows, read: Any) -> Any:
-            left = {self._resolve(name, rows) for name in spared}
-            before: dict[str, Child] = {}
-            for name, child in rows.children.items():
-                row = rows.latest(name)
-                if (
-                    name in left
-                    or child.expired
-                    or child.pinned
-                    or row is None
-                    or row.running
-                    or name in self._busy
-                    or max(child.touched, row.finished or 0.0) > cutoff
-                    or any(
-                        states.get(note_id(run.id, run.owner)) == "delivered"
-                        for run in rows.runs(name)
-                    )
-                ):
-                    continue
-                before[name] = child
-            for name, child in before.items():
-                rows.children[name] = replace(child, expired=True)
-            return before, {}, set()
-
-        # The children are marked expired first and the branches deleted
-        # second, all in one critical section: once marked, no resume
-        # here or in another process starts on a branch this is about to
-        # delete. A delete that fails puts the records back as they were.
-        with self._lock:
-            before = self._table.records.change(mark)
-            if not before:
-                return []
-            names = sorted(before)
-            try:
-                store.delete(names, min_age=min_age)
-            except BaseException:
-                self._table.records.change(partial(_unexpire, before))
-                raise
-            # The answers go with the branches they describe, every
-            # run's, and so do their notes while they are pending: an
-            # earlier run's answer would otherwise still offer a merge
-            # of a branch that is gone.
-            rows = self._rows()
-            gone = [run for name in names for run in rows.runs(name)]
-            for run in gone:
-                self._withdraw(run)
-            self._table.records.change(
-                lambda rows, read: (None, {}, {run.id for run in gone})
-            )
-            return names
 
     # -- lifecycle -----------------------------------------------------
 
@@ -2939,16 +2835,6 @@ def _unheard(
         return True
     state = states.get(note_id(call.id, call.owner))
     return state == "pending" or (not pending_only and state == "delivered")
-
-
-def _unexpire(before: "dict[str, Child]", rows: CallRows, read: Any) -> Any:
-    """Put child records a sweep marked back as they were, for a sweep
-    whose delete failed."""
-    for name, old in before.items():
-        child = rows.children.get(name)
-        if child is not None and child.expired:
-            rows.children[name] = old
-    return None, {}, set()
 
 
 def _restore_row(
