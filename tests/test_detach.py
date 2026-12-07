@@ -180,6 +180,33 @@ def test_a_detached_call_whose_note_failed_is_told_by_a_reconcile(
     assert [n.call for n in inbox.pending()] == ["t1"]  # told once
 
 
+def test_a_call_owed_a_note_is_not_trimmed_before_it_is_told(ws, inbox, monkeypatch):
+    from nontainer.calltable import CallTable
+
+    table = CallTable(store=ws.store, inbox=inbox, keep=0)
+    toolset = _toolset(ws, inbox, call_table=table)
+    put = inbox.put
+
+    def failing_put(text, **kwargs):
+        if kwargs.get("call"):
+            raise OSError("inbox unreachable")
+        return put(text, **kwargs)
+
+    monkeypatch.setattr(inbox, "put", failing_put)
+    inbox.put("go on")
+    assert "still running" in toolset.run_python(SLOW.format(seconds=0.3)).text
+    inbox.drain()
+    _finished(table, "t1")
+    toolset.terminal("echo later")  # finishes, and trims to keep=0
+    assert [c.id for c in table.calls()] == ["t1"]
+
+    monkeypatch.setattr(inbox, "put", put)
+    table.reconcile()
+    assert _end_note(inbox, "t1").call == "t1"
+    toolset.terminal("echo after")
+    assert table.calls() == []
+
+
 def test_a_quick_call_is_never_told_of_in_a_note(ws, inbox):
     toolset = _toolset(ws, inbox, grace=5.0)
     toolset.terminal("echo hi")
