@@ -408,7 +408,7 @@ def test_a_delivered_answer_reads_back_from_json_as_it_was(parent, store):
                 id="n1",
                 text=answer.text,
                 kind="mechanism",
-                job=answer.branch,
+                call="t1",
                 answer=answer,
             ),
         )
@@ -520,7 +520,7 @@ def test_cancel_discards_the_answer_and_leaves_the_branch(parent, store):
         job = sessions.ask("go")
         started.wait(5)
         cancelled = sessions.cancel(job.name)
-        assert cancelled.status == "cancelled"
+        assert cancelled.status == "killed"
         release.set()
         sessions.close()
 
@@ -528,7 +528,7 @@ def test_cancel_discards_the_answer_and_leaves_the_branch(parent, store):
         assert answer.status == "failed" and answer.provenance["killed"]
         assert "too late" not in answer.text
         assert "stopped before it answered" in answer.text
-        assert sessions.list()[0].status == "cancelled"
+        assert sessions.list()[0].status == "killed"
 
     # the branch is left exactly as the delegate left it
     child = store.open(job.name)
@@ -546,15 +546,15 @@ def test_cancelling_a_finished_job_changes_nothing(parent, store):
     assert again.status == "answered"
 
 
-def test_keep_records_a_flag(parent, store):
+def test_pin_records_a_flag(parent, store):
     with Sessions(parent, Scripted(store, {}), inbox=Inbox()) as sessions:
         answer = sessions.ask("go", wait=True)
-        assert not sessions.list()[0].kept
-        kept = sessions.keep(answer.branch)
-        assert kept.kept
-        assert sessions.list()[0].kept
+        assert not sessions.list()[0].pinned
+        kept = sessions.pin(answer.branch)
+        assert kept.pinned
+        assert sessions.list()[0].pinned
         with pytest.raises(SessionsError, match="no job named"):
-            sessions.keep("nobody")
+            sessions.pin("nobody")
 
 
 # -- lifecycle -----------------------------------------------------------------
@@ -725,7 +725,7 @@ def test_cancel_before_landing_leaves_the_branch_untouched(parent, store):
     with Sessions(parent, Slow(), inbox=Inbox()) as sessions:
         job = sessions.ask("go")
         started.wait(5)
-        assert sessions.cancel(job.name).status == "cancelled"
+        assert sessions.cancel(job.name).status == "killed"
         release.set()
         sessions.close()
 
@@ -1543,11 +1543,11 @@ def test_the_name_you_asked_with_addresses_the_child(parent, store):
         second = sessions.ask("fix the 404", resume="backend", wait=True)
         assert second.branch == first.branch
         assert second.text == "answering fix the 404"
-        assert sessions.keep("backend").name == first.branch
+        assert sessions.pin("backend").name == first.branch
         assert sessions.cancel("backend").name == first.branch
         # what the tool says names the whole branch, which ws-git takes
-        said = run_action(sessions, "keep", name="backend")
-        assert said.startswith(f"{first.branch} kept")
+        said = run_action(sessions, "pin", name="backend")
+        assert said.startswith(f"{first.branch} pinned")
         said = run_action(sessions, "cancel", name="backend")
         assert said.startswith(f"{first.branch} had already finished")
         with pytest.raises(SessionsError, match="no job named 'frontend'"):
@@ -1646,7 +1646,7 @@ def test_a_cancelled_run_still_holds_its_child_until_the_runner_is_done(parent, 
         first = sessions.ask("polish the report")
         while not runner.seen:
             time.sleep(0.01)
-        assert sessions.cancel(first.name).status == "cancelled"
+        assert sessions.cancel(first.name).status == "killed"
 
         with pytest.raises(SessionsError, match="still stopping"):
             sessions.ask("now the summary", resume=first.name)
@@ -1700,7 +1700,7 @@ def test_a_job_cancelled_before_it_ran_frees_its_child(parent, store):
         while not runner.seen:
             time.sleep(0.01)
         queued = sessions.ask("polish the report")
-        assert sessions.cancel(queued.name).status == "cancelled"
+        assert sessions.cancel(queued.name).status == "killed"
         release.set()
 
         answer = sessions.ask("now the summary", resume=queued.name, wait=True)
@@ -1715,11 +1715,11 @@ def test_a_resumed_job_keeps_what_belongs_to_the_child(parent, store, fork_point
     from."""
     with Sessions(parent, Echo(), inbox=Inbox()) as sessions:
         first = sessions.ask("read it", fork_from="rates-2026", wait=True)
-        assert sessions.keep(first.branch).kept
+        assert sessions.pin(first.branch).pinned
         sessions.ask("read it again", resume=first.branch, wait=True)
         row = sessions.list()[0]
 
-    assert row.kept is True
+    assert row.pinned is True
     assert row.task == "read it again"
     assert row.origin == ("rates-2026", fork_point)
     assert sessions.base(first.branch) == fork_point
@@ -1728,17 +1728,17 @@ def test_a_resumed_job_keeps_what_belongs_to_the_child(parent, store, fork_point
 # -- the tool's half of keep -------------------------------------------------------
 
 
-def test_the_tool_keeps_a_job(parent, store):
-    """``sessions keep <name>`` promotes the job: what the tool says
+def test_the_tool_pins_a_job(parent, store):
+    """``sessions pin <name>`` pins the job: what the tool says
     and what the table records are the same fact."""
     runner = Echo()
     with Sessions(parent, runner, inbox=Inbox()) as sessions:
         sessions.ask("hold this", wait=True)
         name = sessions.list()[0].name
-        said = run_action(sessions, "keep", name=name)
-        assert name in said and "kept" in said
-        assert sessions.list()[0].kept is True
-        assert "no job named" in run_action(sessions, "keep", name="nobody")
+        said = run_action(sessions, "pin", name=name)
+        assert name in said and "pinned" in said
+        assert sessions.list()[0].pinned is True
+        assert "no job named" in run_action(sessions, "pin", name="nobody")
 
 
 # -- the tool's half of fork_from and resume ---------------------------------------
@@ -1879,7 +1879,7 @@ def test_a_finished_run_releases_only_its_own_hold_on_the_child(parent, store):
         assert len(heard) == 3 and heard[2].endswith("third")
 
 
-def test_a_keep_while_a_resume_is_being_set_up_survives_it(parent, store):
+def test_a_pin_while_a_resume_is_being_set_up_survives_it(parent, store):
     """What belongs to the child is read where the resumed job is
     installed, so a keep that lands while the resume is being prepared
     is not overwritten by a copy taken a moment earlier.
@@ -1906,13 +1906,13 @@ def test_a_keep_while_a_resume_is_being_set_up_survives_it(parent, store):
         worker = threading.Thread(target=resume)
         worker.start()
         looked_up.wait(5)
-        assert sessions.keep(first.branch).kept
+        assert sessions.pin(first.branch).pinned
         kept.set()
         worker.join(10)
 
         row = sessions.list()[0]
 
-    assert row.kept is True
+    assert row.pinned is True
     assert row.task == "second"
 
 

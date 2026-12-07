@@ -80,7 +80,7 @@ def test_an_answer_lands_as_a_mechanism_note(helper):
     landed(helper, job.name)
     [note] = helper.inbox.pending()
     assert note.kind == "mechanism" and note.label == f"delegate {job.name}"
-    assert note.job == job.name and str(note.answer) == "did polish"
+    assert note.call == job.call and str(note.answer) == "did polish"
     row = latest(helper, job.name)
     assert note.id == note_id(row.id, row.owner) and note.call == row.id
     assert "did polish" in note.text and "ws-git" in note.text
@@ -268,7 +268,7 @@ def test_a_child_with_a_long_name_still_gets_its_note(helper):
     job = helper.ask("polish", name=long)
     landed(helper, job.name)
     [note] = helper.inbox.pending()
-    assert len(note.id) <= 200 and note.job == job.name
+    assert len(note.id) <= 200 and note.answer.branch == job.name
     assert "did polish" in run_action(helper, "result", name=job.name)
     assert helper.inbox.pending() == []  # withdrawn under the same id
 
@@ -391,9 +391,9 @@ def test_an_orphan_is_noted_once_in_a_shared_inbox(store, parent):
     ]
     try:
         notes = store.inbox("analyst").pending()
-        assert [n.job for n in notes] == ["analyst.ghost"]
-        assert notes[0].answer.provenance["orphaned"]
-        assert [j.status for j in helpers[0].list()] == ["orphaned"]
+        assert [n.answer.branch for n in notes] == ["analyst.ghost"]
+        assert notes[0].answer.provenance["lost"]
+        assert [j.status for j in helpers[0].list()] == ["lost"]
     finally:
         for h in helpers:
             h.close()

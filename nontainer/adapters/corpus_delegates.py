@@ -161,7 +161,7 @@ class CorpusDelegates:
             helper.close()
             for job in helper.list():
                 text = ""
-                if job.status not in ("running", "cancelled", "expired"):
+                if job.status not in ("running", "killed", "expired"):
                     text = str(helper.result(job.name))
                 answers[_short(job.name)] = (job.status, text)
         with self._lock:

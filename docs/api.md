@@ -33,7 +33,7 @@ to import it from:
 | `nontainer.inbox` | `Inbox`, `Note`, `render`, `split`, `default_frame`, `MARK`; `InboxStore`, `InboxRow` and the two stores, `MemoryInboxStore` and `KvInboxStore`; `SETTLED_TTL`, `MAX_HOLD` ([Inbox and wake](api/inbox.md)) |
 | `nontainer.wake` | `Wake`, the wake policy for what a session does once a turn ends, and its decisions `Idle`, `Message`, `Woken`, `Spent`; `WAKE_BUDGET` ([the wake policy](api/inbox.md#the-wake-policy)) |
 | `nontainer.calltable` | `CallTable`, `Call`, `Child`, `CallRows`: the calls a session's tools run and its delegates' runs, `ws-ps`'s table ([the call table](api/adapters.md#the-shared-toolset-nontaineradapterstools), [delegates in it](sessions.md#the-call-table)) |
-| `nontainer.answers` | `render_answer`, `orphan_answer`, `leave_unanswered`, `unanswered_text`: a delegate's answer as its parent reads it, which the call table tells and `Sessions` builds on |
+| `nontainer.answers` | `render_answer`, `lost_answer`, `killed_answer`, `leave_unanswered`, `unanswered_text`: a delegate's answer as its parent reads it, which the call table tells and `Sessions` builds on |
 | `nontainer.compaction` | the `Fold` record, `record`, `folds`, `in_force`, and the helpers a loop may fold with |
 | `nontainer.conformance` | the harness corpus: `run`, `check`, `applies`, `Harness`; scenarios in `.corpus` and `.harness` ([extending.md](extending.md#a-harness--the-loop-that-drives-a-session)) |
 | `nontainer.adapters.agno_db` | `KvgitSessionDb`, `KvgitStoreDb`, `fork_session` — agno session storage over a store |

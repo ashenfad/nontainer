@@ -24,10 +24,10 @@ def test_notes_come_out_in_arrival_order():
 def test_put_mints_a_unique_id_and_stamps_the_note():
     box = Inbox()
     a = box.put("hello")
-    b = box.put("evidence", kind="mechanism", label="delegate quiet-otter", job="q")
+    b = box.put("evidence", kind="mechanism", label="delegate quiet-otter", call="t1")
     assert a.id != b.id
-    assert a.kind == "principal" and a.label == "" and a.job is None
-    assert b.kind == "mechanism" and b.job == "q"
+    assert a.kind == "principal" and a.label == "" and a.call is None
+    assert b.kind == "mechanism" and b.call == "t1"
     assert a.created > 0
 
 

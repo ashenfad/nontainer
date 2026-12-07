@@ -310,7 +310,7 @@ def test_a_cancel_leaves_an_earlier_answer_to_its_own_note(parent, store):
         sessions.ask("and a title", resume=job.name)
 
         cancelled = sessions.cancel(job.name)
-        assert cancelled.status == "cancelled"
+        assert cancelled.status == "killed"
         assert asks(cancelled) == [("and a title", "unanswered")]
         assert sessions.result(job.name).provenance["killed"]
         [note] = inbox.pending()  # the stopped run is told once it ends
@@ -378,7 +378,7 @@ def test_an_orphan_leaves_its_asks_unanswered_and_says_so(store, parent):
     )
     try:
         [job] = helper.list()
-        assert job.status == "orphaned"
+        assert job.status == "lost"
         assert asks(job) == [("also the date", "unanswered")]
         answer = helper.result(name)
         assert "left unanswered" in answer.text and "1. also the date" in answer.text
@@ -541,7 +541,7 @@ def test_a_cancel_between_carrying_and_starting_starts_nothing(
         heard(sessions, at_least=2)
     told = [str(a) for _, a in answers(sessions)]
     assert runner.tasks == ["the report"]
-    assert final.status == "cancelled" and second.state == "killed"
+    assert final.status == "killed" and second.state == "killed"
     # the run carrying it was cancelled, so nothing answered it
     assert asks(first) == [("also the date", "carried")]
     assert asks(final) == [("also the date", "unanswered")]
@@ -576,7 +576,7 @@ def test_an_async_cancel_between_carrying_and_starting_starts_nothing(
             await sessions.aclose()
 
     fired, final = asyncio.run(main())
-    assert fired and final.status == "cancelled"
+    assert fired and final.status == "killed"
     assert inner.tasks == ["the report"]
     assert asks(final) == [("also the date", "unanswered")]
 
@@ -655,7 +655,7 @@ def test_a_resume_of_an_orphan_leaves_its_report_to_its_note(store, parent):
     runner.gate = threading.Event()
     helper = Sessions(parent, runner, calls=store.calls("analyst"), inbox=inbox)
     try:
-        assert helper.list()[0].status == "orphaned"
+        assert helper.list()[0].status == "lost"
         helper.ask("carry on", resume="ghost")
         runner.wait_started()
         said = run_action(helper, "cancel", name=name)

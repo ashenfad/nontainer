@@ -236,7 +236,7 @@ def test_calls_after_a_detach_run_beside_it_and_land(ws, inbox):
     assert [c.state for c in toolset.call_table.calls()] == ["done", "done"]
 
 
-def test_a_detached_call_whose_change_no_longer_applies_is_kept(ws, inbox):
+def test_a_detached_call_whose_change_no_longer_applies_is_held(ws, inbox):
     ws.files.write("/workspace/shared.txt", "base")
     ws.commit({"tool": "seed"})
     toolset = _toolset(ws, inbox)
@@ -254,7 +254,7 @@ def test_a_detached_call_whose_change_no_longer_applies_is_kept(ws, inbox):
     assert "NOT applied to the workspace" in note.text
     assert ws.files.read("/workspace/shared.txt") == b"from t2\n"
     call = toolset.call_table.get("t1")
-    assert call.state == "kept" and call.fork is not None
+    assert call.state == "held" and call.fork is not None
 
 
 def test_killing_a_detached_call_drops_its_change(ws, inbox):

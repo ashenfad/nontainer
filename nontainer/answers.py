@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 __all__ = [
     "killed_answer",
     "leave_unanswered",
-    "orphan_answer",
+    "lost_answer",
     "render_answer",
     "unanswered_text",
 ]
@@ -38,8 +38,8 @@ def render_answer(answer: Answer) -> str:
     """
     name = answer.branch or "the delegate"
     ended = (
-        "orphaned"
-        if answer.provenance.get("orphaned")
+        "lost"
+        if answer.provenance.get("lost")
         else "stopped"
         if answer.provenance.get("killed")
         else None
@@ -97,7 +97,7 @@ def render_answer(answer: Answer) -> str:
     return "\n".join(lines)
 
 
-def orphan_answer(call: Call) -> Answer:
+def lost_answer(call: Call) -> Answer:
     """What the parent reads for a delegate's run ``call`` that was
     lost: the process running it ended, or stopped renewing its lease."""
     name = call.child or ""
@@ -111,7 +111,7 @@ def orphan_answer(call: Call) -> Answer:
         ),
         status="failed",
         branch=name,
-        provenance={"orphaned": True, "started": call.started},
+        provenance={"lost": True, "started": call.started},
     )
 
 
@@ -139,7 +139,7 @@ def leave_unanswered(
     asks: "tuple[Ask, ...]", run: str
 ) -> "tuple[tuple[Ask, ...], list[Ask]]":
     """Every ask run ``run`` was to answer, left unanswered: the run was
-    cancelled, or orphaned. Returns the asks and the ones newly left."""
+    killed, or lost. Returns the asks and the ones newly left."""
     marked: list[Ask] = []
     left: list[Ask] = []
     for ask in asks:

@@ -380,7 +380,6 @@ def test_a_note_keeps_its_fields_and_answer(open_inbox):
         "it answered",
         kind="mechanism",
         label="delegate otter",
-        job="otter",
         call="t4",
         answer=answer,
     )

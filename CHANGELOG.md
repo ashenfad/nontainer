@@ -25,6 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking: each run of a delegate answers in its own note**, under its row's id (`call-<id>.<owner>`): a resume no longer folds an unheard answer into the next, a cancel discards only the stopped run's answer, and `Job.answer_kept` is gone.
 - **Breaking: `ws-ps kill` and a turn's stop reach a delegate's run**, as they reach any call: a `wait=true` ask waits on the run's own row, and an ask made after its turn stopped starts nothing.
 - **Breaking: a stopped delegate run is told in a note, and `result()` reads its answer as failed** (provenance `killed`) instead of raising.
+- **Breaking: calls and delegates share one vocabulary**: the call state `kept` is `held` (`Landing.held`), and a job's `cancelled` and `orphaned` are `killed` and `lost` (provenance `{"lost": True}`, `answers.lost_answer`).
+- **Breaking: `Sessions.keep(kept=)` is `Sessions.pin(pinned=)`**, with `sessions pin` for the agent and `Job.pinned`, over the new `CallTable.pin`, `children()` and `child()`.
+- **Breaking: `Note.job` is gone**: a delegate's note names its run's row in `Note.call`, as any call's does, and `note.answer.branch` names the child.
 - **Storage: the delegate ledger (`nontainer.ledger`, `store.ledger()`) is gone**; call rows gain a delegate run's fields (`child`, `child_run`, `task`, `asks`, `answered`, `ref`, `changed`, `uncommitted`) and the table a `Child` record per delegate, with `run`, `scope` and `unsaid`.
 
 ## 0.20.0 - 2026-12-06

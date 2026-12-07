@@ -31,7 +31,7 @@ sessions.ask(task, *, name=None, paths=None, inherit=None,
 sessions.list() -> list[Job]
 sessions.result(name) -> Answer      # a read; JobRunning while it runs
 sessions.cancel(name) -> Job        # stops the run: its answer discarded, a note says so
-sessions.keep(name, *, kept=True) -> Job   # out of the retention sweep; kept=False puts it back
+sessions.pin(name, *, pinned=True) -> Job  # out of the retention sweep; pinned=False puts it back
 sessions.base(name) -> str | None    # the commit it was forked from
 sessions.sweep(idle, *, min_age=3600, spare=()) -> list[str]   # the branches it took
 sessions.close()                     # joins the workers (a second close waits for the first); the branches stay
@@ -153,7 +153,7 @@ merges back as any fork does.
 `resume` gives a new task to a child this session already has: the
 same branch with its conversation kept, and no second fork. Everything
 that belongs to the CHILD carries over — where it was forked from, its
-base, whether it is `keep`-flagged — and only the run is new: the
+base, whether it is pinned — and only the run is new: the
 task, the status, the answer, the timings. A fork point that the child
 did not come from is refused, since a child answers from the state
 whose conversation it carries, and `inherit` must stay `"fresh"`
@@ -221,7 +221,7 @@ stores, and the order of steps is what keeps this exact:
   notes, so a run that only lost its lease cannot have one requeued to
   it. A carried run that cannot start leaves its asks unanswered too.
   Either way the unanswered asks are named in what the parent reads:
-  the orphan's answer, the failed answer, and the cancel action's
+  the lost run's answer, the failed answer, and the cancel action's
   result. So `carried` always means an answer covers the ask.
 
 A note that arrives after the delegate's last tool call spends one of
@@ -304,12 +304,12 @@ alone.
 `Inbox()` the harness hands its turns), and puts every answer into it
 the moment it lands, as a `mechanism` note (the delegation mechanism
 speaking, not the person the agent works for) labelled
-`delegate <child>`, carrying the `Answer` (`note.job`, `note.answer`),
+`delegate <child>`, carrying the `Answer` (`note.answer`, whose `branch` is the child),
 under its run's row id in the call table (`call-<id>.<owner>`, with
 `note.call` the row's id). Delivery is then the inbox's: a tool result
 drains it (mid-turn rather than on the next turn), a woken turn opens
 with it (`turn.opening()`), and the turn's end settles it. A failure
-and an orphan's report (below) arrive the same way, and so does a
+and a lost run's report (below) arrive the same way, and so does a
 stopped run's, once it has ended: its answer is discarded, and the note
 says it was stopped and names the asks it leaves unanswered (status
 `failed`, provenance `{"killed": True, ...}`), which is also what
@@ -346,7 +346,7 @@ in-memory inbox of the server's own, and the agent reads them with
 
 A delegate leaves a branch behind, and a delegating session accumulates
 them. `sessions.sweep(idle)` deletes the branch of every job that has
-finished, is held by no run, was not `keep`-flagged, has been idle
+finished, is held by no run, is not pinned, has been idle
 for `idle` seconds, and does not have its answer's note in a turn's
 hands (delivered and not yet settled):
 
@@ -359,8 +359,8 @@ grace period for the orphan commits a deleted branch leaves behind.
 
 `spare` names jobs this sweep leaves alone, spelled as any verb takes a
 job's name. It is for retention rules of the embedder's own (a
-delegate whose own delegates are still in use, say), where a `keep`
-would outlast the reason: the flag stays until `keep(name, kept=False)`
+delegate whose own delegates are still in use, say), where a pin
+would outlast the reason: a pin stays until `pin(name, pinned=False)`
 takes it back, and on a shared table it survives restarts.
 
 It is a verb the embedder **schedules** — the `reap_idle` pattern —
@@ -369,15 +369,15 @@ would make one delegate's retention depend on how often another is
 asked for.
 
 Idleness runs from the latest of `Job.touched` (set when the task is
-given, and moved forward by `keep` either way) and the end of the job's
-last run. Reading the answer changes nothing, since reads are pure: a
-delegate still in use is one that is asked again, or kept.
+given, and moved forward by a pin or an un-pin) and the end of the
+job's last run. Reading the answer changes nothing, since reads are
+pure: a delegate still in use is one that is asked again, or pinned.
 
 The job's record survives its branch (`Child.expired`). Its status
 becomes `expired`, it keeps the time its last run finished, and its
 answer is dropped, since what the answer describes is gone. The three verbs that need the branch —
-`result`, `keep`, and an `ask(resume=...)` — raise `BranchExpired`
-naming the way forward, which is to ask again and `keep` the next one.
+`result`, `pin`, and an `ask(resume=...)` — raise `BranchExpired`
+naming the way forward, which is to ask again and pin the next one.
 `base(name)` still answers: the fork point is recorded in the child's
 record, not read off the branch.
 
@@ -405,13 +405,15 @@ boundaries where a handle does not — the job's `name` is the
 serialization format every later verb takes.
 
 ```python
-Job(name, task, status, ref, started, finished, touched, changed, kept,
-    uncommitted, origin, asks)
+Job(name, task, status, ref, started, finished, touched, changed, pinned,
+    uncommitted, origin, asks, call)
 # status: nontainer.JobStatus — running | answered | declined | capped
-#         | cancelled | failed | orphaned (its run's process stopped;
-#         shared table only) | expired (its branch was swept)
-# touched: when the task was given or last kept — with the run's end,
-#         what sweep() measures
+#         | killed (its run was stopped) | failed | lost (its run's
+#         process stopped; shared table only) | expired (its branch was
+#         swept)
+# touched: when the task was given or last pinned or un-pinned — with
+#         the run's end, what sweep() measures
+# call: the latest run's row id in the call table
 # origin: (the fork point as spelled, its commit) — None when the
 #         child was forked from the asking session
 # task: what the latest run was asked; asks: the follow-ups sent to
@@ -450,7 +452,7 @@ A run is a `sessions` row naming its child, what it was asked and the
 asks sent to it, and once it lands, how it answered, what it landed
 (`ref`, `changed`, `uncommitted`) and the encoded `Answer` as the row's
 output. What belongs to the child rather than to one run (where it was
-forked from, `keep`, when it was last touched, whether a sweep took
+forked from, its pin, when it was last touched, whether a sweep took
 its branch) is a `Child` record beside the rows. A child's latest run
 outlasts the table's trim, as long as the child's record.
 
@@ -501,9 +503,9 @@ flight elsewhere from one whose process died. So on a shared table a
 run holds a lease, as every call there does: its row names the table
 running it and carries a beat that table renews every `beat_every`
 seconds. A run whose lease has gone `orphan_after` seconds without a
-beat is lost, and its job **orphaned**: the first table to reconcile
+beat is lost, and so is its job: the first table to reconcile
 marks it so and tells the session in a note (an answer with status
-`failed`, provenance `{"orphaned": True, ...}`), once, however many
+`failed`, provenance `{"lost": True, ...}`), once, however many
 helpers notice. The branch holds whatever the run got done, and
 `ask(resume=name)` gives it a new run there; nothing replays the lost
 one. A table never finds its own runs lost. A child whose run another
@@ -517,7 +519,7 @@ The lease is also a fencing token. A run lands its answer only while
 its row is still running, so a run that was merely slow (its process
 paused past `orphan_after`) and was found lost meanwhile lands
 nothing: its answer is logged and dropped rather than written over
-the orphan report.
+the report of its loss.
 
 Declining and running out of budget **resolve**: the caller reads a
 status, never catches an exception. `JobRunning`, `BranchExpired` and
@@ -533,7 +535,7 @@ build_server(ws, sessions=runner)
 ```
 
 One tool named `sessions` with an `action` argument (`ask`, `list`,
-`result`, `cancel`, `keep`) — the shape `test_app` has — so the model
+`result`, `cancel`, `pin`) — the shape `test_app` has — so the model
 learns one spelling for delegation and one, `ws-git` in the terminal,
 for versioning. No runner, no tool: an agent that cannot delegate is
 never told about delegation, and which actions a deployment allows is

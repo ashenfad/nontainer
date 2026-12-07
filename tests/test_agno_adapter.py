@@ -333,7 +333,7 @@ def test_agno_sessions_tool_round_trips_a_delegate(tmp_path):
 
         name = [j.name for j in tk.sessions.list()][0]
         assert call(action="result", name=name).startswith("polished the report")
-        assert "kept" in call(action="keep", name=name)
+        assert "pinned" in call(action="pin", name=name)
         assert "unknown action" in call(action="nope")
         assert "needs a task" in call(action="ask")
         assert "no job named" in call(action="result", name="nobody")
@@ -920,7 +920,7 @@ def test_a_delegate_answer_arrives_with_the_next_tool_result(tmp_path):
         assert "inbox" not in again.result
         # and it is under requeue like any other delivered note
         assert tk.begin_turn() is None
-        assert [n.job for n in tk.inbox.pending()] == [job.name]
+        assert [n.call for n in tk.inbox.pending()] == [job.call]
     finally:
         tk.sessions.close()
         ws.close()

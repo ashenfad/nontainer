@@ -1,4 +1,4 @@
-"""Retention for delegate branches: idle TTL, touch-on-read, and keep.
+"""Retention for delegate branches: idle TTL and pins.
 
 A delegate leaves a branch behind and nothing here deletes one on its
 own — the embedder schedules ``sessions.sweep(idle=...)`` beside its
@@ -55,7 +55,7 @@ class Scripted:
         return self.text
 
 
-def test_a_finished_unkept_job_past_idle_is_swept(parent, store):
+def test_a_finished_unpinned_job_past_idle_is_swept(parent, store):
     """The branch goes, the job stays and says why it has nothing to
     read."""
     with Sessions(parent, Scripted(store), inbox=Inbox()) as sessions:
@@ -75,10 +75,10 @@ def test_a_finished_unkept_job_past_idle_is_swept(parent, store):
             sessions.result(name)
 
 
-def test_a_kept_job_is_promoted_out_of_the_sweep(parent, store):
+def test_a_pinned_job_is_spared_by_the_sweep(parent, store):
     with Sessions(parent, Scripted(store), inbox=Inbox()) as sessions:
         name = sessions.ask("write notes", wait=True).branch
-        sessions.keep(name)
+        sessions.pin(name)
         age(sessions, name, 120)
 
         assert sessions.sweep(idle=60, min_age=0) == []
@@ -112,7 +112,7 @@ def test_a_running_job_is_not_swept(parent, store):
 
 def test_reading_an_answer_leaves_the_idle_clock_alone(parent, store):
     """A read changes nothing: idleness runs from the job's last ask,
-    keep or run, and reading its answer is none of those."""
+    pin or run, and reading its answer is none of those."""
     with Sessions(parent, Scripted(store), inbox=Inbox()) as sessions:
         name = sessions.ask("write notes", wait=True).branch
         age(sessions, name, 120)
@@ -122,8 +122,8 @@ def test_reading_an_answer_leaves_the_idle_clock_alone(parent, store):
         assert sessions.sweep(idle=60, min_age=0) == [name]
 
 
-def test_keep_after_the_sweep_is_refused(parent, store):
-    """There is nothing left to keep, and saying so beats recording a
+def test_a_pin_after_the_sweep_is_refused(parent, store):
+    """There is nothing left to pin, and saying so beats recording a
     flag over a branch that is gone."""
     with Sessions(parent, Scripted(store), inbox=Inbox()) as sessions:
         name = sessions.ask("write notes", wait=True).branch
@@ -131,39 +131,39 @@ def test_keep_after_the_sweep_is_refused(parent, store):
         sessions.sweep(idle=60, min_age=0)
 
         with pytest.raises(BranchExpired, match="already swept"):
-            sessions.keep(name)
-        assert sessions.list()[0].kept is False
+            sessions.pin(name)
+        assert sessions.list()[0].pinned is False
 
 
-def test_a_keep_taken_back_puts_the_job_back_in_the_sweep(parent, store):
-    """A keep lasts until it is taken back, and taking it back is
+def test_an_unpin_puts_the_job_back_in_the_sweep(parent, store):
+    """A pin lasts until it is taken back, and taking it back is
     dealing with the delegate: its idle time counts from then."""
     with Sessions(parent, Scripted(store), inbox=Inbox()) as sessions:
         name = sessions.ask("write notes", wait=True).branch
-        sessions.keep(name)
+        sessions.pin(name)
         age(sessions, name, 120)
         assert sessions.sweep(idle=60, min_age=0) == []
 
-        job = sessions.keep(name, kept=False)
-        assert job.kept is False
-        assert sessions.list()[0].kept is False
+        job = sessions.pin(name, pinned=False)
+        assert job.pinned is False
+        assert sessions.list()[0].pinned is False
         assert sessions.sweep(idle=60, min_age=0) == []  # touched just now
 
         age(sessions, name, 120)
         assert sessions.sweep(idle=60, min_age=0) == [name]
 
 
-def test_taking_back_the_keep_of_a_swept_job_changes_nothing(parent, store):
-    """The branch is already gone, so there is no keep to take back:
+def test_unpinning_a_swept_job_changes_nothing(parent, store):
+    """The branch is already gone, so there is no pin to take back:
     the job comes back as it is, still expired."""
     with Sessions(parent, Scripted(store), inbox=Inbox()) as sessions:
         name = sessions.ask("write notes", wait=True).branch
         age(sessions, name, 120)
         sessions.sweep(idle=60, min_age=0)
 
-        job = sessions.keep(name, kept=False)
+        job = sessions.pin(name, pinned=False)
         assert job.status == "expired"
-        assert job.kept is False
+        assert job.pinned is False
 
 
 def test_a_spared_job_waits_for_the_next_sweep(parent, store):
@@ -179,7 +179,7 @@ def test_a_spared_job_waits_for_the_next_sweep(parent, store):
         assert first in store.sessions()
         jobs = {job.name: job for job in sessions.list()}
         assert jobs[first].status != "expired"
-        assert jobs[first].kept is False
+        assert jobs[first].pinned is False
 
         assert sessions.sweep(idle=60, min_age=0) == [first]
 

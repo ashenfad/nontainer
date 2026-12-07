@@ -114,10 +114,10 @@ def test_a_stop_of_the_turn_stops_its_delegates_and_not_earlier_ones(ws, made):
     _settle(toolset, "t1")
     _settle(toolset, "t2")
     jobs = {job.name: job for job in toolset.sessions.list()}
-    assert jobs[earlier].status == "answered" and jobs[later].status == "cancelled"
+    assert jobs[earlier].status == "answered" and jobs[later].status == "killed"
     assert (table.get("t1").state, table.get("t2").state) == ("done", "killed")
     heard(toolset.sessions, at_least=2)
-    told = {note.job: note for note in toolset.inbox.pending()}
+    told = {note.answer.branch: note for note in toolset.inbox.pending()}
     assert told[earlier].answer.text == "did survey the repo"
     assert "was stopped before it answered" in told[later].answer.text
 

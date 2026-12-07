@@ -54,7 +54,7 @@ from dataclasses import asdict, dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
 
 from ._kvdoc import KvDocument, MemoryDocument, compact_json, drop_prefixes
-from .errors import ScopeClosed
+from .errors import BranchExpired, ScopeClosed
 
 if TYPE_CHECKING:
     from .inbox import Inbox
@@ -100,7 +100,7 @@ POLL_EVERY = 0.5
 BOUND_RUNS = 8
 
 #: How many finished calls a table keeps, newest first. Running calls,
-#: and calls whose work is kept on a scratch session, are kept besides.
+#: and calls whose work is held on a scratch session, are kept besides.
 KEEP = 100
 
 #: The most of a call's output a table keeps, in characters.
@@ -121,13 +121,13 @@ def note_id(call_id: str, owner: str) -> str:
     return f"call-{call_id}.{owner}"
 
 
-CallState = Literal["running", "done", "kept", "killed", "failed", "lost"]
+CallState = Literal["running", "done", "held", "killed", "failed", "lost"]
 """What became of a call:
 
 - ``running``: it has not ended;
 - ``done``: it ended, and its change (if any) is on the session;
-- ``kept``: it ended on a fork, and its change no longer applied to the
-  session, so it is kept on the scratch session :attr:`Call.fork` names;
+- ``held``: it ended on a fork, and its change no longer applied to the
+  session, so it is held on the scratch session :attr:`Call.fork` names;
 - ``killed``: :meth:`CallTable.kill` stopped it; a forked call's change
   was dropped;
 - ``failed``: running it raised, so it returned no result;
@@ -168,7 +168,7 @@ class Call:
 
     fork: str | None = None
     """The scratch session it runs on (forked calls), and, once it is
-    ``kept`` or ``lost``, the one holding its work, until a
+    ``held`` or ``lost``, the one holding its work, until a
     :meth:`CallTable.sweep` deletes it."""
 
     owner: str = ""
@@ -512,7 +512,7 @@ def summarize(command: str) -> str:
     return first + (" …" if more else "")
 
 
-Verdict = Literal["land", "drop", "keep"]
+Verdict = Literal["land", "drop", "hold"]
 
 
 class LiveCall:
@@ -605,7 +605,7 @@ class LiveCall:
 
     def decide(self) -> Verdict:
         """At the end of a forked call: ``"land"`` its change, ``"drop"``
-        it (the call was killed), or ``"keep"`` it on its scratch session
+        it (the call was killed), or ``"hold"`` it on its scratch session
         (its row was found lost, or no longer names this table). Once
         this has said ``"land"``, a kill comes too late."""
         with self._lock:
@@ -631,13 +631,13 @@ class LiveCall:
         output: str = "",
         error: bool = False,
         commit: str | None = None,
-        kept: str | None = None,
+        held: str | None = None,
         detached: bool = False,
         noted: bool = False,
     ) -> None:
         """Record how the call ended: its ``state``, the ``output`` the
         agent read, whether that was an ``error``, the ``commit`` a
-        landed change made, and the scratch session a ``kept`` change
+        landed change made, and the scratch session a ``held`` change
         is on. A ``detached`` call's end is told in a note, put before
         this so that a reader who finds the call ended finds the note
         too; ``noted`` says whether that put went in. Nothing is
@@ -649,7 +649,7 @@ class LiveCall:
                 output=output,
                 error=error,
                 commit=commit,
-                kept=kept,
+                held=held,
                 detached=detached,
                 noted=noted,
             )
@@ -837,7 +837,7 @@ class CallTable:
         output: str,
         error: bool,
         commit: str | None,
-        kept: str | None,
+        held: str | None,
         detached: bool,
         noted: bool,
     ) -> None:
@@ -859,7 +859,7 @@ class CallTable:
                 finished=now,
                 error=error,
                 commit=commit,
-                fork=kept if state == "kept" else None,
+                fork=held if state == "held" else None,
                 detached=detached,
                 noted=noted,
             )
@@ -935,7 +935,7 @@ class CallTable:
         def claim(rows: CallRows, read: Any) -> Any:
             row = rows.calls.get(call_id)
             if row is None or row.owner != self._owner or not row.running:
-                return "keep", {}, set()
+                return "hold", {}, set()
             if row.kill_requested:
                 return "drop", {}, set()
             rows.calls[call_id] = replace(row, landing=True)
@@ -994,6 +994,46 @@ class CallTable:
         returned one. ``KeyError`` for a call not kept."""
         self.get(call_id)
         return self._records.outputs([call_id]).get(call_id)
+
+    def children(self) -> dict[str, Child]:
+        """Every delegate's child the table records, by name. A read."""
+        return dict(self._records.rows().children)
+
+    def child(self, name: str) -> Child:
+        """Child ``name``'s record; ``KeyError`` for one the table has no
+        record of. A read."""
+        children = self._records.rows().children
+        if name not in children:
+            raise KeyError(f"no delegate {name!r} is recorded here")
+        return children[name]
+
+    def pin(self, name: str, *, pinned: bool = True) -> Child:
+        """Spare child ``name``'s branch from the sweep until it is
+        un-pinned (``pinned=False``); returns its record. Either way the
+        child is touched: un-pinned, it is idle from now.
+
+        Pinning a child the sweep already took raises
+        :class:`~nontainer.BranchExpired`: there is no branch left to
+        spare. Un-pinning one changes nothing. ``KeyError`` for a child
+        the table has no record of."""
+        now = time.time()
+
+        def mark(rows: CallRows, read: Any) -> Any:
+            child = rows.children.get(name)
+            if child is None:
+                raise KeyError(f"no delegate {name!r} is recorded here")
+            if child.expired:
+                if pinned:
+                    raise BranchExpired(
+                        f"delegate {name!r} expired: its branch was swept, so "
+                        "there is nothing to pin"
+                    )
+                return child, {}, set()
+            child = replace(child, pinned=pinned, touched=now)
+            rows.children[name] = child
+            return child, {}, set()
+
+        return self._records.change(mark)
 
     def kill(self, call_id: str) -> bool:
         """Stop call ``call_id``; whether it was running to be stopped.
@@ -1165,7 +1205,7 @@ class CallTable:
 
     def sweep(self, *, older_than: float = 3600.0) -> list[str]:
         """Delete the scratch sessions holding the work of calls that
-        were ``kept`` or ``lost`` at least ``older_than`` seconds ago;
+        were ``held`` or ``lost`` at least ``older_than`` seconds ago;
         returns the sessions deleted. Their rows stay, without a
         :attr:`Call.fork`, until the table forgets them. Needs the
         ``store`` the table was built with."""
@@ -1179,7 +1219,7 @@ class CallTable:
         doomed = {
             c.id: c.fork
             for c in self._records.rows().calls.values()
-            if c.state in ("kept", "lost")
+            if c.state in ("held", "lost")
             and c.fork is not None
             and c.finished is not None
             and now - c.finished >= older_than
@@ -1424,18 +1464,18 @@ def note_parts(call: Call, output: str | None) -> tuple[str, str, dict[str, Any]
 
     if call.child is None:
         return _owed_text(call), CALLS_LABEL, {}
-    from .answers import killed_answer, orphan_answer, render_answer
+    from .answers import killed_answer, lost_answer, render_answer
 
     if call.state == "done" and output is not None:
         answer = decode_answer(output)
     elif call.state == "lost":
-        answer = orphan_answer(call)
+        answer = lost_answer(call)
     else:
         answer = killed_answer(call)
     return (
         render_answer(answer),
         f"delegate {call.child}",
-        {"job": call.child, "answer": answer},
+        {"answer": answer},
     )
 
 
@@ -1447,7 +1487,7 @@ def _owed_text(call: Call) -> str:
         how = "was stopped"
     elif call.state == "failed":
         how = "failed"
-    elif call.state == "kept":
+    elif call.state == "held":
         how = (
             "finished, but its change was not applied to the workspace; it is "
             f"on session {call.fork}"

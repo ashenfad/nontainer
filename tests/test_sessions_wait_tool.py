@@ -132,7 +132,7 @@ def test_a_kill_stops_the_delegate_and_ends_the_wait(ws):
         text = box["out"].text
         assert "was stopped before it answered" in text and " stopped\n" in text
         (job,) = toolset.sessions.list()
-        assert job.status == "cancelled"
+        assert job.status == "killed"
         # A sync runner can't be interrupted: once it returns, the row
         # ends killed, and the agent, told by the wait, gets no note.
         runner.gate.set()

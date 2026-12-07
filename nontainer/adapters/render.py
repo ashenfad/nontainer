@@ -708,7 +708,7 @@ the whole workspace — and collect its answer on a later turn.
                    [resume="<name>"]
   action="list"    your jobs: name, status, what you asked for
   action="result"  name="..." — the answer, once the job is done
-  action="cancel"  name="..."     action="keep"  name="..."
+  action="cancel"  name="..."     action="pin"  name="..."
 
 ask returns at once with the child's name, and the delegate works
 beside you: its answer arrives on a later turn, `sessions list` shows
@@ -747,7 +747,7 @@ now.
 
 A delegate's branch does not live forever: one that has gone unread
 long enough is swept, and its job then reads `expired` with nothing
-left to read. action="keep" exempts one for good — say so while you
+left to read. action="pin" exempts one for good — say so while you
 are reading the answer, if that branch should still be there later.
 
 An answer names what the delegate LANDED: its branch head if it never

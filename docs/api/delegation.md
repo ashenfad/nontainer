@@ -29,7 +29,7 @@ helper.list() -> list[Job]; helper.result(name) -> Answer   # a read; JobRunning
                                                             # while it runs
 helper.cancel(name) -> Job   # stops the run (an async one at once): its
                              # answer discarded, a note says so
-helper.keep(name, *, kept=True); helper.base(name)   # kept=False takes a keep back
+helper.pin(name, *, pinned=True); helper.base(name)   # pinned=False takes a pin back
 helper.sweep(idle, *, min_age=3600, spare=())   # spare: names this sweep leaves alone
 helper.calls -> CallTable    # where its jobs' runs are kept
 helper.inbox -> Inbox        # where its answers are put as notes

@@ -528,10 +528,10 @@ def test_a_delegates_answer_arrives_as_a_mechanism_note(ws):
     with ws.turn("r1", inbox=inbox) as turn:
         text, (note,) = turn.deliver("ok")
         assert turn.deliver("ok") == ("ok", [])  # taken once
-    assert (note.kind, note.label, note.job) == (
+    assert (note.kind, note.label, note.call) == (
         "mechanism",
         "delegate s.child",
-        "s.child",
+        "t1",
     )
     assert note.answer.text == "the totals add up"
     assert "the totals add up" in text and "delegation mechanism" in text
