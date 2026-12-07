@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`Sessions.collect(name)` reads an answer and takes back its pending note**, for a host that hands a delegate's answer on itself; the agent's `sessions result` and an ask that waited collect this way.
 
 ### Fixed
-- **`sessions cancel` says a working delegate is stopped**, where it said one could not be interrupted; only a synchronous runner's run goes on, and the text says so.
+- **`sessions cancel` says whether a working delegate stopped**, where it always said one could not be interrupted; it reads the run's own runner, and hedges for a run another helper drives.
 
 ## 0.21.0 - 2026-12-07
 

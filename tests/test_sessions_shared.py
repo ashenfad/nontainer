@@ -19,7 +19,7 @@ import pytest
 from delegate_notes import age, answered, answers, ghost, heard, latest
 
 from nontainer import BranchExpired, SessionsError, Store
-from nontainer.sessions import Sessions, render_answer, render_jobs
+from nontainer.sessions import Sessions, render_answer, render_jobs, run_action
 from nontainer.wsgit import register_wsgit
 from nontainer.wsps import _list as _wsps_list
 
@@ -333,6 +333,20 @@ def test_a_cancel_from_another_helper_discards_the_answer(helpers, store):
     stopped = second.result(job.name)
     assert stopped.provenance["killed"] and "unwanted" not in stopped.text
     assert str(second.ask("again", resume=job.name, wait=True)) == "again"
+
+
+def test_the_cancel_action_hedges_for_a_run_another_helper_drives(helpers, store):
+    """This helper cannot see how the other helper's runner takes a
+    kill, so the reply says the run is asked to stop, not that it
+    stopped."""
+    slow = Gated(store, "unwanted", gated=True)
+    first = helpers(slow)
+    job = first.ask("one")
+    assert slow.started.wait(10)
+    second = helpers(Gated(store, "again"))
+    out = run_action(second, "cancel", name=job.name)
+    assert out.startswith(f"{job.name} cancelled: its run is asked to stop")
+    slow.go.set()
 
 
 def test_waiting_hears_an_answer_another_helper_lands(helpers, store):
