@@ -710,6 +710,11 @@ class Sessions:
         is. The agent's ``sessions result`` takes the note back when it
         is still pending, so the agent doesn't read the answer twice.
         """
+        return self._answer(name)[2]
+
+    def _answer(self, name: str) -> "tuple[str, JobRow, Answer]":
+        """Job ``name``'s key, row and answer, all from one read of the
+        ledger; raises as :meth:`result` does."""
         rows = self._ledger.rows()
         key = self._resolve(name, rows)
         row = rows.get(key)
@@ -735,20 +740,22 @@ class Sessions:
                 f"The branch is still there as the delegate left it: "
                 f"ws-git diff {key} shows what it had done."
             )
-        return answer
+        return key, row, answer
 
     def _collect(self, name: str) -> Answer:
         """:meth:`result`, for a caller that hands the answer to the
         model itself (the ``sessions result`` verb, an ask that waited):
         the answer's note is taken back while still pending, so the
         model doesn't read it twice. One already delivered is the
-        caller's in its turn, and stays."""
-        answer = self.result(name)
-        rows = self._ledger.rows()
-        key = self._resolve(name, rows)
-        row = rows.get(key)
-        if row is not None and row.noted:
-            self._withdraw(key, row.run)
+        caller's in its turn, and stays.
+
+        The note is the one for the run whose answer is returned, which
+        a resume landing meanwhile doesn't change. It is put first, in
+        case the run's own put hasn't come yet or failed: a put of the
+        same id later finds it here, withdrawn, and adds nothing."""
+        key, row, answer = self._answer(name)
+        self._post(key, row.run, answer)
+        self._withdraw(key, row.run)
         return answer
 
     def _outstanding(self) -> list[str]:
