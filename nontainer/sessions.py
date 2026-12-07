@@ -948,10 +948,9 @@ class Sessions:
         return self._cancel(name)[0]
 
     def _cancel(self, name: str) -> "tuple[Job, bool | None]":
-        """:meth:`cancel`, and whether it stops the run it caught:
-        ``True`` or ``False`` for a run here (see :meth:`_stops_locked`),
-        ``None`` when it caught none here, because the job had finished
-        or another helper on the shared table runs it."""
+        """:meth:`cancel`, and whether it stops the run it caught
+        (:meth:`_stops_locked`); ``None`` when that cannot be said here,
+        and when the job had already finished."""
         self._reconcile()
 
         def stop(rows: CallRows, read: Any) -> Any:
@@ -987,10 +986,12 @@ class Sessions:
     def _stops_locked(self, name: str) -> bool | None:
         """Whether a kill stops the run holding ``name`` in this helper,
         judged by that run's own runner (an ask can name one other than
-        the helper's): an async run is a task the kill cancels, and a
-        run still waiting to start never starts; a synchronous run a
-        worker has begun cannot be interrupted. ``None`` when no run
-        holds ``name`` here."""
+        the helper's). ``True`` for an async run, a task the kill
+        cancels, and for a run not scheduled yet, which never starts;
+        ``False`` for a synchronous run a worker has begun, which cannot
+        be interrupted. ``None`` when it cannot be said: a synchronous
+        run still queued may be begun by a worker before the kill
+        reaches it, and a run another helper drives is that helper's."""
         token = self._busy.get(name)
         if token is None:
             return None
@@ -1004,7 +1005,7 @@ class Sessions:
         future = self._futures.get(name)
         if self._future_tokens.get(name) != token or future is None:
             return False
-        return not (future.running() or future.done())
+        return False if future.running() or future.done() else None
 
     def _kill_run(self, name: str, token: int) -> None:
         """A kill reached run ``token``'s row (:meth:`cancel`, ``ws-ps
@@ -3317,8 +3318,9 @@ def run_action(
                 unanswered = [a for a in job.asks if a.state == "unanswered"]
                 # An async run is a task, which the cancel stops; a
                 # synchronous one is the embedder's loop, which nothing
-                # here can interrupt. A run another helper drives is
-                # asked to stop, and how it takes that is its runner's.
+                # here can interrupt once begun. A run only asked to
+                # stop (another helper's, or one still queued) goes as
+                # its runner allows.
                 how = {
                     True: "it is stopped",
                     False: "its runner can't be interrupted, so it runs on",
