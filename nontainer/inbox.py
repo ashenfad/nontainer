@@ -138,14 +138,11 @@ class Note:
     created: float = 0.0
     """When the note was queued, unix epoch seconds."""
 
-    job: str | None = None
-    """The delegation this note carries the answer of, when it carries
-    one; ``None`` otherwise."""
-
     call: str | None = None
     """The call-table row this note tells of (``t4``), for a note about
-    how a call ended or that it was lost; ``None`` otherwise. A host
-    picks out the notes about its calls by this rather than by id."""
+    how a call ended or that it was lost, a delegate's run included;
+    ``None`` otherwise. A host picks out the notes about its calls by
+    this rather than by id."""
 
     answer: Answer | None = field(default=None, compare=False)
     """The :class:`~nontainer.Answer` behind a delegate's note, for an
@@ -514,7 +511,6 @@ def _note_to_json(note: Note) -> bytes:
         "kind": note.kind,
         "label": note.label,
         "created": note.created,
-        "job": note.job,
         "call": note.call,
     }
     if note.answer is not None:
@@ -536,7 +532,6 @@ def _note_from_json(raw: bytes) -> Note:
         kind=data["kind"],
         label=data["label"],
         created=float(data["created"]),
-        job=data["job"],
         call=data.get("call"),
         answer=load(Answer, answer) if answer is not None else None,
         images=tuple(
@@ -776,7 +771,6 @@ class Inbox:
         id: "str | None" = None,  # noqa: A002 - the note's own field name
         kind: NoteKind = "principal",
         label: str = "",
-        job: "str | None" = None,
         call: "str | None" = None,
         answer: "Answer | None" = None,
         images: "Iterable[NoteImage]" = (),
@@ -792,7 +786,7 @@ class Inbox:
         is already here returns that note, in whatever state it is in.
         A settled or withdrawn note's id is remembered for
         ``settled_ttl``, so a retry does not bring it back. The same
-        id with different text, kind, label, job, call or images is a
+        id with different text, kind, label, call or images is a
         different note, and is refused with ``ValueError``.
 
         ``if_absent=True`` puts the note only if its id is not here yet,
@@ -812,7 +806,6 @@ class Inbox:
             kind=kind,
             label=label,
             created=time.time(),
-            job=job,
             call=call,
             answer=answer,
             images=_check_images(images),
@@ -1045,7 +1038,7 @@ class Inbox:
         *,
         kind: NoteKind = "principal",
         label: str = "",
-        job: "str | None" = None,
+        call: "str | None" = None,
         answer: "Answer | None" = None,
         attempt: "str | None" = None,
     ) -> Note:
@@ -1065,7 +1058,7 @@ class Inbox:
             kind=kind,
             label=label,
             created=time.time(),
-            job=job,
+            call=call,
             answer=answer,
         )
 
@@ -1307,7 +1300,7 @@ def _to_front(rows: list[InboxRow], ids: "list[str]") -> None:
 
 def _check_same(existing: Note, note: Note) -> None:
     """Refuse a ``put`` that reuses an id for a different note."""
-    for field_name in ("text", "kind", "label", "job", "call", "images"):
+    for field_name in ("text", "kind", "label", "call", "images"):
         if getattr(existing, field_name) != getattr(note, field_name):
             raise ValueError(
                 f"inbox note {note.id!r} is already here with a different "

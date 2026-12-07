@@ -72,7 +72,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from .answers import (
     killed_answer,
     leave_unanswered,
-    orphan_answer,
+    lost_answer,
     render_answer,
     unanswered_text,
 )
@@ -220,7 +220,7 @@ class Sessions:
 
     ``Sessions(ws, runner)`` gives the parent the four verbs a
     delegating agent needs — :meth:`ask`, :meth:`list`, :meth:`result`,
-    :meth:`cancel` — plus :meth:`keep`. Every one is host-side and
+    :meth:`cancel` — plus :meth:`pin`. Every one is host-side and
     thread-safe: the parent workspace enforces a single writer, and
     this holds that lock exactly where it mutates the parent (the
     fork, and the diff that reads the child's changes back).
@@ -260,7 +260,7 @@ class Sessions:
     same jobs and their answers, and every helper on it sees the others'
     jobs. A run in flight then holds the table's lease on its row; one
     not renewed for the table's ``orphan_after`` (its process died, or
-    stopped) is marked lost, the job ``orphaned``, with a note saying
+    stopped) is marked lost, and so is the job, with a note saying
     so, and the child is free to be resumed. A run that was only slow
     lands nothing once lost. Answers are then notes in the session's
     shared inbox, where every process sees them.
@@ -567,7 +567,7 @@ class Sessions:
                 return self._ask(task, resume=resume, wait=wait, **options)
             except _InFlight:
                 # Brought up to date before the next look: a run whose
-                # lease lapsed is reported orphaned first.
+                # lease lapsed is reported lost first.
                 self._reconcile()
                 continue
         raise SessionsError(self._still_running(resume))
@@ -759,11 +759,11 @@ class Sessions:
                 f"job {key!r} expired: its branch was swept after going "
                 "idle long enough for the retention sweep to take it, so "
                 "there is nothing left to read. Ask again (sessions ask), "
-                "and keep the next one (sessions keep) if it should "
+                "and pin the next one (sessions pin) if it should "
                 "outlive that."
             )
         if row.state == "lost":
-            return key, row, orphan_answer(row)
+            return key, row, lost_answer(row)
         output = (
             self._table.records.outputs([row.id]).get(row.id)
             if row.state == "done"
@@ -875,7 +875,7 @@ class Sessions:
 
     def _answer_pending(self) -> bool:
         """Whether an answer's note is pending in the inbox."""
-        return any(note.job is not None for note in self._inbox.pending())
+        return any(note.answer is not None for note in self._inbox.pending())
 
     def _nap(self, left: float | None) -> float | None:
         """How long one wait for news may last: ``left``, or no longer
@@ -1046,50 +1046,43 @@ class Sessions:
             except Exception:  # noqa: BLE001 - the cancel wins
                 pass
 
-    def keep(self, name: str, *, kept: bool = True) -> Job:
-        """Promote job ``name`` out of the retention sweep, or with
-        ``kept=False`` put it back in; returns the job.
+    def pin(self, name: str, *, pinned: bool = True) -> Job:
+        """Pin job ``name`` out of the retention sweep, or with
+        ``pinned=False`` put it back in; returns the job.
 
         :meth:`sweep` deletes the branch of a finished job that has
-        gone unread for long enough; this is the flag that exempts one
-        from it until it is taken back. A caller says so at the moment
-        it decides — while it is reading the answer — rather than
-        whenever a sweep happens to be scheduled, and the job is
-        touched here too, because deciding whether to keep a delegate
-        is dealing with it: taken back, its idle time counts from now.
+        gone idle for long enough; a pin exempts one from it until it is
+        taken back. A caller says so at the moment it decides — while it
+        is reading the answer — rather than whenever a sweep happens to
+        be scheduled, and the job is touched here too, because deciding
+        whether to pin a delegate is dealing with it: un-pinned, its
+        idle time counts from now.
 
-        Keeping raises :class:`~nontainer.BranchExpired` for a job the
+        Pinning raises :class:`~nontainer.BranchExpired` for a job the
         sweep has already taken: its branch is gone, and recording a
-        flag over nothing would read as a promise this cannot make.
-        Taking the keep back from such a job changes nothing and
-        returns it.
+        pin over nothing would read as a promise this cannot make.
+        Un-pinning such a job changes nothing and returns it.
 
-        The flag is the child's record in the call table, and lasts as
-        long as it does, across restarts on a shared one. To spare a job from one sweep for reasons of the
-        embedder's own, pass it to :meth:`sweep` as ``spare`` instead.
+        The pin is the child's record in the call table
+        (:meth:`CallTable.pin <nontainer.calltable.CallTable.pin>`), and
+        lasts as long as it does, across restarts on a shared one. To
+        spare a job from one sweep for reasons of the embedder's own,
+        pass it to :meth:`sweep` as ``spare`` instead.
         """
-        now = time.time()
-
-        def mark(rows: CallRows, read: Any) -> Any:
-            key = self._resolve(name, rows)
-            child = rows.children.get(key)
-            if child is None:
-                raise SessionsError(self._unknown(key, rows))
-            row = rows.latest(key)
-            if child.expired:
-                if not kept:
-                    return _job(child, row), {}, set()
-                raise BranchExpired(
-                    f"job {key!r} expired: its branch was already swept, so "
-                    "there is nothing to keep. Ask again (sessions ask) and "
-                    "keep the new job while its answer is fresh."
-                )
-            child = replace(child, pinned=kept, touched=now)
-            rows.children[key] = child
-            return _job(child, row), {}, set()
-
-        with self._lock:
-            return self._table.records.change(mark)
+        rows = self._rows()
+        key = self._resolve(name, rows)
+        if key not in rows.children:
+            raise SessionsError(self._unknown(key, rows))
+        try:
+            with self._lock:
+                child = self._table.pin(key, pinned=pinned)
+        except BranchExpired:
+            raise BranchExpired(
+                f"job {key!r} expired: its branch was already swept, so "
+                "there is nothing to pin. Ask again (sessions ask) and "
+                "pin the new job while its answer is fresh."
+            ) from None
+        return _job(child, self._rows().latest(key))
 
     def sweep(
         self, idle: float, *, min_age: float = 3600, spare: Iterable[str] = ()
@@ -1106,9 +1099,9 @@ class Sessions:
 
         A branch goes when all of this holds: its job has finished (a
         run still driving it is not idle, whatever the clock says), no
-        caller has asked to :meth:`keep` it, and it has been idle for
+        caller has pinned it (:meth:`pin`), and it has been idle for
         ``idle`` seconds: since the latest of its last ask, its last
-        :meth:`keep` (``Job.touched``) and the end of its last run.
+        :meth:`pin` (``Job.touched``) and the end of its last run.
         Reading its answer changes nothing, the idle clock included. The
         child's record stays and its job's status becomes ``expired``,
         keeping the time its run finished; its answer is dropped, since
@@ -1129,7 +1122,7 @@ class Sessions:
         verb takes a job's name; one no job has is ignored. It is for
         an embedder that decides retention by rules of its own — a
         delegate whose own delegates are still in use, say — where
-        :meth:`keep` would outlast the reason: the flag stays until it
+        :meth:`pin` would outlast the reason: the pin stays until it
         is taken back, and a shared table keeps it across restarts.
 
         ``min_age`` is :meth:`Store.delete`'s grace period for the
@@ -1377,7 +1370,7 @@ class Sessions:
         """Bring the call table up to date before a verb reads it.
 
         On a shared table, a run whose lease lapsed is marked lost: its
-        job is ``orphaned``, the session is told so in a note, and the
+        job is ``lost``, the session is told so in a note, and the
         child is free again. Never this helper's own runs, which the
         table renews while they run. And every run's end the session is
         owed a note about is told: an answer whose put a crash cut off,
@@ -1570,7 +1563,7 @@ class Sessions:
         refused with :class:`~nontainer.ScopeClosed`. A resumed child
         keeps its record — where it was forked from, its base, whether a
         caller has kept it — READ HERE, in the change that adds the run,
-        so a ``keep`` that lands while the resume is being prepared is
+        so a ``pin`` that lands while the resume is being prepared is
         not overwritten by a copy taken a moment earlier. An answer an earlier run gave
         stays that run's, with its note. On a shared table the same
         change refuses a child whose run another helper holds.
@@ -1861,7 +1854,7 @@ class Sessions:
         A run records its answer and then still gives up its branch. A
         wait that ended at the record would hand back an answer whose
         run is still in flight, which a close on the loop then refuses.
-        Never for a cancelled or orphaned job: a sync runner cannot be
+        Never for a killed or lost job: a sync runner cannot be
         stopped, and a wait on one must end with the cancel rather than
         with the runner. Never on a thread of this helper's either,
         which may be the very run it would wait on."""
@@ -1880,7 +1873,7 @@ class Sessions:
         """Block until job ``name`` stops running, through every run that
         goes on with it, and return its answer. The table is brought up
         to date on every look: a run in another process whose lease
-        lapses is reported orphaned only by a reconcile, and nothing
+        lapses is reported lost only by a reconcile, and nothing
         else may come along to make one. An answer this helper's own run
         landed is returned once that run has ended. The answer's note is
         withdrawn: the waiter has it. Seeing a run end is a look like
@@ -2125,8 +2118,8 @@ class Sessions:
         return (
             f"{name!r} expired: its branch was swept, so there is "
             "nothing to resume — a resume continues a child, and the "
-            "child is the branch. Ask afresh (sessions ask), and keep "
-            "the next one (sessions keep) if it should outlive the sweep."
+            "child is the branch. Ask afresh (sessions ask), and pin "
+            "the next one (sessions pin) if it should outlive the sweep."
         )
 
     def _reopen(self, name: str) -> "Workspace":
@@ -2720,7 +2713,7 @@ class Sessions:
         if outcome in ("fenced", "superseded"):
             _logger.warning(
                 "sessions: %s answered after its run lost the lease (the job was "
-                "reported orphaned); the answer is dropped: %r",
+                "reported lost); the answer is dropped: %r",
                 name,
                 answer,
             )
@@ -2850,9 +2843,9 @@ def _job(child: Child, row: Call | None) -> Job:
         return Job(
             name=child.name,
             task="",
-            status="expired" if child.expired else "cancelled",
+            status="expired" if child.expired else "killed",
             touched=child.touched,
-            kept=child.pinned,
+            pinned=child.pinned,
             origin=child.origin,
         )
     asks = row.asks
@@ -2860,14 +2853,14 @@ def _job(child: Child, row: Call | None) -> Job:
     if child.expired:
         status = "expired"
     elif row.running:
-        status = "cancelled" if row.kill_requested else "running"
+        status = "killed" if row.kill_requested else "running"
     elif row.state == "done":
         status = row.answered or "answered"
     elif row.state == "lost":
-        status = "orphaned"
+        status = "lost"
         asks, _ = leave_unanswered(asks, row.child_run or "")
     elif row.state == "killed":
-        status = "cancelled"
+        status = "killed"
     else:
         status = "failed"
     return Job(
@@ -2879,7 +2872,7 @@ def _job(child: Child, row: Call | None) -> Job:
         finished=row.finished,
         touched=child.touched,
         changed=dict(row.changed),
-        kept=child.pinned,
+        pinned=child.pinned,
         uncommitted=row.uncommitted,
         origin=child.origin,
         asks=asks,
@@ -3330,13 +3323,13 @@ def render_jobs(jobs: "list[Job]") -> str:
             line += f" [+{len(job.asks)} follow-up(s)]"
         if job.status == "running":
             line += "  (no answer yet)"
-        elif job.status == "cancelled":
+        elif job.status == "killed":
             line += "  (answer discarded)"
         elif job.status == "expired":
             # Pointing at `sessions result` here would name a verb that
             # refuses: the answer went with the branch.
             line += "  (branch swept; sessions ask to run it again)"
-        elif job.status == "orphaned":
+        elif job.status == "lost":
             line += f"  (its run stopped; sessions resume {job.name} to go on)"
         else:
             paths = sum(len(v) for v in job.changed.values())
@@ -3345,8 +3338,8 @@ def render_jobs(jobs: "list[Job]") -> str:
                 line += " [left work uncommitted]"
         if job.origin:
             line += f" [from {job.origin[0]}]"
-        if job.kept:
-            line += " [kept]"
+        if job.pinned:
+            line += " [pinned]"
         lines.append(line)
     return "\n".join(lines)
 
@@ -3422,7 +3415,7 @@ def run_action(
             return render_job(out, wakes=wakes)
         if action == "list":
             return render_jobs(sessions.list())
-        if action in ("result", "cancel", "keep"):
+        if action in ("result", "cancel", "pin"):
             if not name.strip():
                 return f"sessions {action} needs a name (`sessions list` has them)."
             if action == "result":
@@ -3434,7 +3427,7 @@ def run_action(
             # branch name (ws-git knows no short one).
             if action == "cancel":
                 job = sessions.cancel(name)
-                if job.status != "cancelled":
+                if job.status != "killed":
                     return (
                         f"{job.name} had already finished ({job.status}); "
                         "nothing to stop."
@@ -3446,14 +3439,14 @@ def run_action(
                     f"branch is left as it is (ws-git diff {job.name})."
                     + unanswered_text(unanswered)
                 )
-            job = sessions.keep(name)
+            job = sessions.pin(name)
             return (
-                f"{job.name} kept: the retention sweep will leave its branch "
+                f"{job.name} pinned: the retention sweep will leave its branch "
                 "alone from now on."
             )
         return (
             f"unknown action {action!r} — sessions takes ask, list, result, "
-            "cancel or keep. A delegate you already have gets its next task "
+            "cancel or pin. A delegate you already have gets its next task "
             'with action="ask", resume="<name>".'
         )
     except JobRunning as e:

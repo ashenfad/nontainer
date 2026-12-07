@@ -684,7 +684,7 @@ EVENTS = (
                 text="[delegate quiet-otter answered]",
                 kind="mechanism",
                 label="delegate quiet-otter",
-                job="quiet-otter",
+                call="t3",
                 answer=Answer(
                     text="done",
                     ref="quiet-otter@abc",
@@ -738,7 +738,7 @@ def test_a_delivered_note_and_a_fold_carry_what_a_transcript_shows():
         text="answered",
         kind="mechanism",
         label="delegate otter",
-        job="otter",
+        call="t1",
         answer=answer,
     )
     assert DeliveredNote.of(note) == DeliveredNote(
@@ -746,7 +746,7 @@ def test_a_delivered_note_and_a_fold_carry_what_a_transcript_shows():
         text="answered",
         kind="mechanism",
         label="delegate otter",
-        job="otter",
+        call="t1",
         answer=answer,
     )
     assert DeliveredNote.of(Note(id="n2", text="hi")).answer is None

@@ -139,7 +139,7 @@ def test_a_failure_that_cant_be_recorded_still_raises_the_calls_error(ws, monkey
         toolset.terminal("echo x")
 
 
-def test_a_change_that_no_longer_applies_is_recorded_kept(ws, store):
+def test_a_change_that_no_longer_applies_is_recorded_held(ws, store):
     ws.files.write("/workspace/a.txt", "base\n")
     toolset = Toolset(ws, calls="fork", tools="split")
     thread, box = _in_background(
@@ -151,7 +151,7 @@ def test_a_change_that_no_longer_applies_is_recorded_kept(ws, store):
     ws.files.write("/workspace/a.txt", "session\n")
     thread.join()
     (call,) = toolset.call_table.calls()
-    assert call.state == "kept" and call.error
+    assert call.state == "held" and call.error
     assert call.fork in box["out"].text
     _settled(ws)
     assert call.fork in store.sessions()
@@ -523,7 +523,7 @@ def test_a_forked_call_found_lost_keeps_its_change(store, ws):
         assert kept.files.read("/workspace/late.txt") == b"x"
 
 
-def test_a_sweep_deletes_the_sessions_kept_and_lost_calls_left(store, ws):
+def test_a_sweep_deletes_the_sessions_held_and_lost_calls_left(store, ws):
     table = store.calls("s")
     toolset = Toolset(ws, calls="fork", tools="split", call_table=table)
     ws.files.write("/workspace/a.txt", "base\n")

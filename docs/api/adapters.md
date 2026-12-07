@@ -155,7 +155,7 @@ run_forked(ws, tool, call, *, live=None) -> (result, Landing)
                                         # call(scratch_ws) on a scratch session at
                                         # ws's head, landed under {"tool": tool}
 run_in_place(ws, call, *, live=None) -> result   # the same call on ws itself
-Landing(commit, kept, reason, conflicts, killed)
+Landing(commit, held, reason, conflicts, killed)
                                         # .landed: on the workspace, or no change
 ```
 
@@ -227,7 +227,7 @@ ws-ps out ID                 the result read for a call
   that isn't quiet leaves a detached call's end note to say it was
   stopped.
 - The newest `keep` (100) finished calls are kept, and every call whose
-  work is on a scratch session (`kept`, `lost`) until `sweep` deletes
+  work is on a scratch session (`held`, `lost`) until `sweep` deletes
   that session.
 
 **`test_app` as a call.** With `calls="fork"` and `apps` an
@@ -361,7 +361,7 @@ table.cancel(*, scopes=(), runs=(), quiet=False) -> list[str]
                                         # stop turn attempts' or runs' calls, refuse
                                         # later starts in them; quiet: unsay them
 table.wait(id, timeout=None) -> Call    # still .running if it did not end in time
-table.sweep(*, older_than=3600.0) -> list[str]   # delete kept and lost calls' sessions
+table.sweep(*, older_than=3600.0) -> list[str]   # delete held and lost calls' sessions
 table.attach(ws)                        # the table ws's ws-ps reads (the toolset does this)
 table.start(tool, command, *, fork=None, scope=None, run=None) -> LiveCall
                                         # record a call your own
@@ -374,6 +374,10 @@ table.trim(rows) -> set[str]            # in a change: forget calls past keep
 table.adopt(call_id, on_kill) -> LiveCall   # renew a row's lease, hand a kill on;
                                         # live.forget() once a change records its end
 table.tell(ids=None) -> int             # put the notes owed, as reconcile does
+table.children() -> dict[str, Child]    # every delegate's child, by name; a read
+table.child(name) -> Child              # KeyError: no record of it
+table.pin(name, *, pinned=True) -> Child   # spare its branch from the sweep;
+                                        # BranchExpired once swept
 
 @dataclass(frozen=True)
 class Call:
@@ -381,12 +385,12 @@ class Call:
     tool: str                           # terminal, run_python, test_app,
                                         # sessions (a delegate's run)
     summary: str                        # the command's first line, cut short
-    state: "running" | "done" | "kept" | "killed" | "failed" | "lost"
+    state: "running" | "done" | "held" | "killed" | "failed" | "lost"
     started: float
     finished: float | None
     error: bool                         # the result was an error
     commit: str | None                  # a landed forked call's commit
-    fork: str | None                    # its scratch session; for kept and lost,
+    fork: str | None                    # its scratch session; for held and lost,
                                         # the one holding its work
     kill_requested: bool
     detached: bool                      # the agent got a stand-in for it
@@ -411,9 +415,12 @@ class Child:                            # a delegate's child, beside its runs
     base: str | None                    # the commit it was forked from
     source: str | None                  # the ref its answers descend from
     origin: tuple[str, str] | None      # a fork point elsewhere: as spelled, resolved
-    pinned: bool                        # spared by a sweep (sessions keep)
-    touched: float                      # last asked, kept or unkept
+    pinned: bool                        # spared by a sweep (sessions pin)
+    touched: float                      # last asked, pinned or un-pinned
     expired: bool                       # a sweep took its branch
+    run: str | None                     # the run that first asked for it
+    scope: str | None                   # that turn attempt, for a run named late
+    unsaid: bool                        # a quiet cancel of that run unsaid it
 
 note_id(call_id, owner) -> str          # call-t4.<owner>: the id of that note
 ```

@@ -13,16 +13,17 @@ from nontainer import Answer
 
 def answers(helper: Any) -> list[tuple[str, Answer]]:
     """The answers pending in ``helper``'s inbox, oldest first, taken as
-    a turn takes them: drained, then settled."""
+    a turn takes them: drained, then settled. Each is named by its job,
+    the branch the answer is from."""
     notes = helper.inbox.drain()
     helper.inbox.settle()
-    return [(n.job, n.answer) for n in notes if n.job is not None]
+    return [(n.answer.branch, n.answer) for n in notes if n.answer is not None]
 
 
 def answered(helper: Any) -> list[str]:
     """The jobs whose answer is pending in ``helper``'s inbox; reads
     only."""
-    return [n.job for n in helper.inbox.pending() if n.job is not None]
+    return [n.answer.branch for n in helper.inbox.pending() if n.answer is not None]
 
 
 def heard(helper: Any, timeout: float = 10.0, at_least: int = 1) -> list[str]:

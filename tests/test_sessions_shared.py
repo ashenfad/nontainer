@@ -149,11 +149,11 @@ def test_an_answer_is_heard_once_across_helpers(helpers, store):
 def test_a_lapsed_lease_is_reported_once_as_an_orphan(helpers, store):
     ghost(store.calls("analyst"), "analyst.ghost")
     first = helpers()
-    assert status(first, "analyst.ghost") == "orphaned"
+    assert status(first, "analyst.ghost") == "lost"
     helpers()  # reconciles too
     [(name, answer)] = answers(first)
-    assert name == "analyst.ghost" and answer.provenance["orphaned"]
-    assert "orphaned" in render_answer(answer)
+    assert name == "analyst.ghost" and answer.provenance["lost"]
+    assert f"-- {name} lost" in render_answer(answer)
     assert "resume" in render_jobs(first.list())
     assert answers(first) == []
 
@@ -187,7 +187,7 @@ def test_an_orphan_can_be_resumed(helpers, store, parent):
     ghost(store.calls("analyst"), "analyst.ghost")
     runner = Gated(store, "carried on")
     helper = helpers(runner)
-    assert status(helper, "analyst.ghost") == "orphaned"
+    assert status(helper, "analyst.ghost") == "lost"
     answer = helper.ask("carry on", resume="ghost", wait=True)
     assert str(answer) == "carried on"
     job = helper.list()[0]
@@ -206,15 +206,15 @@ def test_a_slow_run_whose_lease_lapsed_lands_nothing(helpers, store, caplog):
     assert slow.started.wait(10)
     second = helpers(orphan_after=0.2, beat_every=0.1)
     time.sleep(0.3)
-    assert status(second, job.name) == "orphaned"
+    assert status(second, job.name) == "lost"
 
     with caplog.at_level(logging.WARNING, logger="nontainer.sessions"):
         slow.go.set()
         first.close()  # joins the run
     assert "lost the lease" in caplog.text
-    assert status(second, job.name) == "orphaned"
+    assert status(second, job.name) == "lost"
     answer = second.result(job.name)
-    assert answer.provenance.get("orphaned") and "late" not in str(answer)
+    assert answer.provenance.get("lost") and "late" not in str(answer)
 
 
 def test_a_heartbeat_keeps_a_long_run_alive(helpers, store):
@@ -304,7 +304,7 @@ def test_a_cancel_from_another_helper_discards_the_answer(helpers, store):
     job = first.ask("one")
     assert slow.started.wait(10)
     second = helpers(Gated(store, "again"))
-    assert second.cancel(job.name).status == "cancelled"
+    assert second.cancel(job.name).status == "killed"
     # the run is still in flight in the first helper, so the child is
     # still held, cancelled or not, and an ask has nothing to reach
     with pytest.raises(SessionsError, match="still stopping"):
@@ -346,22 +346,22 @@ def test_a_restarted_helper_sweeps_what_the_table_records(helpers, store):
     assert second.calls.records.outputs([row.id]) == {}
 
 
-def test_a_keep_from_before_a_restart_can_be_taken_back(helpers, store):
-    """On a shared table a keep outlives the helper that asked for it,
+def test_a_pin_from_before_a_restart_can_be_taken_back(helpers, store):
+    """On a shared table a pin outlives the helper that asked for it,
     so the helper after a restart is the one that takes it back, and
     the job is the sweep's again."""
     first = helpers()
     job = first.ask("one")
     landed(first, job.name)
-    first.keep(job.name)
+    first.pin(job.name)
     first.close()
 
     second = helpers()
     age(second, job.name, 120)
     assert second.sweep(idle=60, min_age=0) == []
 
-    assert second.keep(job.name, kept=False).kept is False
-    assert {j.name: j for j in helpers().list()}[job.name].kept is False
+    assert second.pin(job.name, pinned=False).pinned is False
+    assert {j.name: j for j in helpers().list()}[job.name].pinned is False
     age(second, job.name, 120)
     assert second.sweep(idle=60, min_age=0) == [job.name]
 
@@ -440,7 +440,7 @@ def test_a_table_is_the_sessions_own(store, parent):
 
 
 @pytest.mark.disk_only
-def test_a_delegate_whose_process_died_is_reported_orphaned(store, parent, tmp_path):
+def test_a_delegate_whose_process_died_is_reported_lost(store, parent, tmp_path):
     from shared_workers import ask_and_hang
 
     ctx = multiprocessing.get_context("spawn")
@@ -462,7 +462,7 @@ def test_a_delegate_whose_process_died_is_reported_orphaned(store, parent, tmp_p
     )
     try:
         deadline = time.monotonic() + 10
-        while status(helper, "analyst.doomed") != "orphaned":  # list reconciles
+        while status(helper, "analyst.doomed") != "lost":  # list reconciles
             assert time.monotonic() < deadline, "the dead delegate was never found"
             time.sleep(0.05)
         assert answered(helper) == ["analyst.doomed"]

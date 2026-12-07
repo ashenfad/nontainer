@@ -270,7 +270,7 @@ def _landing_note(landing: "Landing | None", live: "LiveCall") -> str:
     )
     return (
         f"\n[this call's changes were NOT applied to the workspace: {why}. "
-        f"They are kept on session {landing.kept}.]"
+        f"They are held on session {landing.held}.]"
     )
 
 
@@ -288,8 +288,8 @@ def _finish(
     state: CallState
     if live.killed:
         state = "killed"
-    elif landing is not None and landing.kept is not None:
-        state = "kept"
+    elif landing is not None and landing.held is not None:
+        state = "held"
     else:
         state = "done"
     try:
@@ -298,7 +298,7 @@ def _finish(
             output=out.text,
             error=out.is_error,
             commit=landing.commit if landing is not None else None,
-            kept=landing.kept if landing is not None else None,
+            held=landing.held if landing is not None else None,
             detached=detached,
             noted=noted,
         )

@@ -1366,19 +1366,20 @@ class Executor(Protocol):
 #: What a delegated job can be. ``running`` until the runner returns;
 #: ``answered`` / ``declined`` / ``capped`` are the runner's own
 #: verdicts (a delegate that would not do the work, and one that ran
-#: out of budget, both RESOLVE — neither raises); ``cancelled`` is the
-#: caller's; ``failed`` means the runner itself raised; ``orphaned``
-#: means the process running it stopped renewing its lease on a shared
-#: call table (see :mod:`nontainer.calltable`), and ``expired`` that the
+#: out of budget, both RESOLVE — neither raises); ``killed`` means its
+#: run was stopped (a cancel, ``ws-ps kill``, a stop of the turn that
+#: asked); ``failed`` means the runner itself raised; ``lost`` means
+#: the process running it stopped renewing its lease on a shared call
+#: table (see :mod:`nontainer.calltable`), and ``expired`` that the
 #: retention sweep took its branch.
 JobStatus = Literal[
     "running",
     "answered",
     "declined",
     "capped",
-    "cancelled",
+    "killed",
     "failed",
-    "orphaned",
+    "lost",
     "expired",
 ]
 
@@ -1394,7 +1395,7 @@ AnswerStatus = Literal["answered", "declined", "capped", "failed"]
 #: is waiting for the run it was sent to; ``read`` was delivered to that
 #: run, whose answer covers it; ``carried`` started the next run, whose
 #: answer covers it; ``unanswered`` was left so because the run that
-#: was to answer it was cancelled, orphaned or never started.
+#: was to answer it was killed, lost or never started.
 AskState = Literal["sent", "read", "carried", "unanswered"]
 
 
@@ -1419,7 +1420,7 @@ class Ask:
     run: str = ""
     """The run that is to answer it: the one it was sent to, or, once
     ``carried``, the run that carries it. A run that ends without
-    answering (cancelled, orphaned, never started) leaves the asks it
+    answering (killed, lost, never started) leaves the asks it
     was to answer ``unanswered``, so ``carried`` always means the
     job's answer covers it."""
 
@@ -1478,9 +1479,9 @@ class Job:
     narrowing's question, and an empty ``"elsewhere"`` never means the
     delegate stayed inside anything."""
 
-    kept: bool = False
-    """The caller asked for this job to outlive the ordinary retention
-    of a delegate's branch."""
+    pinned: bool = False
+    """The caller pinned this job: its branch outlives the ordinary
+    retention of a delegate's."""
 
     uncommitted: bool = False
     """The delegate left work its own ws-git head does not hold, so a

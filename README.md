@@ -43,7 +43,7 @@ next tool result. On a store, the inbox and the call table (the
 calls a session runs, and its delegates' runs) can live in the kvgit
 backend, shared by every process and host on it;
 a delegate's run holds a lease there, so one whose process died is
-reported as orphaned rather than waited on. A wake policy
+reported as lost rather than waited on. A wake policy
 (`nontainer.wake`) says whether what is left in the inbox when a turn
 ends starts another turn.
 

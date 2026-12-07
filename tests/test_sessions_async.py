@@ -199,7 +199,7 @@ def test_cancel_stops_an_async_run_and_frees_the_branch(parent, store):
                     break
                 await asyncio.sleep(0.01)
             assert runner.stopped == ["api.py"]
-            assert sessions.list()[0].status == "cancelled"
+            assert sessions.list()[0].status == "killed"
             assert await aheard(sessions) == [job.name]
             [(_, stopped)] = answers(sessions)
             assert stopped.provenance["killed"]

@@ -129,7 +129,7 @@ def test_the_session_lock_is_free_while_a_forked_call_runs(ws):
     assert ws.files.read("/workspace/other.txt") == b"meanwhile"
 
 
-def test_a_change_that_no_longer_applies_is_kept_not_landed(ws, store):
+def test_a_change_that_no_longer_applies_is_held_not_landed(ws, store):
     ws.files.write("/workspace/a.txt", "base\n")
     toolset = Toolset(ws, calls="fork", tools="split")
     started = threading.Event()
@@ -151,10 +151,10 @@ def test_a_change_that_no_longer_applies_is_kept_not_landed(ws, store):
     assert out.is_error
     assert "NOT applied" in out.text and "/workspace/a.txt" in out.text
     assert ws.files.read("/workspace/a.txt") == b"session\n"
-    kept = out.text.rsplit("kept on session ", 1)[1].rstrip(".]\n")
+    held = out.text.rsplit("held on session ", 1)[1].rstrip(".]\n")
     _settled(ws)
-    assert kept in store.sessions()
-    with store.open(kept) as orphan:
+    assert held in store.sessions()
+    with store.open(held) as orphan:
         assert orphan.files.read("/workspace/a.txt") == b"call\n"
 
 

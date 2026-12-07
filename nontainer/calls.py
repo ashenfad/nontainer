@@ -20,7 +20,7 @@ waits for them.
 
 A change that no longer applies, because the session changed the same
 file or cache key since the call started, does not land. The scratch
-session is kept with the call's work on it, and the :class:`Landing`
+session holds the call's work, and the :class:`Landing`
 says so; nothing on the session changes.
 
 **Machines.** A scratch session's executor is its own, built from the
@@ -93,7 +93,7 @@ class Landing:
 
     ``commit`` is the commit it landed as on the session, or ``None``
     when the call changed nothing (there was nothing to land) or the
-    change did not land. ``kept`` names the scratch session holding the
+    change did not land. ``held`` names the scratch session holding the
     change when it did not land, and ``reason`` says why: the paths and
     cache keys the session changed differently since the call started
     (``conflicts``), or the error the land raised. ``killed`` says the
@@ -102,7 +102,7 @@ class Landing:
     """
 
     commit: str | None = None
-    kept: str | None = None
+    held: str | None = None
     reason: str | None = None
     conflicts: tuple[str, ...] = ()
     killed: bool = False
@@ -110,7 +110,7 @@ class Landing:
     @property
     def landed(self) -> bool:
         """The change is on the session, or there was none."""
-        return self.kept is None and not self.killed
+        return self.held is None and not self.killed
 
 
 def names_ws_git(command: str) -> bool:
@@ -253,7 +253,7 @@ def _run_forked(
     except BaseException:
         _settle(ws, scratch, delete=True)
         raise
-    _settle(ws, scratch, delete=landing.kept is None)
+    _settle(ws, scratch, delete=landing.held is None)
     return result, landing
 
 
@@ -273,9 +273,9 @@ def _conclude(
     head = scratch.head
     if head == base:
         return Landing()
-    if verdict == "keep":
+    if verdict == "hold":
         return Landing(
-            kept=scratch.session,
+            held=scratch.session,
             reason=(
                 "the call outlived its hold on the session: its call table "
                 "marked it lost before it ended"
@@ -316,9 +316,9 @@ def _land(
             scratch._state_alias = (commit, head)
         return Landing(commit=commit)
     except LandConflict as e:
-        return Landing(kept=name, reason=str(e), conflicts=e.conflicts)
+        return Landing(held=name, reason=str(e), conflicts=e.conflicts)
     except WorkspaceError as e:
-        return Landing(kept=name, reason=str(e))
+        return Landing(held=name, reason=str(e))
 
 
 def _open_scratch(ws: Workspace, at: str, *, name: str | None = None) -> Workspace:
