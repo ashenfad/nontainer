@@ -270,9 +270,17 @@ def _landing_note(landing: "Landing | None", live: "LiveCall") -> str:
     )
 
 
-def _finish(live: "LiveCall", landing: "Landing | None", out: ToolOutput) -> ToolOutput:
+def _finish(
+    live: "LiveCall",
+    landing: "Landing | None",
+    out: ToolOutput,
+    *,
+    detached: bool = False,
+    noted: bool = False,
+) -> ToolOutput:
     """Record in the call table how a call ended, with the result the
-    agent reads, and return that result."""
+    agent reads, and return that result. ``detached`` for a call whose
+    agent got a stand-in, ``noted`` once a note told it of the end."""
     state: CallState
     if live.killed:
         state = "killed"
@@ -287,16 +295,30 @@ def _finish(live: "LiveCall", landing: "Landing | None", out: ToolOutput) -> Too
             error=out.is_error,
             commit=landing.commit if landing is not None else None,
             kept=landing.kept if landing is not None else None,
+            detached=detached,
+            noted=noted,
         )
     except Exception:  # noqa: BLE001 - the record is bookkeeping; the call ran
         _logger.warning("tools: recording call %s's end failed", live.id, exc_info=True)
     return out
 
 
-def _fail(live: "LiveCall", error: BaseException) -> None:
+def _fail(
+    live: "LiveCall",
+    error: BaseException,
+    *,
+    detached: bool = False,
+    noted: bool = False,
+) -> None:
     """Record in the call table that a call raised instead of returning."""
     try:
-        live.finish("failed", output=f"{type(error).__name__}: {error}", error=True)
+        live.finish(
+            "failed",
+            output=f"{type(error).__name__}: {error}",
+            error=True,
+            detached=detached,
+            noted=noted,
+        )
     except Exception:  # noqa: BLE001 - the call's own error is the one to raise
         _logger.warning(
             "tools: recording call %s's failure failed", live.id, exc_info=True
@@ -400,7 +422,13 @@ class _Race:
     """A detachable call, between the thread running it and the tool call
     waiting for it. Either the result goes back to the tool call, or the
     tool call returned a stand-in first and the thread running the call
-    tells the inbox how it ended; never both, never neither."""
+    tells the inbox how it ended; never both, never neither.
+
+    When the call ends, the thread closes the race (:meth:`close`),
+    which settles which way it went, and then records the row: a
+    detached call puts its note first, so the row never reads finished
+    before the agent can hear of it. A call that was not detached then
+    hands its result to the waiting tool call (:meth:`publish`)."""
 
     def __init__(self) -> None:
         self.started = time.monotonic()
@@ -408,16 +436,23 @@ class _Race:
         self.error: BaseException | None = None
         self._lock = threading.Lock()
         self._ended = threading.Event()
+        self._closed = False
         self._detached = False
         self._warned = False
 
-    def end(self, out: ToolOutput | None, error: BaseException | None) -> bool:
-        """The call ended with ``out``, or raised ``error``; whether it was
-        detached, which leaves telling of its end to the caller."""
+    def close(self) -> bool:
+        """The call ended; whether it was detached, which leaves telling
+        of its end to the caller. Otherwise the caller publishes the
+        result, and no listen detaches the call in the meantime."""
         with self._lock:
-            self.out, self.error = out, error
-            self._ended.set()
+            self._closed = True
             return self._detached
+
+    def publish(self, out: ToolOutput | None, error: BaseException | None) -> None:
+        """Hand the result, ``out`` or the raised ``error``, to the tool
+        call waiting for a closed call that was not detached."""
+        self.out, self.error = out, error
+        self._ended.set()
 
     def listen(self, waiting: Callable[[], bool], grace: float) -> bool:
         """Wait for the call to end, or for a note from the person the
@@ -431,10 +466,11 @@ class _Race:
                 heard = now
             if heard is not None and now - heard >= grace:
                 with self._lock:
-                    if self._ended.is_set():
-                        return False
-                    self._detached = True
-                    return True
+                    if not self._closed:
+                        self._detached = True
+                        return True
+                self._ended.wait()
+                return False
             nap = (
                 _LISTEN_EVERY
                 if heard is None
@@ -640,7 +676,9 @@ class Toolset:
         self._unread: set[str] = set()
         self._unread_lock = threading.Lock()
         self.call_table: CallTable = (
-            call_table if call_table is not None else CallTable(store=workspace.store)
+            call_table
+            if call_table is not None
+            else CallTable(store=workspace.store, inbox=inbox)
         )
         self.call_table.attach(workspace)
         self.lock = threading.Lock()
@@ -779,18 +817,13 @@ class Toolset:
         self, live: "LiveCall", fork: bool, tool: str, work: Callable[[Workspace], T]
     ) -> "tuple[T, Landing | None]":
         """``work`` against the workspace, or against a fork of it whose
-        change lands when the work ends. A call that raises is finished
-        in the call table here, as failed."""
+        change lands when the work ends."""
         from ..calls import run_forked, run_in_place
 
         ws = self.workspace
-        try:
-            if fork:
-                return run_forked(ws, tool, work, live=live)
-            return run_in_place(ws, work, live=live), None
-        except BaseException as e:
-            _fail(live, e)
-            raise
+        if fork:
+            return run_forked(ws, tool, work, live=live)
+        return run_in_place(ws, work, live=live), None
 
     def _call(
         self,
@@ -832,7 +865,11 @@ class Toolset:
                     raise
                 detached = race.listen(self._principal_heard, self.detach)
             else:
-                value, landing = self._run(live, fork, tool, work)
+                try:
+                    value, landing = self._run(live, fork, tool, work)
+                except BaseException as e:
+                    _fail(live, e)
+                    raise
                 race = None
         if race is None:
             return _finish(live, landing, render(value, landing, live))
@@ -877,15 +914,37 @@ class Toolset:
     ) -> None:
         out: ToolOutput | None = None
         error: BaseException | None = None
+        landing: Landing | None = None
         try:
             value, landing = self._run(live, True, tool, work)
-            out = _finish(live, landing, render(value, landing, live))
+            out = render(value, landing, live)
         except BaseException as e:  # noqa: BLE001 - handed on, raised or told
             error = e
-            if not live.done:
-                _fail(live, e)
-        if not race.end(out, error):
-            return
+        detached = race.close()
+        try:
+            noted = detached and self._tell_end(race, live, tool, command, out, error)
+            if out is not None:
+                _finish(live, landing, out, detached=detached, noted=noted)
+            else:
+                assert error is not None
+                _fail(live, error, detached=detached, noted=noted)
+        finally:
+            if not detached:
+                race.publish(out, error)
+
+    def _tell_end(
+        self,
+        race: _Race,
+        live: "LiveCall",
+        tool: str,
+        command: str,
+        out: ToolOutput | None,
+        error: BaseException | None,
+    ) -> bool:
+        """Put the note telling of a detached call's end in the inbox,
+        before its row finishes; whether it went in. One that didn't is
+        put by the call table's next reconcile, from the row."""
+        from ..calltable import note_id
         from ..inbox import CALLS_LABEL
 
         text = _end_text(
@@ -894,15 +953,19 @@ class Toolset:
         try:
             self.inbox.put(
                 text,
-                id=f"call-{live.id}-end.{self.call_table.owner}",
+                id=note_id(live.id, self.call_table.owner),
                 kind="mechanism",
                 label=CALLS_LABEL,
+                call=live.id,
                 images=_note_images(out),
+                if_absent=True,
             )
-        except Exception:  # noqa: BLE001 - the call's end is in the call table
+        except Exception:  # noqa: BLE001 - the row is noted later instead
             _logger.warning(
                 "tools: noting detached call %s's end failed", live.id, exc_info=True
             )
+            return False
+        return True
 
     def terminal(self, command: str, cwd: str | None = None) -> ToolOutput:
         """Run a shell script in the persistent workspace, starting at

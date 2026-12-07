@@ -102,6 +102,32 @@ def test_an_id_reused_for_a_different_note_is_refused(open_inbox):
     assert [n.text for n in inbox.pending()] == ["use Boston instead"]
 
 
+def test_an_if_absent_put_keeps_whichever_note_came_first(open_inbox):
+    a, b = open_inbox(), open_inbox()
+    first = a.put("call t1 ended", id="call-t1.x", call="t1", if_absent=True)
+    # a second producer telling of the same thing, differently
+    other = b.put("call t1 was lost", id="call-t1.x", call="t1", if_absent=True)
+    assert other == first
+    assert [n.text for n in a.pending()] == ["call t1 ended"]
+    a.drain()
+    a.settle()
+    # settled, it still stands: the second word queues nothing
+    assert b.put("call t1 was lost", id="call-t1.x", if_absent=True) == first
+    assert a.pending() == [] and a.delivered() == []
+
+
+def test_an_if_absent_put_needs_an_id(open_inbox):
+    with pytest.raises(ValueError, match="needs the note's id"):
+        open_inbox().put("hi", if_absent=True)
+
+
+def test_a_note_reused_with_a_different_call_is_refused(open_inbox):
+    inbox = open_inbox()
+    inbox.put("ended", id="call-t1.x", call="t1")
+    with pytest.raises(ValueError, match="different call"):
+        inbox.put("ended", id="call-t1.x", call="t2")
+
+
 @pytest.mark.parametrize("bad", ["", "has space", "tab\there", "x" * 201, 7])
 def test_a_note_id_must_be_a_short_printable_token(open_inbox, bad):
     with pytest.raises(ValueError):
@@ -355,10 +381,12 @@ def test_a_note_keeps_its_fields_and_answer(open_inbox):
         kind="mechanism",
         label="delegate otter",
         job="otter",
+        call="t4",
         answer=answer,
     )
     got = b.pending()[0]
     assert got == put
+    assert got.call == "t4"
     assert got.answer == answer
     assert got.created == put.created
 
