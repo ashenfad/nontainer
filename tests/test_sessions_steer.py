@@ -470,14 +470,19 @@ def test_an_ask_to_a_running_delegate_from_a_coroutine(parent, store):
             await asyncio.to_thread(runner.wait_started)
             sent = await sessions.aask("also the date", resume=job.name)
             assert asks(sent) == [("also the date", "sent")]
+            waiting = asyncio.create_task(
+                sessions.aask("and a title", resume=job.name, wait=True)
+            )
+            # the gate opens once both asks are sent, so the run reads both
+            while len(sessions.list()[0].asks) < 2:
+                await asyncio.sleep(0.01)
             runner.gate.set()
-            answer = await sessions.aask("and a title", resume=job.name, wait=True)
-            return str(answer)
+            return str(await asyncio.wait_for(waiting, 10))
         finally:
             await sessions.aclose()
 
     text = asyncio.run(main())
-    assert text.startswith("did the report; and also the date")
+    assert text == "did the report; and also the date; and and a title"
 
 
 class AsyncRunner:
