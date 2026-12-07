@@ -1,5 +1,7 @@
 """test_app: headless app verification via Playwright, plus its action DSL."""
 
+import signal
+
 import pytest
 
 from nontainer import Workspace
@@ -1541,6 +1543,126 @@ def test_a_run_opened_at_a_busy_goto_page_keeps_its_stale_note(chromium_availabl
         assert "did not settle" in (result.results[0].error or "")
     finally:
         ws.close()
+
+
+def _playwright_driver_pids():
+    """This process's Playwright driver (the Node ``run-driver`` child)."""
+    import os
+    import subprocess
+
+    out = subprocess.run(
+        ["ps", "-A", "-o", "pid=,ppid=,command="],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    pids = []
+    for line in out.splitlines():
+        pid, ppid, command = (line.split(None, 2) + ["", "", ""])[:3]
+        if ppid == str(os.getpid()) and "run-driver" in command:
+            pids.append(int(pid))
+    return pids
+
+
+@pytest.mark.skipif(
+    not hasattr(signal, "SIGSTOP"),
+    reason="stalls the Playwright driver with SIGSTOP",
+)
+def test_a_stalled_driver_does_not_pass_a_busy_page_as_settled(
+    chromium_available,
+):
+    """The network events settle counts reach it through the Playwright
+    driver. A driver starved of CPU answers settle's expired poll before it
+    forwards the events queued behind that poll, so out-of-date counters
+    read as quiet. On a page that never goes quiet, every action keeps its
+    stale-risk note while the driver keeps stalling."""
+    import os
+    import threading
+    import time
+
+    from nontainer.apps.contract import WireResponse
+    from nontainer.apps.driver import DriveSpec
+    from nontainer.apps.driver_playwright import PlaywrightDriver
+
+    answered = threading.Event()
+
+    def serve(method, url, body, headers):
+        if url.startswith("/api/"):
+            answered.set()
+            return WireResponse(200, b"{}", "application/json")
+        return WireResponse(200, CHURN_HTML.encode(), "text/html")
+
+    base = "https://t.test/apps/t-test/"
+    driver = PlaywrightDriver()
+    # The shared browser starts with the first run: its driver must exist
+    # before it can be stalled.
+    driver.run(DriveSpec(serve, base, ({"read": "#x"},), settle_cap_ms=0))
+    pids = _playwright_driver_pids()
+    if not pids:
+        pytest.skip("no Playwright driver process to stall")
+
+    done = threading.Event()
+
+    def stall():
+        # Each stall starts 70 ms after a request was answered, once it has
+        # finished and before the page's next one (every 120 ms), so
+        # nothing is in flight as the driver stops. It lasts 450 ms, longer
+        # than settle's 300 ms quiet gap, so the counters, seen without
+        # the events queued during the stall, look quiet when it ends.
+        try:
+            while not done.wait(0.15):
+                answered.clear()
+                if not answered.wait(1.0):
+                    continue
+                time.sleep(0.07)
+                for pid in pids:
+                    os.kill(pid, signal.SIGSTOP)
+                time.sleep(0.45)
+                for pid in pids:
+                    os.kill(pid, signal.SIGCONT)
+        finally:
+            for pid in pids:
+                os.kill(pid, signal.SIGCONT)
+
+    staller = threading.Thread(target=stall, daemon=True)
+    staller.start()
+    try:
+        report = driver.run(
+            DriveSpec(serve, base, ({"click": "#x"},) * 3, settle_cap_ms=1000)
+        )
+    finally:
+        done.set()
+        staller.join()
+    notes = [action.error or "" for action in report.actions]
+    assert len(notes) == 3 and all("did not settle" in n for n in notes), notes
+
+
+BUSY_AFTER_LOAD = b"""<!doctype html><html><body><p id="x">hi</p>
+<script>addEventListener('load', () => setTimeout(() => {
+  const t = Date.now(); while (Date.now() - t < 2000) {}
+}, 0));</script></body></html>"""
+
+
+def test_a_page_too_busy_to_answer_settle_keeps_a_stale_note(chromium_available):
+    """Settle confirms quiet with a round trip to the page. A page whose
+    script holds its main thread past the cap cannot answer, so nothing
+    it does meanwhile is vouched for: the action keeps a stale-risk note
+    that says why, and its read still waits for the page."""
+    from nontainer.apps.contract import WireResponse
+    from nontainer.apps.driver import DriveSpec
+    from nontainer.apps.driver_playwright import PlaywrightDriver
+
+    def serve(method, url, body, headers):
+        return WireResponse(200, BUSY_AFTER_LOAD, "text/html")
+
+    report = PlaywrightDriver().run(
+        DriveSpec(
+            serve, "https://t.test/apps/t-test/", ({"read": "#x"},), settle_cap_ms=500
+        )
+    )
+    read = report.actions[0]
+    assert read.ok and read.value == "hi"
+    assert "did not answer in time" in (read.error or ""), read.error
 
 
 def test_drive_spec_keeps_its_positional_fields():

@@ -454,6 +454,10 @@ async def _drive(
         net["inflight"] = max(0, net["inflight"] - 1)
         net["last"] = time.monotonic()
 
+    def _quiet(start: float) -> bool:
+        quiet_since = max(net["last"], start)
+        return net["inflight"] == 0 and time.monotonic() - quiet_since >= settle_gap
+
     async def settle(page: Any) -> str | None:
         """Wait for network quiet; returns None when settled, or a
         stale-risk note when the cap expired first. A cap exit means
@@ -463,17 +467,38 @@ async def _drive(
         if settle_cap <= 0:
             return None
         start = time.monotonic()
-        while time.monotonic() - start < settle_cap:
-            quiet_since = max(net["last"], start)
-            if net["inflight"] == 0 and time.monotonic() - quiet_since >= settle_gap:
-                return None
+        deadline = start + settle_cap
+        unconfirmed = False
+        while (left := deadline - time.monotonic()) > 0:
+            if _quiet(start):
+                # The counters are only as current as the events the
+                # Playwright driver has delivered. A driver short of CPU
+                # answers an expired poll before it forwards the network
+                # events queued behind it, so a busy page can read as
+                # quiet here. An evaluate's reply comes back behind every
+                # event the browser sent before it, so quiet that still
+                # holds once it has answered is real.
+                try:
+                    await asyncio.wait_for(page.evaluate("0"), left)
+                except TimeoutError:
+                    unconfirmed = True
+                    break
+                except Exception:
+                    # A failed evaluate confirms nothing. Most often a
+                    # navigation destroyed the context it ran in, and a
+                    # page that is navigating is busy: keep waiting.
+                    pass
+                else:
+                    if _quiet(start):
+                        return None
             await page.wait_for_timeout(25)
         n = net["inflight"]
-        detail = (
-            f"{n} request(s) still in flight"
-            if n
-            else "network activity never went quiet"
-        )
+        if unconfirmed:
+            detail = "the page did not answer in time to confirm quiet"
+        elif n:
+            detail = f"{n} request(s) still in flight"
+        else:
+            detail = "network activity never went quiet"
         return (
             f"page did not settle within {settle_cap:.1f}s ({detail}); "
             'results may be stale -- prefer {"assert": ...} (it retries)'

@@ -1018,7 +1018,10 @@ holds it: at `"desktop"` every screenshot of it loses its right third.
   upstream), so the actions that change the page (`click`, `type`,
   `select`, `press`, `goto`) settle after acting, and `read` and `eval`
   before observing, via an idle-gap heuristic: track in-flight requests, wait for
-  a 300ms quiet gap, capped (`settle_cap`, default 5s). A settle that
+  a 300ms quiet gap, capped (`settle_cap`, default 5s). Quiet counts
+  only once a round trip to the page confirms it: the request events
+  arrive through the Playwright driver, and a driver short of CPU
+  delivers them late. A settle that
   exits via the cap attaches a stale-risk note to that action's result
   instead of silently passing — false-green is the failure an agent
   can't catch. Slow apps use `{"wait": ms}`, up to `action_timeout_ms`

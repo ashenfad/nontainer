@@ -35,6 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - **Closing a workspace waits for a forked call's row to record how it ended**, not only for its change to land, so a close that takes the store down no longer races that record.
+- **`test_app` no longer passes a busy page as settled when the Playwright driver lags**: settle confirms quiet with a round trip to the page, so a following read waits for the page's requests and an unsettled action keeps its stale-risk note.
 
 ## 0.20.0 - 2026-12-06
 
