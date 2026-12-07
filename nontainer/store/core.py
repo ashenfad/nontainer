@@ -61,7 +61,6 @@ from .refs import Ref, StoreTags
 if TYPE_CHECKING:
     from ..calltable import CallTable
     from ..inbox import Inbox
-    from ..ledger import KvLedgerStore
     from ..migrate import LayoutMigration
     from ..protocol import Executor
     from ..traces import TraceSource
@@ -421,7 +420,7 @@ class Store(_Publishing, _Changes):
         - ``"kvgit"``: deletes the named branches from the store's kvgit
           backend, and with each branch the session-scoped tags it owns
           (everything under ``<session>/``), its shared inbox and its
-          delegate ledger. Store-scoped
+          call table. Store-scoped
           tags are left alone: that scope exists so a publication can
           outlive the session that made it, and its commits stay
           reachable through the tag even once every branch that reached
@@ -467,10 +466,8 @@ class Store(_Publishing, _Changes):
                 KvgitProvider.delete_in(repo, names, min_age=min_age)
                 from ..calltable import drop_shared as drop_calls
                 from ..inbox import drop_shared as drop_inboxes
-                from ..ledger import drop_shared as drop_ledgers
 
                 drop_inboxes(repo.store, names)
-                drop_ledgers(repo.store, names)
                 drop_calls(repo.store, names)
         elif self._backend == "agentfs":
             from ..providers.agentfs import AgentFSProvider
@@ -503,35 +500,6 @@ class Store(_Publishing, _Changes):
 
         kv = self._shared_kv("inbox", session, "shared inbox", "an in-memory Inbox()")
         return Inbox.shared(kv, session, **settings)
-
-    def ledger(self, session: str) -> "KvLedgerStore":
-        """The session's shared job ledger: the delegates it asked, and
-        their answers, as every process and host on this store sees
-        them, outliving them all.
-
-        Pass it, with the shared inbox, to the helper that delegates
-        for the session: ``Sessions(ws, runner, ledger=store.ledger(
-        ws.session), inbox=store.inbox(ws.session))``. A helper built
-        later, in this process or another, finds the same jobs, and a
-        run whose process died is reported as orphaned
-        (see :mod:`nontainer.ledger`). Kept beside the store's branches
-        and outside every one, like :meth:`inbox`; deleting the session
-        deletes its ledger.
-
-        Needs the kvgit backend and the store's own layout, as
-        :meth:`inbox` does; elsewhere it raises
-        :class:`~nontainer.NotSupportedError`, and the helper's default
-        in-memory ledger is the one to use.
-        """
-        from ..ledger import KvLedgerStore
-
-        kv = self._shared_kv(
-            "ledger",
-            session,
-            "shared ledger",
-            "the helper's in-memory one (no ledger=)",
-        )
-        return KvLedgerStore(kv, session)
 
     def calls(self, session: str, **settings: Any) -> "CallTable":
         """The session's shared call table: the terminal and python

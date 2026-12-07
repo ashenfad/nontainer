@@ -747,7 +747,6 @@ expected to pass:
 | `tests/test_conformance_agno.py` | the agno adapter against the harness corpus, known gaps expected to fail |
 | `tests/test_corpus.py` | the corpus format and runner, against a reference harness that passes every scenario |
 | `tests/test_inbox_stores.py` | an [`InboxStore`](api/inbox.md#a-shared-inbox): the inbox's rules on every store, yours added to `STORES` |
-| `tests/test_ledger.py` | a [`LedgerStore`](sessions.md#the-job-table-a-ledger): the job ledger's rules on every store, yours added to `STORES` |
 
 The cross-rung suites are the discriminating ones for a new executor:
 a same-script write-then-verb flow passes trivially where the command

@@ -24,19 +24,19 @@ primitives.
 from nontainer.sessions import Sessions
 
 sessions = Sessions(ws, runner, *, inbox, budget=None, max_workers=4, chain=(), loop=None,
-                    ledger=None, beat_every=30, orphan_after=300)
+                    calls=None)
 sessions.ask(task, *, name=None, paths=None, inherit=None,
              fork_from=None, resume=None, wait=False, budget=None,
              runner=None) -> Job | Answer
 sessions.list() -> list[Job]
 sessions.result(name) -> Answer      # a read; JobRunning while it runs
-sessions.cancel(name) -> Job        # the answer is discarded (an unheard earlier one is kept); an async run is stopped
+sessions.cancel(name) -> Job        # the run's answer is discarded; an async run is stopped
 sessions.keep(name, *, kept=True) -> Job   # out of the retention sweep; kept=False puts it back
 sessions.base(name) -> str | None    # the commit it was forked from
 sessions.sweep(idle, *, min_age=3600, spare=()) -> list[str]   # the branches it took
 sessions.close()                     # joins the workers (a second close waits for the first); the branches stay
 sessions.closed -> bool              # close() has begun; a wait on it ends at once
-sessions.ledger -> LedgerStore       # where its jobs are kept (below)
+sessions.calls -> CallTable          # where its jobs' runs are kept (below)
 sessions.inbox -> Inbox              # where its answers come back as notes (below)
 Sessions.of(ws) -> Sessions | None   # the helper open over ws, the latest built
 
@@ -184,7 +184,7 @@ says the same either way: sent; a delegate still working reads it now,
 otherwise it starts the next run, and its answer covers it.
 
 The note is reached by the child's name, so it works across processes
-on a shared ledger, and the same on every kvgit backend (SQLite,
+on a shared call table, and the same on every kvgit backend (SQLite,
 PostgreSQL, memory). That makes one demand of the runner: it drives the
 child's turns with the child's own `ws.inbox()`, passed to
 `until_settled` and to the agent (see `SessionRunner` below). A store
@@ -193,11 +193,11 @@ with no shared inbox (`agentfs`, or one built with a
 
 **Every ask gets an answer.** A note the run never reads is taken back
 when it lands, and starts the next run, so the runner need not read its
-inbox for nothing to be lost. The ledger and the inbox are two stores,
-and the order of steps is what keeps this exact:
+inbox for nothing to be lost. The call table and the inbox are two
+stores, and the order of steps is what keeps this exact:
 
 - *Asking.* The note goes in first (`ask:<run>:<token>`), and the ask
-  is recorded second, in a ledger change that checks the same run is
+  is recorded second, in a table change that checks the same run is
   still in flight and not cancelled. A record that fails takes its note
   back with `inbox.retire`, whose state before says what happened:
   unread, the ask goes to whatever is current; read, the run that
@@ -207,8 +207,9 @@ and the order of steps is what keeps this exact:
   and `carried` otherwise (including one recorded after that read),
   the carried notes are retired, and the carried asks start the next
   run together, numbered and framed as requests that arrived after its
-  last answer. That run's lease is taken in the change that lands, and
-  each carried ask records it (`Ask.run`) as the run that answers it.
+  last answer. That run's row is added in the change that lands,
+  holding the asks it carries, and each carried ask records it
+  (`Ask.run`) as the run that answers it.
   Every note the run read is settled once it returns, so a delivery
   lease never requeues one to whoever reads the child's inbox next.
 - *Run start.* A run retires every `ask:` note in the child's inbox
@@ -216,7 +217,7 @@ and the order of steps is what keeps this exact:
   and recording, or one a run that has since died read.
 - *Cancel* leaves the asks the run was to answer `unanswered`, those
   sent to it and those carried into it, and retires their notes.
-  *Orphan* marks them unanswered in the ledger first, then retires the
+  *A loss* marks them unanswered in the table first, then retires the
   notes, so a run that only lost its lease cannot have one requeued to
   it. A carried run that cannot start leaves its asks unanswered too.
   Either way the unanswered asks are named in what the parent reads:
@@ -233,25 +234,21 @@ with, afresh: a job spends up to that budget once per run. `wait=True`
 waits for the job to stop running, through the run a carried ask
 starts.
 
-**A job goes on until its answer is heard.** A resume of a job whose
-answer has not been heard (its note not yet delivered)
-does not discard that answer: the job's first task stays, the new task
-is recorded as a `carried` ask, and the answer is kept as a prior that
-the job's next answer carries, oldest first, each under a line saying
-it was asked again before that answer was read. Whether a prior was
-heard is decided when the run that carries it lands: one whose note a
-turn delivered meanwhile is left out, so nothing arrives twice and,
-whatever crashes, nothing is lost. The parent cannot tell whether its
-ask reached a run, just missed one, or found it answered, so no resume
-may lose an answer it has not seen. A resume after the answer was heard
-starts a new job on the child, as before. Cancelling a job that carries
-unheard answers keeps them as the cancelled job's answer, followed by
-what was left unanswered (`Job.answer_kept` says so): it comes back as
-a note, `result()` reads it, and the cancel action returns it.
+**Each run answers for itself.** A job is a child and its runs, a row
+each in the [call table](#the-call-table): the first task starts one,
+and so do a resume of a finished job and asks the last run never read.
+Each run's answer comes back as its own note, so an answer the parent
+has not heard yet is left alone when the job goes on: nothing is folded
+into a later answer, and nothing waits on a read. The parent cannot
+tell whether its ask reached a run, just missed one, or found it
+answered, and whichever it was, the answers it has not seen are in its
+inbox. `list()` and `result()` show the job's latest run. Cancelling a
+run discards that run's answer, and an earlier run's note stays.
 
-`Job.asks` keeps the follow-ups in the order they were recorded, each
-with what became of it (`sent`, then `read`, `carried` or
-`unanswered`), and the answer's provenance lists them under `"asks"`.
+`Job.asks` keeps the follow-ups sent to the latest run, and those
+carried into it, in the order they were recorded, each with what became
+of it (`sent`, then `read`, `carried` or `unanswered`), and the
+answer's provenance lists them under `"asks"`.
 
 **Everything a delegate wrote is its answer.** A delegate need not
 think about ws-git at all, and the answer names what it *landed*:
@@ -297,8 +294,8 @@ off the same note. `cancel`
 means the answer will be discarded and the branch left as it is;
 nothing the helper does writes to the child's branch, so there is
 nothing to undo. A job that has already answered comes back unchanged.
-The one answer a cancel keeps is an earlier one the parent never heard
-(see [Asking a delegate that is still working](#asking-a-delegate-that-is-still-working)).
+An earlier run's answer is a note of its own, which a cancel leaves
+alone.
 
 **Answers come back as inbox notes.** The helper needs the parent's
 [inbox](api/inbox.md) (`Sessions(..., inbox=ws.inbox())`, or the
@@ -306,28 +303,27 @@ The one answer a cancel keeps is an earlier one the parent never heard
 the moment it lands, as a `mechanism` note (the delegation mechanism
 speaking, not the person the agent works for) labelled
 `delegate <child>`, carrying the `Answer` (`note.job`, `note.answer`),
-under the id `answer:<child>:<run>` (a digest of the two when that is
-too long for a note id). Delivery is then the inbox's: a tool result
+under its run's row id in the call table (`call-<id>.<owner>`, with
+`note.call` the row's id). Delivery is then the inbox's: a tool result
 drains it (mid-turn rather than on the next turn), a woken turn opens
-with it (`turn.opening()`), and the turn's end settles it. A failure,
-an orphan's report (below) and the earlier answer a cancel keeps arrive
-the same way; a cancelled job's own answer is discarded and puts no
-note. To hear an answer land outside a turn, wait on the inbox
+with it (`turn.opening()`), and the turn's end settles it. A failure
+and an orphan's report (below) arrive the same way; a cancelled run's
+answer is discarded and puts no note. To hear an answer land outside a turn, wait on the inbox
 (`inbox.wait()`, `await inbox.await_pending()`).
 
 `result(name)` is a read: it changes nothing, the note included. The
 agent's `sessions result` and an `ask` that waited hand the answer to
 the model themselves, so they withdraw its note while it is pending;
 one already delivered is the turn's, and stays. A sweep withdraws the
-note of the answer it discards, and a resume that carries an unheard
-answer withdraws its note once the answer is kept. The answer is
-recorded first and noted second, since the ledger and the inbox are two
-stores; a put a crash cuts off is made again by the next verb, and the
-id makes it idempotent. On a shared ledger the inbox must be shared too
-(`store.inbox(ws.session)`), or answers another process records would
-go to an inbox this one cannot see: the helper refuses an in-memory one
-there with `SessionsError`, as it does an inbox or a ledger that
-belongs to another session.
+note of the answer it discards. The answer is recorded first, as its
+run's row output, and noted second, since the table and the inbox are
+two stores; a put a crash cuts off is made again by the next reconcile,
+and the id makes it idempotent. The table tells the helper's inbox: a
+table built without an inbox, or with another one, is refused with
+`SessionsError`, as is an inbox or a table that belongs to another
+session. So on a shared table the inbox is shared too
+(`store.inbox(ws.session)`), and answers another process records reach
+this one.
 
 **Waiting from agent code is safe.** A `run_python` call holds the
 parent's workspace lock while it runs. Landing an answer reads only
@@ -360,7 +356,7 @@ grace period for the orphan commits a deleted branch leaves behind.
 job's name. It is for retention rules of the embedder's own (a
 delegate whose own delegates are still in use, say), where a `keep`
 would outlast the reason: the flag stays until `keep(name, kept=False)`
-takes it back, and on a shared ledger it survives restarts.
+takes it back, and on a shared table it survives restarts.
 
 It is a verb the embedder **schedules** — the `reap_idle` pattern —
 and nothing calls it on the way past: an `ask` or a `list` that swept
@@ -372,19 +368,19 @@ given, and moved forward by `keep` either way) and the end of the job's
 last run. Reading the answer changes nothing, since reads are pure: a
 delegate still in use is one that is asked again, or kept.
 
-The job's row survives its branch. Its status becomes `expired`, it
-keeps the time its run finished, and its answer is dropped, since what
-the answer describes is gone. The three verbs that need the branch —
+The job's record survives its branch (`Child.expired`). Its status
+becomes `expired`, it keeps the time its last run finished, and its
+answer is dropped, since what the answer describes is gone. The three verbs that need the branch —
 `result`, `keep`, and an `ask(resume=...)` — raise `BranchExpired`
 naming the way forward, which is to ask again and `keep` the next one.
-`base(name)` still answers: the fork point is recorded in the job
-table, not read off the branch.
+`base(name)` still answers: the fork point is recorded in the child's
+record, not read off the branch.
 
 **The sweep takes only this session's own jobs**: the ones in its
-ledger, which on a [shared ledger](#the-job-table-a-ledger) includes
-jobs other helpers asked for it. A delegate's own delegates
-(`analyst.otter.finch`) are in that child's ledger, and are the helper
-the runner built for it to sweep. Ownership is what the ledger records,
+call table, which on a [shared table](#the-call-table) includes jobs
+other helpers asked for it. A delegate's own delegates
+(`analyst.otter.finch`) are in that child's table, and are the helper
+the runner built for it to sweep. Ownership is what the table records,
 never what a name looks like — a human may create `analyst.notes`
 beside `analyst`, and a sweep by prefix would take it.
 
@@ -408,16 +404,15 @@ Job(name, task, status, ref, started, finished, touched, changed, kept,
     uncommitted, origin, asks)
 # status: nontainer.JobStatus — running | answered | declined | capped
 #         | cancelled | failed | orphaned (its run's process stopped;
-#         shared ledger only) | expired (its branch was swept)
+#         shared table only) | expired (its branch was swept)
 # touched: when the task was given or last kept — with the run's end,
 #         what sweep() measures
 # origin: (the fork point as spelled, its commit) — None when the
 #         child was forked from the asking session
-# task: the task the job started with; asks: every follow-up since,
-#         Ask(id, task, state, asked, run), state sent | read | carried
-#         | unanswered (see "Asking a delegate that is still working")
-# answer_kept: a cancelled job kept an earlier answer the caller had
-#         not heard, which comes back as any answer does
+# task: what the latest run was asked; asks: the follow-ups sent to
+#         it or carried into it, Ask(id, task, state, asked, run), state
+#         sent | read | carried | unanswered (see "Asking a delegate
+#         that is still working")
 
 Answer(text, status, ref, branch, changed, artifacts, provenance, uncommitted)
 # status: nontainer.AnswerStatus — answered | declined | capped |
@@ -442,59 +437,63 @@ touched and `changed["elsewhere"]` is empty.** The grouping is a
 narrowing's answer, and an ungrouped delegate is not one that changed
 nothing.
 
-<a id="the-job-table-a-ledger"></a>
-**The job table is a ledger** (`nontainer.ledger`), and by default it
-lives as long as the `Sessions` object: nothing about a job is written
-to the store, so a restart or a helper built fresh starts with no jobs.
-What survives then is the child's branch, exactly as the delegate left
-it (`store.sessions()` lists it, `ws-git diff <branch>` reads it).
+<a id="the-call-table"></a>
+**A job's runs are rows in a call table** (`nontainer.calltable`), the
+one the session's terminal and python calls are recorded in (see
+[the call table](api/adapters.md#the-shared-toolset-nontaineradapterstools)).
+A run is a `sessions` row naming its child, what it was asked and the
+asks sent to it, and once it lands, how it answered, what it landed
+(`ref`, `changed`, `uncommitted`) and the encoded `Answer` as the row's
+output. What belongs to the child rather than to one run (where it was
+forked from, `keep`, when it was last touched, whether a sweep took
+its branch) is a `Child` record beside the rows. A child's latest run
+outlasts the table's trim, as long as the child's record.
 
-`ledger=store.ledger(ws.session)` keeps the table in the store instead,
+By default the helper builds a table of its own, in memory, that lives
+as long as the helper: a restart starts with no jobs. What survives then
+is the child's branch, exactly as the delegate left it
+(`store.sessions()` lists it, `ws-git diff <branch>` reads it). A
+toolset given a built helper shares its table (`helper.calls`), so
+`ws-ps` lists the runs beside the calls.
+
+`calls=store.calls(ws.session)` keeps the table in the store instead,
 beside its branches and outside every one, like a [shared
 inbox](api/inbox.md#a-shared-inbox):
 
 ```python
 sessions = Sessions(
-    ws, runner, ledger=store.ledger(ws.session), inbox=store.inbox(ws.session)
+    ws, runner, calls=store.calls(ws.session), inbox=store.inbox(ws.session)
 )
 ```
 
 A helper built later, in this process or another, then finds the same
 jobs and answers, and the answers' notes in the shared inbox: an
 answer a turn has heard stays heard, across restarts and across every
-helper on the ledger. `sweep` takes what the ledger records, and
-deleting the session deletes its ledger.
+helper on the table. `sweep` takes what the table records, and
+deleting the session deletes its table.
 
 **Leases.** Once two processes see one job, neither can tell a run in
-flight elsewhere from one whose process died. So on a shared ledger a
-run holds a lease: its row names the helper running it and carries a
-beat it renews every `beat_every` seconds. A `running` job whose lease
-has gone `orphan_after` seconds without a beat is **orphaned**: the
-first helper to notice marks it so and records an answer saying what
-happened (status `failed`, provenance `{"orphaned": True, ...}`), which
-arrives as any answer does, as a note, once, however many helpers
-notice. The branch holds
-whatever the run got done, and `ask(resume=name)` gives it a new turn
-there; nothing replays the lost run. A helper never orphans its own
-runs. A child whose run another helper holds takes no new run until
-that one ends, cancelled or not; an `ask(resume=)` meanwhile goes into
-that run through the child's shared inbox, as one to a run here does,
-unless the run was cancelled, when it is refused. `beat_every` must be positive
-and shorter than `orphan_after`, or `Sessions` raises `ValueError`.
+flight elsewhere from one whose process died. So on a shared table a
+run holds a lease, as every call there does: its row names the table
+running it and carries a beat that table renews every `beat_every`
+seconds. A run whose lease has gone `orphan_after` seconds without a
+beat is lost, and its job **orphaned**: the first table to reconcile
+marks it so and tells the session in a note (an answer with status
+`failed`, provenance `{"orphaned": True, ...}`), once, however many
+helpers notice. The branch holds whatever the run got done, and
+`ask(resume=name)` gives it a new run there; nothing replays the lost
+one. A table never finds its own runs lost. A child whose run another
+helper holds takes no new run until that one ends, cancelled or not; an
+`ask(resume=)` meanwhile goes into that run through the child's shared
+inbox, as one to a run here does, unless the run was cancelled, when it
+is refused. `beat_every` and `orphan_after` are the table's settings
+(`store.calls(session, beat_every=..., orphan_after=...)`).
 
 The lease is also a fencing token. A run lands its answer only while
-the job's row still names it, so a run that was merely slow (its
-process paused past `orphan_after`) and was orphaned meanwhile lands
+its row is still running, so a run that was merely slow (its process
+paused past `orphan_after`) and was found lost meanwhile lands
 nothing: its answer is logged and dropped rather than written over
 the orphan report.
-
-`nontainer.ledger.LedgerStore` is the seam for a backend of an
-embedder's own, shaped as `InboxStore` is (a `shared` flag, `rows()`,
-`answers(runs)`, and an atomic `change(decide)` over `JobRow`s) and
-held to the contract in `tests/test_ledger.py`: `MemoryLedgerStore` is
-the default, `KvLedgerStore(kv, session)` keeps one in any kvgit
-key-value store. Leases are kept, and orphans looked for, only on a
-store whose `shared` is true.
 
 Declining and running out of budget **resolve**: the caller reads a
 status, never catches an exception. `JobRunning`, `BranchExpired` and

@@ -1369,7 +1369,7 @@ class Executor(Protocol):
 #: out of budget, both RESOLVE — neither raises); ``cancelled`` is the
 #: caller's; ``failed`` means the runner itself raised; ``orphaned``
 #: means the process running it stopped renewing its lease on a shared
-#: ledger (see :mod:`nontainer.ledger`), and ``expired`` that the
+#: call table (see :mod:`nontainer.calltable`), and ``expired`` that the
 #: retention sweep took its branch.
 JobStatus = Literal[
     "running",
@@ -1500,12 +1500,6 @@ class Job:
     delegate still working reaches it at its next tool result; one asked
     once it has answered, before that answer was heard, continues the
     job. Either way the answer the job ends with covers it."""
-
-    answer_kept: bool = False
-    """For a ``cancelled`` job: an earlier answer the caller had not
-    heard was kept rather than discarded, and is collected as any
-    answer is. ``False`` for a cancelled job whose answer was
-    discarded, and for every other status."""
 
 
 @dataclass(frozen=True)

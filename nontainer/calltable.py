@@ -1,10 +1,13 @@
 """The calls a session's tools run, as every process on its store sees them.
 
 A :class:`CallTable` keeps one row per ``terminal``, ``run_python`` and
-``test_app`` call a :class:`~nontainer.adapters.tools.Toolset` runs, and
-per ``sessions`` ask that waits for its answer: its id (``t1``, ``t2``
-and on), the tool, the start of the command, when it started and ended,
-what became of it, and the output the agent read. It is what the
+``test_app`` call a :class:`~nontainer.adapters.tools.Toolset` runs, per
+``sessions`` ask that waits for its answer, and per run of a delegate
+(:class:`~nontainer.sessions.Sessions`): its id (``t1``, ``t2`` and on),
+the tool, the start of the command, when it started and ended, what
+became of it, and the output the agent read (for a delegate's run, its
+answer). Beside the rows it keeps a record of each delegate's child
+session (:class:`Child`). It is what the
 ``ws-ps`` verb reads, and what a host's stop button calls:
 :meth:`CallTable.kill` stops a running call, and a call running on a
 fork (``Toolset(calls="fork")``) is then not landed, so nothing it
@@ -21,8 +24,8 @@ same calls: another process lists them, waits for one and reads its
 output, and its :meth:`~CallTable.kill` is a request that the process
 running the call carries out.
 
-**Leases.** As in the delegate ledger (:mod:`nontainer.ledger`), a
-running call's row names its ``owner`` (the table running it) and
+**Leases.** A running call's row names its ``owner`` (the table
+running it) and
 carries a ``beat`` the owner renews while the call runs. A shared table
 that reconciles (:meth:`CallTable.reconcile`) and finds a call whose
 beat is older than ``orphan_after`` marks it ``lost`` and, with an
@@ -56,15 +59,18 @@ from .errors import ScopeClosed
 
 if TYPE_CHECKING:
     from .inbox import Inbox
+    from .protocol import Answer, Ask
     from .runtime import Runtime
     from .store import Store
     from .workspace import Workspace
 
 __all__ = [
     "Call",
+    "CallRows",
     "CallState",
     "CallStore",
     "CallTable",
+    "Child",
     "KvCallStore",
     "LiveCall",
     "MemoryCallStore",
@@ -204,15 +210,105 @@ class Call:
     its turn (``quiet=True``) withdrew any note about it, and no note
     about it is put afterwards."""
 
+    child: str | None = None
+    """For a delegate's run (tool ``sessions``): the child session it
+    drives, whose record is :attr:`CallRows.children`'s; ``None`` for
+    every other call."""
+
+    child_run: str | None = None
+    """For a delegate's run: the run's own id, unique across processes,
+    which an answer lands under only while the row still names it."""
+
+    task: str = ""
+    """For a delegate's run: what it was asked, verbatim."""
+
+    asks: tuple[Ask, ...] = ()
+    """For a delegate's run: the follow-ups sent to it while it ran,
+    and those the last run never read that it was started to answer
+    (``carried`` into it), each with what became of it."""
+
+    answered: str | None = None
+    """For a delegate's run that answered: how the answer resolved
+    (``answered``, ``declined``, ``capped`` or ``failed``). The answer
+    itself is the row's output."""
+
+    ref: str | None = None
+    """For a delegate's run that answered: ``session@commit`` the answer
+    came from."""
+
+    changed: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    """For a delegate's run that answered: the paths the child changed,
+    grouped as :attr:`Job.changed <nontainer.Job.changed>` groups them."""
+
+    uncommitted: bool = False
+    """For a delegate's run that answered: whether it left work its own
+    ws-git head does not hold."""
+
     @property
     def running(self) -> bool:
         return self.state == "running"
 
     def encode(self) -> dict[str, Any]:
-        return asdict(self)
+        data = asdict(self)
+        data["asks"] = [asdict(ask) for ask in self.asks]
+        data["changed"] = {k: list(v) for k, v in self.changed.items()}
+        return data
 
     @classmethod
     def decode(cls, data: dict[str, Any]) -> Call:
+        from .protocol import Ask
+
+        data = dict(data)
+        data["asks"] = tuple(Ask(**ask) for ask in data.get("asks", ()))
+        data["changed"] = {k: tuple(v) for k, v in data.get("changed", {}).items()}
+        return cls(**data)
+
+
+@dataclass(frozen=True)
+class Child:
+    """A delegate's child session, as the table that runs its delegate's
+    runs keeps it: what belongs to the child rather than to one run of
+    it. Plain data, which :class:`~nontainer.sessions.Sessions` gives
+    meaning to."""
+
+    name: str
+    """The child session: ``parent.sleepy-otter``."""
+
+    base: str | None = None
+    """The commit the child was forked from: the merge base for its
+    work."""
+
+    source: str | None = None
+    """The ref the child's answers descend from, for a child forked
+    somewhere other than the asking session."""
+
+    origin: tuple[str, str] | None = None
+    """Where the child was forked from when that was not the asking
+    session: the fork point as spelled, and the commit it resolved to."""
+
+    pinned: bool = False
+    """Whether a sweep spares the child's branch until this is taken
+    back."""
+
+    touched: float = 0.0
+    """When the child was last asked something, or pinned or unpinned,
+    unix epoch seconds: with the end of its last run, where its idle
+    time counts from."""
+
+    expired: bool = False
+    """Whether a sweep took the child's branch. The record stays, so a
+    later resume is told so."""
+
+    def encode(self) -> dict[str, Any]:
+        data = asdict(self)
+        data["origin"] = None if self.origin is None else list(self.origin)
+        return data
+
+    @classmethod
+    def decode(cls, data: dict[str, Any]) -> Child:
+        data = dict(data)
+        origin = data.get("origin")
+        data["origin"] = None if origin is None else (origin[0], origin[1])
         return cls(**data)
 
 
@@ -225,6 +321,19 @@ class CallRows:
     calls: dict[str, Call] = field(default_factory=dict)
     closed: dict[str, float] = field(default_factory=dict)
     """The scopes :meth:`CallTable.cancel` closed, with when."""
+    children: dict[str, Child] = field(default_factory=dict)
+    """Every delegate's child session by name, kept until the table
+    goes: :class:`Child`."""
+
+    def latest(self, child: str) -> Call | None:
+        """Child ``child``'s latest run, or ``None`` when no row names it."""
+        found: Call | None = None
+        for call in self.calls.values():
+            if call.child == child and (
+                found is None or _number(call) > _number(found)
+            ):
+                found = call
+        return found
 
 
 @runtime_checkable
@@ -248,7 +357,12 @@ class CallStore(Protocol):
 
 
 def _copy_rows(rows: CallRows) -> CallRows:
-    return CallRows(rows.next, dict(rows.calls), dict(rows.closed))
+    return CallRows(rows.next, dict(rows.calls), dict(rows.closed), dict(rows.children))
+
+
+def _number(call: Call) -> int:
+    """A row's place in the order calls started: ``t12`` is 12."""
+    return int(call.id[1:])
 
 
 class MemoryCallStore:
@@ -312,13 +426,51 @@ class KvCallStore:
 
 def _encode_rows(rows: CallRows) -> bytes:
     calls = [c.encode() for c in rows.calls.values()]
-    return compact_json({"next": rows.next, "calls": calls, "closed": rows.closed})
+    children = [c.encode() for c in rows.children.values()]
+    return compact_json(
+        {
+            "next": rows.next,
+            "calls": calls,
+            "closed": rows.closed,
+            "children": children,
+        }
+    )
 
 
 def _decode_rows(raw: bytes) -> CallRows:
     data = json.loads(raw)
     calls = (Call.decode(c) for c in data["calls"])
-    return CallRows(data["next"], {c.id: c for c in calls}, data.get("closed", {}))
+    children = (Child.decode(c) for c in data.get("children", ()))
+    return CallRows(
+        data["next"],
+        {c.id: c for c in calls},
+        data.get("closed", {}),
+        {c.name: c for c in children},
+    )
+
+
+def encode_answer(answer: Answer) -> str:
+    """A delegate's answer as its row's output: the whole
+    :class:`~nontainer.Answer`, as JSON, its text cut to keep it within
+    :data:`MAX_OUTPUT`."""
+    from .conformance.codec import dump
+
+    text = json.dumps(dump(answer), separators=(",", ":"))
+    over = len(text) - MAX_OUTPUT
+    if over <= 0:
+        return text
+    marker = f"\n[... the rest of the answer, {over} characters, was not kept]"
+    keep = max(0, len(answer.text) - over - len(marker) - 64)
+    cut = replace(answer, text=answer.text[:keep] + marker)
+    return json.dumps(dump(cut), separators=(",", ":"))
+
+
+def decode_answer(text: str) -> Answer:
+    """The answer :func:`encode_answer` kept."""
+    from .conformance.codec import load
+    from .protocol import Answer
+
+    return load(Answer, json.loads(text))
 
 
 def drop_shared(kv: Any, sessions: Iterable[str]) -> None:
@@ -353,10 +505,20 @@ class LiveCall:
     change lands before landing it.
     """
 
-    def __init__(self, table: CallTable, call_id: str, fork: str | None) -> None:
+    def __init__(
+        self,
+        table: CallTable,
+        call_id: str,
+        fork: str | None,
+        *,
+        on_kill: Callable[[], None] | None = None,
+    ) -> None:
         self.table = table
         self.id = call_id
         self.fork = fork
+        #: What stops a call that runs in no runtime of the table's (a
+        #: delegate's run): called once, by the first kill.
+        self._on_kill = on_kill
         self._runtime: Runtime | None = None
         self._killed = False
         self._landing = False
@@ -398,11 +560,17 @@ class LiveCall:
         with self._lock:
             if self._landing or self._released or self._done.is_set():
                 return False
+            first = not self._killed
             self._killed = True
             # Under the lock, so a release can't hand the runtime to the
             # next call between this check and the interrupt.
             if self._runtime is not None:
                 self._runtime.interrupt()
+        if self._on_kill is not None:
+            # Outside the lock: what stops the call may wait on it.
+            if first:
+                self._on_kill()
+            return True
         # A call not yet in its sandbox is not touched by an interrupt:
         # the table keeps interrupting until the call ends.
         self.table._watch()
@@ -472,6 +640,14 @@ class LiveCall:
         """Wait for :meth:`finish`; whether it came within ``timeout``."""
         return self._done.wait(timeout)
 
+    def forget(self) -> None:
+        """The call's end was recorded in a row change of its runner's
+        own (a delegate's run, handed over by :meth:`CallTable.adopt`):
+        wake its waiters, and let the table forget it, which ends its
+        lease."""
+        self._done.set()
+        self.table._forget(self.id)
+
 
 class CallTable:
     """The calls one session's tools run: see :mod:`nontainer.calltable`.
@@ -538,6 +714,25 @@ class CallTable:
         """This table's name in the rows' ``owner``."""
         return self._owner
 
+    @property
+    def records(self) -> CallStore:
+        """Where the rows live. A runner that keeps rows of its own here
+        (:class:`~nontainer.sessions.Sessions`, for a delegate's runs and
+        its :class:`Child` records) changes them through it, trims in the
+        same change (:meth:`trim`) and tells of an end with :meth:`tell`."""
+        return self._records
+
+    @property
+    def inbox(self) -> Inbox | None:
+        """The inbox the table tells the agent in, if it has one."""
+        return self._inbox
+
+    @property
+    def orphan_after(self) -> float:
+        """How long a running call's lease lasts without a beat, in
+        seconds."""
+        return self._orphan_after
+
     def attach(self, ws: Workspace) -> None:
         """Make this the table ``ws``'s ``ws-ps`` verb reads, registering
         the verb where the executor runs or ferries commands. The verb
@@ -593,7 +788,7 @@ class CallTable:
                 scope=scope,
                 run=named,
             )
-            return (call_id, owed), {}, self._trim(rows)
+            return (call_id, owed), {}, self.trim(rows)
 
         call_id, owed = self._records.change(add)
         live = LiveCall(self, call_id, fork)
@@ -651,7 +846,7 @@ class CallTable:
                 detached=detached,
                 noted=noted,
             )
-            trimmed = self._trim(rows)
+            trimmed = self.trim(rows)
             # A row trimmed as it finishes (keep=0) takes no output with
             # it: an output no row names would never be removed.
             added = {} if live.id in trimmed else {live.id: text}
@@ -662,6 +857,20 @@ class CallTable:
     def _forget(self, call_id: str) -> None:
         with self._lock:
             self._live.pop(call_id, None)
+
+    def adopt(self, call_id: str, on_kill: Callable[[], None]) -> LiveCall:
+        """The live handle for row ``call_id``, which its runner put in
+        itself with :attr:`records` (a delegate's run, by
+        :class:`~nontainer.sessions.Sessions`): the table renews its
+        lease while it runs and hands a kill to ``on_kill``. The runner
+        records the end in its own row change, then calls
+        :meth:`LiveCall.forget`."""
+        live = LiveCall(self, call_id, None, on_kill=on_kill)
+        with self._lock:
+            self._live[call_id] = live
+        if self.shared:
+            self._watch()
+        return live
 
     def _set_fork(self, call_id: str, fork: str) -> None:
         def move(rows: CallRows, read: Any) -> Any:
@@ -692,17 +901,27 @@ class CallTable:
 
         return self._records.change(claim)
 
-    def _trim(self, rows: CallRows) -> set[str]:
-        """Forget the oldest finished calls past :attr:`keep`; the ids
+    def trim(self, rows: CallRows) -> set[str]:
+        """Forget the oldest finished calls in ``rows`` past ``keep``,
+        for a change to return as the outputs it removes: the ids
         whose outputs go with them. A call whose work is kept on a
-        scratch session stays until a sweep lets that session go. With
-        an inbox, a call the agent is still owed a note about stays
-        until a reconcile has told it: the note is made from the row."""
+        scratch session stays until a sweep lets that session go, and a
+        delegate's latest run as long as its child's record. With an
+        inbox, a call the agent is still owed a note about stays until a
+        reconcile has told it: the note is made from the row."""
+        latest: dict[str, Call] = {}
+        for c in rows.calls.values():
+            if c.child is not None:
+                found = latest.get(c.child)
+                if found is None or _number(c) > _number(found):
+                    latest[c.child] = c
+        kept = {c.id for c in latest.values()}
         finished = [
             c
             for c in rows.calls.values()
             if not c.running
             and c.fork is None
+            and c.id not in kept
             and not (self._inbox is not None and _owed(c))
         ]
         doomed = finished[: max(0, len(finished) - self._keep)]
@@ -932,7 +1151,7 @@ class CallTable:
                 row = rows.calls.get(call_id)
                 if row is not None and row.fork == fork and fork in swept:
                     rows.calls[call_id] = replace(row, fork=None)
-            return None, {}, self._trim(rows)
+            return None, {}, self.trim(rows)
 
         self._records.change(let_go)
         return swept
@@ -941,7 +1160,11 @@ class CallTable:
     # leases
     # ------------------------------------------------------------------
 
-    def _lapsed(self, call: Call, now: float) -> bool:
+    def lapsed(self, call: Call, now: float | None = None) -> bool:
+        """Whether ``call`` runs under another table whose lease on it
+        went ``orphan_after`` seconds without a beat (at ``now``,
+        default the present): a call the next reconcile marks lost."""
+        now = time.time() if now is None else now
         return (
             call.running
             and call.owner != self._owner
@@ -957,18 +1180,19 @@ class CallTable:
                 del rows.closed[scope]
         if self.shared:
             for call_id, call in rows.calls.items():
-                if self._lapsed(call, now):
+                if self.lapsed(call, now):
                     rows.calls[call_id] = replace(
                         call, state="lost", finished=now, error=True
                     )
         return any(_owed(c) for c in rows.calls.values())
 
-    def reconcile(self) -> None:
+    def reconcile(self) -> bool:
         """On a shared table, mark lost the calls whose lease lapsed; on
         any table, tell the agent about every call it is owed a note
-        about (a lost call, or a detached call whose own note telling of
-        its end did not go in), and forget scopes closed longer ago than
-        ``orphan_after``.
+        about (a lost call, a delegate's answer, or a detached call
+        whose own note telling of its end did not go in), and forget
+        scopes closed longer ago than ``orphan_after``. Whether it
+        marked a call lost or told of one.
 
         The one way rows change without a call running here. The table
         does it when it starts a call, kills or waits for one, sweeps,
@@ -979,15 +1203,18 @@ class CallTable:
         now = time.time()
         rows = self._records.rows()
         if not any(
-            self._lapsed(c, now) or _owed(c) for c in rows.calls.values()
+            self.lapsed(c, now) or _owed(c) for c in rows.calls.values()
         ) and not any(now - at >= self._orphan_after for at in rows.closed.values()):
-            return
+            return False
+        lapsed = any(self.lapsed(c, now) for c in rows.calls.values())
 
         def mark(rows: CallRows, read: Any) -> Any:
             return self._mark_lapsed(rows, now), {}, set()
 
+        told = 0
         if self._records.change(mark):
-            self._tell_owed()
+            told = self.tell()
+        return lapsed or told > 0
 
     def _tell_owed(self) -> None:
         """Put a note in the inbox for every call the agent is owed one
@@ -995,21 +1222,36 @@ class CallTable:
         (:func:`note_id`) and goes in only if absent: a put that a crash
         repeats queues one note, and a call whose end was told before it
         was found lost is not told of again."""
-        if self._inbox is None:
-            return
-        from .inbox import CALLS_LABEL
+        self.tell()
 
-        owed = [c for c in self._records.rows().calls.values() if _owed(c)]
+    def tell(self, ids: Iterable[str] | None = None) -> int:
+        """Put the notes the agent is owed, as :meth:`reconcile` does,
+        for calls ``ids`` only (``None``: every call); how many went in.
+        A runner that records a row's end itself (a delegate's run)
+        tells of it with this."""
+        if self._inbox is None:
+            return 0
+        wanted = None if ids is None else set(ids)
+        owed = [
+            c
+            for c in self._records.rows().calls.values()
+            if _owed(c) and (wanted is None or c.id in wanted)
+        ]
+        outputs = self._records.outputs(
+            [c.id for c in owed if c.child is not None and c.state == "done"]
+        )
         told: list[Call] = []
         for call in owed:
             try:
+                text, label, extra = note_parts(call, outputs.get(call.id))
                 self._inbox.put(
-                    _owed_text(call),
+                    text,
                     id=note_id(call.id, call.owner),
                     kind="mechanism",
-                    label=CALLS_LABEL,
+                    label=label,
                     call=call.id,
                     if_absent=True,
+                    **extra,
                 )
             except Exception:  # noqa: BLE001 - the next reconcile tries again
                 _logger.warning(
@@ -1032,6 +1274,7 @@ class CallTable:
             # A cancel that unsaid a call while its note went in may have
             # looked for the note before it was there: take it back here.
             self._withdraw(self._records.change(noted))
+        return len(told)
 
     def _renew(self, now: float) -> None:
         with self._lock:
@@ -1111,11 +1354,36 @@ def _unknown(call_id: str) -> str:
 
 def _owed(call: Call) -> bool:
     """Whether the agent is owed a note about ``call`` it has not had: a
-    lost call, or a detached call that ended without telling of it."""
+    lost call, a delegate's run that answered, or a detached call that
+    ended, none of them told of yet."""
+    if call.noted or call.quiet:
+        return False
+    if call.state == "lost":
+        return True
+    if call.child is not None:
+        return call.state == "done"
+    return call.detached and not call.running
+
+
+def note_parts(call: Call, output: str | None) -> tuple[str, str, dict[str, Any]]:
+    """The note that tells of ``call``'s end or loss, given its output:
+    its text, its label, and the rest of what the inbox puts with it. A
+    delegate's run is told of with its answer: the one it gave, or, for
+    one lost, an answer saying so."""
+    from .inbox import CALLS_LABEL
+
+    if call.child is None:
+        return _owed_text(call), CALLS_LABEL, {}
+    from .answers import orphan_answer, render_answer
+
+    if call.state == "done" and output is not None:
+        answer = decode_answer(output)
+    else:
+        answer = orphan_answer(call)
     return (
-        not call.noted
-        and not call.quiet
-        and (call.state == "lost" or (call.detached and not call.running))
+        render_answer(answer),
+        f"delegate {call.child}",
+        {"job": call.child, "answer": answer},
     )
 
 

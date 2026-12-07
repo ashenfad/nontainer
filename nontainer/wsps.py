@@ -157,11 +157,16 @@ def _kill(table: CallTable, args: list[str], me: str | None) -> tuple[str, int]:
             lines.append(f"{call_id}: already ended ({call.state})")
             code = 1
         elif table.kill(call_id):
-            lines.append(
-                f"{call_id}: stopping the wait; the delegate goes on working"
-                if call.tool == "sessions"
-                else f"{call_id}: stopping; what it changed will not be applied"
-            )
+            if call.child is not None:
+                said = (
+                    f"{call_id}: stopping {call.child}'s run; its answer will be "
+                    "discarded, and its branch is left as it is"
+                )
+            elif call.tool == "sessions":
+                said = f"{call_id}: stopping the wait; the delegate goes on working"
+            else:
+                said = f"{call_id}: stopping; what it changed will not be applied"
+            lines.append(said)
         else:
             now = table.get(call_id)
             lines.append(
@@ -183,6 +188,11 @@ def _out(table: CallTable, args: list[str]) -> tuple[str, int]:
     text = table.output(call.id)
     if text is None:
         return f"{call.id}: no result was kept ({call.state})\n", 1
+    if call.child is not None:
+        from .answers import render_answer
+        from .calltable import decode_answer
+
+        text = render_answer(decode_answer(text))
     return text if text.endswith("\n") else text + "\n", 0
 
 

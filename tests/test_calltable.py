@@ -858,3 +858,89 @@ def test_scopes_and_quiet_survive_the_shared_encoding(store):
     table.cancel(runs=["r1"], quiet=True)
     again = store.calls("s").get(live.id)
     assert (again.scope, again.run, again.quiet) == ("turn-a", "r1", True)
+
+
+def _delegate_row(row_id, child, *, state="done", finished=2.0, **kw):
+    from nontainer.calltable import Call
+
+    return Call(
+        id=row_id,
+        tool="sessions",
+        summary=f"{child}: go",
+        state=state,
+        started=1.0,
+        finished=None if state == "running" else finished,
+        child=child,
+        child_run=f"r.{row_id}",
+        task="go",
+        **kw,
+    )
+
+
+def test_a_child_and_its_runs_survive_the_shared_encoding(store):
+    from nontainer.calltable import Child
+    from nontainer.protocol import Ask
+
+    ask = Ask("ask:r.1:aaaa", "also the date", "carried", 5.0, "r.t2")
+    kid = Child(
+        "s.kid",
+        base="abc",
+        source="refs/x",
+        origin=("main~1", "abc"),
+        pinned=True,
+        touched=3.0,
+    )
+    row = _delegate_row(
+        "t1",
+        "s.kid",
+        asks=(ask,),
+        answered="answered",
+        ref="def",
+        changed={"seed": ("/workspace/a.md",), "elsewhere": ()},
+        uncommitted=True,
+    )
+
+    def plant(rows, read):
+        rows.children[kid.name] = kid
+        rows.calls[row.id] = row
+        rows.next = 2
+        return None, {row.id: "the answer"}, set()
+
+    store.calls("s").records.change(plant)
+    again = store.calls("s").records
+    rows = again.rows()
+    assert rows.children == {kid.name: kid}
+    assert rows.calls["t1"] == row
+    assert rows.latest("s.kid") == row
+    assert again.outputs(["t1"]) == {"t1": "the answer"}
+
+
+def test_a_delegates_latest_run_outlasts_the_trim():
+    from nontainer.calltable import Child
+
+    table = CallTable(keep=1)
+
+    def plant(rows, read):
+        rows.children["s.kid"] = Child("s.kid")
+        for n in (1, 2, 3, 4):
+            rows.calls[f"t{n}"] = _delegate_row(f"t{n}", "s.kid" if n < 3 else None)
+        rows.next = 5
+        return None, {}, table.trim(rows)
+
+    table.records.change(plant)
+    # t2 is the child's latest run; of the rest, only the newest stays
+    assert sorted(table.records.rows().calls) == ["t2", "t4"]
+
+
+def test_an_answer_too_long_for_a_row_is_cut_with_a_marker():
+    from nontainer import Answer
+    from nontainer.calltable import MAX_OUTPUT, decode_answer, encode_answer
+
+    long = Answer(text='"quoted"\n' * (MAX_OUTPUT // 4), branch="s.kid")
+    text = encode_answer(long)
+    assert len(text) <= MAX_OUTPUT
+    back = decode_answer(text)
+    assert back.branch == "s.kid"
+    assert back.text.endswith("was not kept]")
+    short = Answer(text="done", branch="s.kid")
+    assert decode_answer(encode_answer(short)) == short

@@ -689,6 +689,30 @@ class Toolset:
         self.inbox = inbox
         self._unread: set[str] = set()
         self._unread_lock = threading.Lock()
+        built: Any = None
+        if sessions is not None:
+            from ..sessions import Sessions, _check_table
+
+            if isinstance(sessions, Sessions):
+                # Its delegates' runs are rows of its table: the table
+                # the calls go in, and the one ws-ps reads.
+                built = sessions
+                if call_table is None:
+                    call_table = built.calls
+                elif call_table is not built.calls:
+                    raise ValueError(
+                        "a toolset and its sessions helper keep one call table: "
+                        "leave call_table out, or build the helper with "
+                        "calls=<the same table>"
+                    )
+                if inbox is not None:
+                    _check_table(built.calls, inbox, workspace.session)
+            elif inbox is None:
+                raise ValueError(
+                    "sessions needs an inbox: a delegate's answer comes back "
+                    "as a note. Pass inbox= (ws.inbox(), or an Inbox()) with "
+                    "the runner, or a Sessions built with one."
+                )
         self.call_table: CallTable = (
             call_table
             if call_table is not None
@@ -700,20 +724,12 @@ class Toolset:
         self.vision = vision
         self.split = resolve_tools_mode(workspace, tools) == "split"
 
-        self.sessions: Any = None
-        if sessions is not None:
+        self.sessions: Any = built
+        if sessions is not None and built is None:
             from ..sessions import Sessions
 
-            if not isinstance(sessions, Sessions) and inbox is None:
-                raise ValueError(
-                    "sessions needs an inbox: a delegate's answer comes back "
-                    "as a note. Pass inbox= (ws.inbox(), or an Inbox()) with "
-                    "the runner, or a Sessions built with one."
-                )
-            self.sessions = (
-                sessions
-                if isinstance(sessions, Sessions)
-                else Sessions(workspace, sessions, inbox=inbox)
+            self.sessions = Sessions(
+                workspace, sessions, inbox=inbox, calls=self.call_table
             )
 
         apps_config = apps.config if apps is not None else None

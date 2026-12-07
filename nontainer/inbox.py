@@ -55,8 +55,8 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Literal, Protocol, runtime_checkable
 
 from ._kvdoc import Blobs, KvDocument, MemoryDocument, compact_json, drop_prefixes
+from .calltable import BEAT_EVERY, ORPHAN_AFTER
 from .errors import WorkspaceError
-from .ledger import BEAT_EVERY, ORPHAN_AFTER
 from .protocol import Answer
 
 _logger = logging.getLogger(__name__)

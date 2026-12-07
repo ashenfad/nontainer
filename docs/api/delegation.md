@@ -13,13 +13,13 @@ surface:
 ```python
 Sessions(ws, runner, *,
          inbox,                     # needed: answers put there as notes as they
-                                    # land; a shared one with a shared ledger
+                                    # land; the table's inbox, so a shared one
+                                    # with a shared table
          budget=None, max_workers=4, chain=(),
          loop=None,                 # an async runner's loop; default: the one
                                     # the helper is built in
-         ledger=None,               # store.ledger(ws.session): jobs that outlive
-                                    # the helper; default in memory
-         beat_every=30, orphan_after=300)   # a shared ledger's leases
+         calls=None)                # store.calls(ws.session): jobs that outlive
+                                    # the helper, with its leases; default in memory
 helper.ask(task, *, name=None, paths=None, inherit=None, fork_from=None,
            resume=None, wait=False, budget=None,
            runner=None) -> Job | Answer   # runner: this job's, not the helper's
@@ -27,11 +27,11 @@ helper.ask(task, *, name=None, paths=None, inherit=None, fork_from=None,
 await helper.aask(task, ...) -> Job | Answer
 helper.list() -> list[Job]; helper.result(name) -> Answer   # a read; JobRunning
                                                             # while it runs
-helper.cancel(name) -> Job   # answer discarded (an unheard earlier one kept);
-                             # an async run is stopped too
+helper.cancel(name) -> Job   # the run's answer discarded; an async run is
+                             # stopped too
 helper.keep(name, *, kept=True); helper.base(name)   # kept=False takes a keep back
 helper.sweep(idle, *, min_age=3600, spare=())   # spare: names this sweep leaves alone
-helper.ledger -> LedgerStore # where its jobs are kept
+helper.calls -> CallTable    # where its jobs' runs are kept
 helper.inbox -> Inbox        # where its answers are put as notes
 helper.closed -> bool        # close() has begun; waits on it end at once
 helper.close(); await helper.aclose()   # or: with Sessions(...) as helper
@@ -41,10 +41,10 @@ until_settled(run_turn, sessions=None, inbox=None, *, prompt,
               max_wakes=10, poll=0.5) -> Settled
 await auntil_settled(...)                   # run_turn awaited
 Settled(reply, wakes=0, unread=(), notes=0) # .text names the unread delegates
-Job.asks -> tuple[Ask, ...]  # follow-ups after Job.task, in record order
+Job.asks -> tuple[Ask, ...]  # the latest run's follow-ups, sent to it or
+                             # carried into it, in record order
 Ask(id, task, state="sent", asked=0.0, run="")  # state: sent | read | carried | unanswered;
                                                 # run: the run that answers it
-Job.answer_kept -> bool      # cancelled, and an unheard earlier answer was kept
 ```
 
 An async runner (`run` is `async def`, typed `AsyncSessionRunner`)
@@ -53,13 +53,14 @@ runs on `loop`, `max_workers` at a time; what else changes is in
 `ask(runner=)` runs one job on a runner of its own, sync or async, on a
 helper whose runner is another ([sessions.md](../sessions.md#the-helper-nontainersessions)).
 
-A ledger or an inbox that belongs to another session is refused with
-`SessionsError`, and so is an in-memory inbox beside a shared ledger.
+A call table or an inbox that belongs to another session is refused
+with `SessionsError`, and so is a table that tells another inbox than
+the helper's, or none: a delegate's answer is its run's note.
 
 `ask(resume=)` on a child whose run is in flight puts the task into the
-child's shared inbox and records it on the job, and a resume of a job
-whose answer was not heard goes on with the job, carrying that answer:
-both in [sessions.md](../sessions.md#asking-a-delegate-that-is-still-working).
+child's shared inbox and records it on the run, and each run's answer
+comes back as its own note: both in
+[sessions.md](../sessions.md#asking-a-delegate-that-is-still-working).
 
 `until_settled` runs a delegate's turns (`run_turn(None)` is a woken
 turn, opened with `turn.opening()`) until neither its own delegates nor

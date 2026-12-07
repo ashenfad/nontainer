@@ -111,7 +111,7 @@ def test_aask_returns_once_its_run_is_over_and_a_close_on_the_loop_finds_none(
     its branch. An awaited ask that returned in that gap left the run in
     flight, and leaving a ``with`` block on the loop (a plain close)
     then refused. Here the gap is held open while the waiter polls the
-    ledger many times."""
+    call table many times."""
     monkeypatch.setattr("nontainer.sessions.POLL", 0.01)
     entered, release = hold_after_recording(monkeypatch)
 
@@ -314,11 +314,10 @@ def test_a_cancel_stops_the_run_a_resume_just_started(parent, store, monkeypatch
             await asyncio.wait_for(stopped.wait(), 5)
             runner.gate = None
             answer = await resume_when_free(sessions, first.name, "notes.md")
-            # api.py's answer was never read: the cancel kept it, and the
-            # job's next answer carries it
-            assert answer.text.startswith("did api.py")
-            assert "[then cancelled" in answer.text
-            assert answer.text.endswith("did notes.md")
+            assert answer.text == "did notes.md"
+            # api.py's answer is its own note, which the cancel of the run
+            # after it left alone
+            assert [str(a) for _, a in answers(sessions)] == ["did api.py"]
         finally:
             # bounded: a run the cancel missed would hold aclose forever
             await asyncio.wait_for(sessions.aclose(), 5)
