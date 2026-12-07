@@ -151,7 +151,7 @@ def test_an_answer_is_heard_once_across_helpers(helpers, store):
     assert sorted(taken) == sorted(names)
 
 
-def test_a_lapsed_lease_is_reported_once_as_an_orphan(helpers, store):
+def test_a_lapsed_lease_is_reported_lost_once(helpers, store):
     ghost(store.calls("analyst"), "analyst.ghost")
     first = helpers()
     assert status(first, "analyst.ghost") == "lost"
@@ -163,7 +163,7 @@ def test_a_lapsed_lease_is_reported_once_as_an_orphan(helpers, store):
     assert answers(first) == []
 
 
-def test_two_helpers_reconciling_at_once_report_one_orphan(helpers, store):
+def test_two_helpers_reconciling_at_once_report_one_loss(helpers, store):
     ghost(store.calls("analyst"), "analyst.ghost")
     probe = helpers()
     barrier = threading.Barrier(4)
@@ -180,7 +180,7 @@ def test_two_helpers_reconciling_at_once_report_one_orphan(helpers, store):
     assert answered(probe) == ["analyst.ghost"]
 
 
-def test_a_running_lease_still_held_is_not_orphaned(helpers, store):
+def test_a_running_lease_still_held_is_not_lost(helpers, store):
     ghost(store.calls("analyst"), "analyst.alive", beat_age=1.0)
     other = helpers(orphan_after=60)
     assert status(other, "analyst.alive") == "running"
@@ -201,7 +201,7 @@ def test_listing_a_lapsed_lease_changes_nothing(helpers, store):
     assert [job.status for job in helper.list()] == ["lost"]
 
 
-def test_an_orphan_can_be_resumed(helpers, store, parent):
+def test_a_lost_run_can_be_resumed(helpers, store, parent):
     parent.fork("analyst.ghost").close()
     ghost(store.calls("analyst"), "analyst.ghost")
     runner = Gated(store, "carried on")
@@ -211,14 +211,14 @@ def test_an_orphan_can_be_resumed(helpers, store, parent):
     assert str(answer) == "carried on"
     job = helper.list()[0]
     assert job.status == "answered" and job.task == "carry on"
-    # the orphan's report is its own note, left for the turn to hear
+    # the lost run's report is its own note, left for the turn to hear
     [(name, report)] = answers(helper)
     assert name == "analyst.ghost" and "stopped without answering" in str(report)
 
 
 def test_a_slow_run_whose_lease_lapsed_lands_nothing(helpers, store, caplog):
     """The owner is a fencing token: once another helper has reported
-    the run orphaned, the run's late answer does not overwrite that."""
+    the run lost, the run's late answer does not overwrite that."""
     slow = Gated(store, "late", gated=True)
     first = helpers(slow, beat_every=10, orphan_after=20)
     job = first.ask("slow")
@@ -239,7 +239,7 @@ def test_a_slow_run_whose_lease_lapsed_lands_nothing(helpers, store, caplog):
 def test_a_heartbeat_keeps_a_long_run_alive(helpers, store):
     """The run outlives the second helper's lease window twice over, so
     only renewals that go on through the run keep it from being
-    orphaned. The window is twenty beats wide: on a loaded CI runner a
+    lost. The window is twenty beats wide: on a loaded CI runner a
     disk write or a thread switch can hold a beat back for a few
     hundred milliseconds."""
     slow = Gated(store, "on time", gated=True)
@@ -485,7 +485,7 @@ def test_a_delegate_whose_process_died_is_reported_lost(store, parent, tmp_path)
             assert time.monotonic() < deadline, "the dead delegate was never found"
             time.sleep(0.05)
         assert answered(helper) == ["analyst.doomed"]
-        answers(helper)  # the orphan's report, heard
+        answers(helper)  # the lost run's report, heard
         assert str(helper.ask("finish it", resume="doomed", wait=True)) == "done"
     finally:
         helper.close()

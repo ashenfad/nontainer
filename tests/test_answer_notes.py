@@ -359,7 +359,7 @@ def test_a_shared_table_needs_its_shared_inbox(store, parent):
         )
 
 
-def test_an_orphan_is_noted_once_in_a_shared_inbox(store, parent):
+def test_a_lost_run_is_noted_once_in_a_shared_inbox(store, parent):
     from nontainer.calltable import Call, Child
 
     def plant(rows, read):
