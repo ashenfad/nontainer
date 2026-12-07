@@ -80,3 +80,62 @@ def hold_after_recording(monkeypatch: Any) -> tuple[threading.Event, threading.E
 
     after_recording(monkeypatch, hold)
     return entered, release
+
+
+def age(helper: Any, name: str, seconds: float) -> None:
+    """Rewind when job ``name`` was last in use: its child's record and
+    the end of its latest run, both ``seconds`` ago. A sweep measures
+    idleness from the later of the two."""
+    from dataclasses import replace
+
+    then = time.time() - seconds
+
+    def rewind(rows: Any, read: Any) -> Any:
+        rows.children[name] = replace(rows.children[name], touched=then)
+        row = rows.latest(name)
+        if row is not None and row.finished is not None:
+            rows.calls[row.id] = replace(row, finished=then)
+        return None, {}, set()
+
+    helper.calls.records.change(rewind)
+
+
+def ghost(
+    table: Any,
+    name: str,
+    *,
+    beat_age: float = 1000.0,
+    task: str = "lost",
+    asks: Any = (),
+) -> None:
+    """Plant job ``name`` in call table ``table``, its run started by a
+    process that last renewed its lease ``beat_age`` seconds ago."""
+    from nontainer.calltable import Call, Child
+
+    beat = time.time() - beat_age
+
+    def plant(rows: Any, read: Any) -> Any:
+        rows.children[name] = Child(name, touched=beat)
+        row_id = f"t{rows.next}"
+        rows.next += 1
+        rows.calls[row_id] = Call(
+            id=row_id,
+            tool="sessions",
+            summary=f"{name}: {task}",
+            state="running",
+            started=beat,
+            owner="dead",
+            beat=beat,
+            child=name,
+            child_run="dead.1",
+            task=task,
+            asks=tuple(asks),
+        )
+        return None, {}, set()
+
+    table.records.change(plant)
+
+
+def latest(helper: Any, name: str) -> Any:
+    """Job ``name``'s latest run: its row in the helper's call table."""
+    return helper.calls.records.rows().latest(name)

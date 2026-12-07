@@ -14,9 +14,10 @@ import threading
 import time
 
 import pytest
-from delegate_notes import answered
+from delegate_notes import age, answered, latest
 
 from nontainer import SessionsError, Store
+from nontainer.calltable import note_id
 from nontainer.inbox import Inbox
 from nontainer.sessions import Sessions, run_action, until_settled
 from nontainer.wsgit import register_wsgit
@@ -80,7 +81,8 @@ def test_an_answer_lands_as_a_mechanism_note(helper):
     [note] = helper.inbox.pending()
     assert note.kind == "mechanism" and note.label == f"delegate {job.name}"
     assert note.job == job.name and str(note.answer) == "did polish"
-    assert note.id.startswith(f"answer:{job.name}:")
+    row = latest(helper, job.name)
+    assert note.id == note_id(row.id, row.owner) and note.call == row.id
     assert "did polish" in note.text and "ws-git" in note.text
 
 
@@ -129,18 +131,19 @@ def test_the_result_verb_takes_back_the_note_of_the_answer_it_returns(helper):
     landed(helper, job.name)
     helper.inbox.drain()
     helper.inbox.settle()
-    answers = helper._ledger.answers
+    records = helper.calls.records
+    outputs = records.outputs
     resumed: list[bool] = []
 
-    def reading(runs):
-        read = answers(runs)
+    def reading(ids):
+        read = outputs(ids)
         if not resumed:
             resumed.append(True)
             helper.ask("second", resume=job.name, wait=False)
             landed(helper, job.name)
         return read
 
-    helper._ledger.answers = reading
+    records.outputs = reading
     assert "did first" in run_action(helper, "result", name=job.name)
     [new] = helper.inbox.pending()
     assert str(new.answer) == "did second"
@@ -156,11 +159,12 @@ def test_the_result_verb_before_the_note_is_put_keeps_it_from_being_put(
     hooked: list[bool] = []
     collected: list[str] = []
 
-    def posting(self, name, run, answer):
+    def posting(self, row_id):
         if not hooked:  # the run's own put, before it goes in
             hooked.append(True)
+            name = self._rows().calls[row_id].child
             collected.append(str(self._collect(name)))
-        return post(self, name, run, answer)
+        return post(self, row_id)
 
     monkeypatch.setattr(Sessions, "_post", posting)
     job = helper.ask("polish")
@@ -186,9 +190,9 @@ def test_the_result_verb_after_a_failed_put_keeps_a_reconcile_from_putting_it(
     inbox.put = flaky
     with Sessions(parent, Echo(store), inbox=inbox) as helper:
         job = helper.ask("polish")
-        # waited for in the ledger itself: every verb puts what is missing
+        # waited for in the table itself: every verb puts what is missing
         deadline = time.time() + 10
-        while helper.ledger.rows()[job.name].job.status == "running":
+        while latest(helper, job.name).running:
             assert time.time() < deadline
             time.sleep(0.01)
         assert inbox.pending() == []  # the put failed when it landed
@@ -198,68 +202,25 @@ def test_the_result_verb_after_a_failed_put_keeps_a_reconcile_from_putting_it(
         assert helper._outstanding() == []
 
 
-def test_a_resume_withdraws_the_answer_it_carries(helper):
-    """The unread answer is kept as a prior first, its note withdrawn
-    second, and the job's next answer carries it."""
+def test_a_resume_leaves_the_earlier_answers_note(helper):
+    """Each run's answer is its own note: a resume starts a new run and
+    takes nothing back, so both answers reach the parent."""
     job = helper.ask("first")
     landed(helper, job.name)
     [old] = helper.inbox.pending()
     helper.ask("second", resume=job.name, wait=False)
-    states = {row.id: row.state for row in helper.inbox.store.rows()}
-    assert states[old.id] == "withdrawn"
     landed(helper, job.name)
-    [new] = helper.inbox.pending()
-    assert new.id != old.id
-    assert str(new.answer).startswith("did first") and str(new.answer).endswith(
-        "did second"
-    )
-
-
-def test_an_answer_read_while_the_job_went_on_is_not_carried_again(helper):
-    """Heard is decided when the folding run lands: an answer whose note
-    a turn got to first is left out of the fold."""
-    job = helper.ask("first")
-    landed(helper, job.name)
-    gate = threading.Event()
-    helper._runner.gate = gate
-    helper.ask("second", resume=job.name, wait=False)
-    # the resume withdrew the note; put it back as delivered, as if a
-    # turn had drained it just before the withdrawal
-    [old] = [r for r in helper.inbox.store.rows() if r.state == "withdrawn"]
-
-    def deliver(rows, read):
-        for row in rows:
-            if row.id == old.id:
-                row.state, row.attempt = "delivered", "a-turn"
-        return None, {}, set()
-
-    helper.inbox.store.change(deliver)
-    gate.set()
-    landed(helper, job.name)
-    [new] = helper.inbox.pending()
-    assert str(new.answer) == "did second"
+    first, second = helper.inbox.pending()
+    assert first.id == old.id and str(first.answer) == "did first"
+    assert second.id != old.id and str(second.answer) == "did second"
 
 
 def test_a_sweep_withdraws_the_answers_it_expires(helper, store):
     job = helper.ask("polish")
     landed(helper, job.name)
-    _age(helper, job.name, 120)
+    age(helper, job.name, 120)
     assert helper.sweep(idle=60, min_age=0) == [job.name]
     assert helper.inbox.pending() == []
-
-
-def _age(helper, name, seconds):
-    from dataclasses import replace
-
-    then = time.time() - seconds
-
-    def rewind(rows, read):
-        row = rows[name]
-        finished = then if row.job.finished is not None else None
-        rows[name] = replace(row, job=replace(row.job, touched=then, finished=finished))
-        return None, {}, set()
-
-    helper.ledger.change(rewind)
 
 
 def test_an_answer_note_being_read_keeps_its_branch_from_the_sweep(helper, store):
@@ -268,7 +229,7 @@ def test_an_answer_note_being_read_keeps_its_branch_from_the_sweep(helper, store
     (its last ask, keep or run) decides: hearing it changes nothing."""
     job = helper.ask("polish")
     landed(helper, job.name)
-    _age(helper, job.name, 120)
+    age(helper, job.name, 120)
     helper.inbox.drain()  # a turn is reading it now
     assert helper.sweep(idle=60, min_age=0) == []
     helper.inbox.settle()  # the turn ends
@@ -299,9 +260,9 @@ def test_an_answer_whose_note_could_not_be_put_is_put_later(store, parent):
     inbox.put = flaky_put
     with Sessions(parent, Echo(store), inbox=inbox) as helper:
         job = helper.ask("polish")
-        # waited for in the ledger itself: every verb puts what is missing
+        # waited for in the table itself: every verb puts what is missing
         deadline = time.time() + 10
-        while helper.ledger.rows()[job.name].job.status == "running":
+        while latest(helper, job.name).running:
             assert time.time() < deadline
             time.sleep(0.01)
         assert inbox.pending() == []  # the put failed when it landed
@@ -362,35 +323,42 @@ def test_an_inbox_is_the_sessions_own(store, parent):
         Sessions(parent, Echo(store), inbox=store.inbox("someone-else"))
 
 
-def test_a_shared_ledger_needs_a_shared_inbox(store, parent):
-    with pytest.raises(SessionsError, match="shared inbox"):
+def test_a_shared_table_needs_its_shared_inbox(store, parent):
+    with pytest.raises(SessionsError, match="another inbox"):
         Sessions(
             parent,
             Echo(store),
-            ledger=store.ledger("analyst"),
+            calls=store.calls("analyst"),
             inbox=Inbox(),
         )
 
 
 def test_an_orphan_is_noted_once_in_a_shared_inbox(store, parent):
-    from nontainer.ledger import JobRow
-    from nontainer.protocol import Job
+    from nontainer.calltable import Call, Child
 
     def plant(rows, read):
-        rows["analyst.ghost"] = JobRow(
-            Job(name="analyst.ghost", task="lost", started=1.0),
-            "dead.1",
+        rows.children["analyst.ghost"] = Child("analyst.ghost", touched=1.0)
+        rows.calls["t1"] = Call(
+            id="t1",
+            tool="sessions",
+            summary="analyst.ghost: lost",
+            state="running",
+            started=1.0,
             owner="dead",
             beat=1.0,
+            child="analyst.ghost",
+            child_run="dead.1",
+            task="lost",
         )
+        rows.next = 2
         return None, {}, set()
 
-    store.ledger("analyst").change(plant)
+    store.calls("analyst").records.change(plant)
     helpers = [
         Sessions(
             parent,
             Echo(store),
-            ledger=store.ledger("analyst"),
+            calls=store.calls("analyst"),
             inbox=store.inbox("analyst"),
         )
         for _ in range(3)
@@ -399,6 +367,7 @@ def test_an_orphan_is_noted_once_in_a_shared_inbox(store, parent):
         notes = store.inbox("analyst").pending()
         assert [n.job for n in notes] == ["analyst.ghost"]
         assert notes[0].answer.provenance["orphaned"]
+        assert [j.status for j in helpers[0].list()] == ["orphaned"]
     finally:
         for h in helpers:
             h.close()

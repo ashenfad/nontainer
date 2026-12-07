@@ -85,26 +85,30 @@ def test_a_wait_returns_the_answer_and_is_a_call(ws):
     try:
         out = toolset.sessions_action("ask", task="read the notes", wait=True)
         assert out.text.startswith("did read the notes")
-        (call,) = toolset.call_table.calls()
+        call, run = toolset.call_table.calls()
         assert (call.tool, call.summary, call.state) == (
             "sessions",
             "ask: read the notes",
             "done",
         )
         assert toolset.call_table.output(call.id) == out.text
+        # the delegate's run is a row of the same table
+        assert (run.tool, run.task, run.state) == ("sessions", "read the notes", "done")
+        assert run.child is not None and run.summary.startswith(run.child)
         # Read here, so its note is not delivered too.
         assert not inbox.pending()
     finally:
         toolset.sessions.close()
 
 
-def test_an_ask_that_does_not_wait_is_no_call(ws):
+def test_an_ask_that_does_not_wait_is_one_call_its_run(ws):
     runner = Gated()
     toolset = _toolset(ws, runner)
     try:
         out = toolset.sessions_action("ask", task="read the notes")
         assert out.text.startswith("delegated to ")
-        assert toolset.call_table.calls() == []
+        (run,) = toolset.call_table.calls()
+        assert run.child is not None and run.running and run.task == "read the notes"
         runner.gate.set()
     finally:
         toolset.sessions.close()
@@ -325,8 +329,9 @@ def test_a_cancelled_mcp_request_ends_the_wait(ws):
     from nontainer.calltable import CallTable
 
     runner = Gated()
-    helper = Sessions(ws, runner, inbox=Inbox())
-    table = CallTable(store=ws.store)
+    inbox = Inbox()
+    table = CallTable(store=ws.store, inbox=inbox)
+    helper = Sessions(ws, runner, inbox=inbox, calls=table)
     server = build_server(ws, sessions=helper, call_table=table)
 
     async def main() -> float:
@@ -339,9 +344,10 @@ def test_a_cancelled_mcp_request_ends_the_wait(ws):
 
     try:
         assert anyio.run(main) < 4
-        (call,) = table.calls()
+        call, run = table.calls()
         assert call.tool == "sessions" and call.state == "done"
         assert "the run was cancelled" in (table.output(call.id) or "")
+        assert run.child is not None and run.running
         assert helper.list()[0].status == "running"
     finally:
         runner.gate.set()

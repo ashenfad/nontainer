@@ -160,8 +160,9 @@ Landing(commit, kept, reason, conflicts, killed)
 ```
 
 **The call table and `ws-ps`** (`nontainer.calltable`). Every
-`terminal`, `run_python` and `test_app` call the toolset runs, and
-every `sessions` ask that waits for its answer (below), is a row in its
+`terminal`, `run_python` and `test_app` call the toolset runs, every
+`sessions` ask that waits for its answer (below), and every run of a
+delegate ([sessions](../sessions.md#the-call-table)) is a row in its
 `call_table`: `t1`, `t2` and on, the tool, the first line of the
 command (a `test_app` run's is a line naming its actions, `click #add,
 screenshot`), when it started and ended, what became of it, and the result
@@ -360,12 +361,21 @@ table.attach(ws)                        # the table ws's ws-ps reads (the toolse
 table.start(tool, command, *, fork=None, scope=None, run=None) -> LiveCall
                                         # record a call your own
                                         # loop runs: live.bind(runtime), live.finish(state, ...)
+table.inbox -> Inbox | None; table.orphan_after -> float
+table.lapsed(call, now=None) -> bool    # another table's lease on it went orphan_after
+# rows a runner keeps itself (Sessions, for a delegate's runs):
+table.records -> CallStore              # rows(), outputs(ids), change(decide)
+table.trim(rows) -> set[str]            # in a change: forget calls past keep
+table.adopt(call_id, on_kill) -> LiveCall   # renew a row's lease, hand a kill on;
+                                        # live.forget() once a change records its end
+table.tell(ids=None) -> int             # put the notes owed, as reconcile does
 
 @dataclass(frozen=True)
 class Call:
     id: str                             # t1, t2 and on
     tool: str                           # terminal, run_python, test_app,
-                                        # sessions (an ask waiting for its answer)
+                                        # sessions (an ask waiting for its
+                                        # answer, or a delegate's run)
     summary: str                        # the command's first line, cut short
     state: "running" | "done" | "kept" | "killed" | "failed" | "lost"
     started: float
@@ -381,6 +391,25 @@ class Call:
     scope: str | None                   # the turn attempt it started in
     run: str | None                     # that turn's run
     quiet: bool                         # unsaid: the agent never hears of it
+    # a delegate's run only (tool "sessions"); its output is the Answer
+    child: str | None                   # the child session it drives
+    child_run: str | None               # the run's own id, unique across processes
+    task: str                           # what it was asked
+    asks: tuple[Ask, ...]               # follow-ups sent to it, or carried into it
+    answered: str | None                # answered | declined | capped | failed
+    ref: str | None                     # what its answer landed: session@commit,
+    changed: dict[str, tuple[str, ...]] # the paths, and whether work was left
+    uncommitted: bool                   # out of the child's ws-git head
+
+@dataclass(frozen=True)
+class Child:                            # a delegate's child, beside its runs
+    name: str
+    base: str | None                    # the commit it was forked from
+    source: str | None                  # the ref its answers descend from
+    origin: tuple[str, str] | None      # a fork point elsewhere: as spelled, resolved
+    pinned: bool                        # spared by a sweep (sessions keep)
+    touched: float                      # last asked, kept or unkept
+    expired: bool                       # a sweep took its branch
 
 note_id(call_id, owner) -> str          # call-t4.<owner>: the id of that note
 ```

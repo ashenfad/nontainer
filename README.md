@@ -39,8 +39,9 @@ its answer and decides what to merge. Words for an agent that is
 already working, a person's follow-up, a parent's follow-up to a
 delegate still working or a delegate's answer, go in
 the session's [inbox](docs/api/inbox.md) and reach the model with its
-next tool result. On a store, the inbox and the delegation job ledger
-can live in the kvgit backend, shared by every process and host on it;
+next tool result. On a store, the inbox and the call table (the
+calls a session runs, and its delegates' runs) can live in the kvgit
+backend, shared by every process and host on it;
 a delegate's run holds a lease there, so one whose process died is
 reported as orphaned rather than waited on. A wake policy
 (`nontainer.wake`) says whether what is left in the inbox when a turn

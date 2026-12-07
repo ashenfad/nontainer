@@ -11,10 +11,9 @@ answers afterwards.
 """
 
 import threading
-import time
-from dataclasses import replace
 
 import pytest
+from delegate_notes import age
 
 from nontainer import BranchExpired, SessionsError, Store, Workspace
 from nontainer.inbox import Inbox
@@ -54,24 +53,6 @@ class Scripted:
         finally:
             child.close()
         return self.text
-
-
-def age(sessions, name, seconds):
-    """Rewind when a job was last in use.
-
-    A sweep measures idleness from the later of ``Job.touched`` and the
-    end of the job's last run, so a test that wants an old job either
-    sleeps or says when both were. This says it.
-    """
-    then = time.time() - seconds
-
-    def rewind(rows, read):
-        row = rows[name]
-        finished = then if row.job.finished is not None else None
-        rows[name] = replace(row, job=replace(row.job, touched=then, finished=finished))
-        return None, {}, set()
-
-    sessions.ledger.change(rewind)
 
 
 def test_a_finished_unkept_job_past_idle_is_swept(parent, store):

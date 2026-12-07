@@ -26,8 +26,8 @@ store.exists(session) -> bool
 store.fork(src, dst, *, at=None, inherit="full", paths=None, **open_kwargs) -> Workspace
 store.delete(sessions, *, min_age=3600) -> None
 store.inbox(session, **settings) -> Inbox  # the session's shared inbox
-store.ledger(session) -> KvLedgerStore     # its shared delegate ledger
-store.calls(session, **settings) -> CallTable  # its shared call table (ws-ps)
+store.calls(session, **settings) -> CallTable  # its shared call table (ws-ps,
+                                          # and its delegates' runs)
 store.resolve(ref, *, root=None, **settings) -> Workspace   # frozen, at
                                           # session@commit; close it
 store.scratch(ref, name, **open_kwargs) -> Workspace   # a new session,
@@ -118,7 +118,7 @@ publication goes with `unpublish`. It dispatches by backend to the
 layout `open` built —
 `kvgit` deletes the named branches from the store's kvgit backend, and
 with each branch the session-scoped tags it owns, its shared inbox,
-its delegate ledger and its call table, leaving
+and its call table, leaving
 store-scoped tags alone, since that scope exists so a publication
 outlives its session;
 `agentfs` unlinks the `<path>/<session>.db` files. Plural because a

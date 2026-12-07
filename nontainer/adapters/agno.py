@@ -1179,8 +1179,9 @@ class WorkspaceTools(Toolkit):
         The built helper is on the toolkit as ``tk.sessions``, and puts
         its answers into ``tk.inbox`` as they land; pass a ``Sessions``
         yourself when you need to close it (closing joins the delegate
-        workers and leaves their branches), with ``inbox=tk.inbox`` (or
-        the inbox you pass here) for the same delivery.
+        workers and leaves their branches). Its inbox is then
+        ``tk.inbox`` unless you pass one here, which must be the one its
+        call table tells.
 
         ``vision``: whether the driving model accepts image input.
         With ``False``, ``view_image`` isn't registered and ``test_app``
@@ -1258,6 +1259,11 @@ class WorkspaceTools(Toolkit):
         Without ``tool_hooks`` the queue simply fills and the
         embedder reads it between turns."""
         self._ws = workspace
+        if inbox is None and sessions is not None:
+            from ..sessions import Sessions
+
+            if isinstance(sessions, Sessions):
+                inbox = sessions.inbox
         self.inbox = inbox if inbox is not None else Inbox()
         self._vision = vision
         self._apart = False

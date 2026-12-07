@@ -12,10 +12,9 @@ grouped seed vs elsewhere, and that no job can die with its thread.
 import asyncio
 import threading
 import time
-from dataclasses import replace
 
 import pytest
-from delegate_notes import answered, answers, heard, hold_after_recording
+from delegate_notes import age, answered, answers, heard, hold_after_recording
 
 from nontainer import (
     Answer,
@@ -1611,8 +1610,8 @@ def test_resume_refuses_a_fork_point_the_child_did_not_come_from(
 def test_a_resume_while_the_run_is_in_flight_goes_to_that_run(parent, store):
     """A child runs one task at a time, so a second task never starts a
     second run beside the first: it is sent to the run in flight. This
-    runner reads no inbox, so the task is carried into the next run, and
-    the answer the job ends with covers both."""
+    runner reads no inbox, so the tasks are carried into the next run
+    once the first lands, and each run's answer comes back on its own."""
     release = threading.Event()
     runner = Echo(release, hold=("polish the report",))
     with Sessions(parent, runner, inbox=Inbox()) as sessions:
@@ -1622,19 +1621,17 @@ def test_a_resume_while_the_run_is_in_flight_goes_to_that_run(parent, store):
 
         sent = sessions.ask("now the summary", resume=first.name)
         assert [(a.task, a.state) for a in sent.asks] == [("now the summary", "sent")]
+        sessions.ask("and the title", resume=first.name)
         assert len(runner.seen) == 1  # no second run beside the first
 
         release.set()
-        answer = sessions.ask("and the title", resume=first.name, wait=True)
+        job = _settle(sessions, first.name)
+        heard = [str(answer) for _, answer in answers(sessions)]
 
-    assert answer.text.startswith(
-        "answering polish the report"
-        + "\n\n[and then, asked again before that answer was read:]\n\n"
-    )
-    assert "now the summary" in answer.text and "and the title" in answer.text
-    [job] = sessions.list()
-    assert job.task == "polish the report" and job.status == "answered"
-    assert [a.state for a in job.asks] == ["carried", "carried"]
+    assert heard[0] == "answering polish the report"
+    assert "now the summary" in heard[1] and "and the title" in heard[1]
+    assert len(heard) == 2 and len(runner.seen) == 2
+    assert job.status == "answered" and "now the summary" in job.task
 
 
 def test_a_cancelled_run_still_holds_its_child_until_the_runner_is_done(parent, store):
@@ -1682,12 +1679,12 @@ def test_two_resumes_of_one_child_yield_one_run(parent, store):
     assert [kind for kind, _ in out] == ["ok", "ok"]
     tasks = [task for _, task, _ in runner.seen]
     # one of them started the run; the other was sent to it, and carried
+    # into the run after
     assert tasks.count("a") + tasks.count("b") == 1
-    # the first answer was read (wait=True), so the winner started a new job
-    assert job.task in ("a", "b")
-    assert [(a.task, a.state) for a in job.asks] == [
-        ({"a": "b", "b": "a"}[job.task], "carried")
-    ]
+    winner = "a" if "a" in tasks else "b"
+    loser = {"a": "b", "b": "a"}[winner]
+    assert job.task.endswith(loser)
+    assert [(a.task, a.state) for a in job.asks] == [(loser, "carried")]
 
 
 def test_a_job_cancelled_before_it_ran_frees_its_child(parent, store):
@@ -1875,12 +1872,9 @@ def test_a_finished_run_releases_only_its_own_hold_on_the_child(parent, store):
 
         second_ran.set()
         _settle(sessions, second.name)
-        text = sessions.result(second.name).text
-        assert text.startswith(
-            "answering first"
-            + "\n\n[and then, asked again before that answer was read:]\n\nanswering second"
-        )
-        assert text.endswith("third")
+        heard = [str(answer) for _, answer in answers(sessions)]
+        assert heard[:2] == ["answering first", "answering second"]
+        assert len(heard) == 3 and heard[2].endswith("third")
 
 
 def test_a_keep_while_a_resume_is_being_set_up_survives_it(parent, store):
@@ -1921,19 +1915,6 @@ def test_a_keep_while_a_resume_is_being_set_up_survives_it(parent, store):
 
 
 # -- hearing back: an answer comes back as a note ------------------------------
-
-
-def age(sessions, name, seconds):
-    """Rewind when a job was last in use, in its ledger."""
-    then = time.time() - seconds
-
-    def rewind(rows, read):
-        row = rows[name]
-        finished = then if row.job.finished is not None else None
-        rows[name] = replace(row, job=replace(row.job, touched=then, finished=finished))
-        return None, {}, set()
-
-    sessions.ledger.change(rewind)
 
 
 def landed(sessions, name, timeout=10):
@@ -1999,24 +1980,20 @@ def test_result_reads_and_the_result_verb_takes_the_note_back(parent, store):
         assert sessions.result(second.name).text == "here"
 
 
-def test_a_resume_carries_the_unheard_answer_into_the_next(parent, store):
+def test_a_resume_leaves_the_unheard_answer_to_its_own_note(parent, store):
     """A resume of a job whose answer was not heard does not lose that
-    answer: its note is taken back, and the job's next answer carries
-    both."""
+    answer, and does not fold it into the next: each run's answer is its
+    own note."""
     runner = Scripted(store, {}, text="first")
     with Sessions(parent, runner, inbox=Inbox()) as sessions:
         job = sessions.ask("one")
         landed(sessions, job.name)
         runner.text = "second"
         sessions.ask("two", resume=job.name)
-        assert answers(sessions) == []
         landed(sessions, job.name)
         assert [(n, str(a)) for n, a in answers(sessions)] == [
-            (
-                job.name,
-                "first"
-                + "\n\n[and then, asked again before that answer was read:]\n\nsecond",
-            )
+            (job.name, "first"),
+            (job.name, "second"),
         ]
         assert answers(sessions) == []
 
@@ -2096,7 +2073,7 @@ def test_a_resumed_delegate_comes_back_again(parent, store):
 
 def test_ask_with_wait_returns_once_the_run_has_ended(parent, store, monkeypatch):
     """The answer is recorded before the run ends, and a wait that polls
-    the ledger sees it then; the wait still ends only with the run."""
+    the call table sees it then; the wait still ends only with the run."""
     monkeypatch.setattr("nontainer.sessions.POLL", 0.01)
     entered, release = hold_after_recording(monkeypatch)
     got = []
@@ -2161,8 +2138,10 @@ def test_a_wait_seeing_a_run_end_follows_a_resume_and_a_cancel(
             release.set()
         asker.join(10)
         assert ended, "the wait outlived the cancel, held by the first run's end"
-        # the cancel kept the answer nobody had read yet
-        assert isinstance(got[0], Answer) and str(got[0]).startswith("answering go")
+        # the wait was for the job's latest run, which the cancel ended;
+        # the first run's answer is its own note
+        assert isinstance(got[0], SessionsError) and "cancelled" in str(got[0])
+        assert [str(a) for _, a in answers(sessions)] == ["answering go"]
 
 
 def test_outstanding_runs_from_asked_to_heard(parent, store):
@@ -2183,9 +2162,8 @@ def test_a_resume_between_landing_and_the_runs_end_carries_the_answer(
     parent, store, monkeypatch
 ):
     """``_record`` frees the branch before the run is done, so a resume
-    can start in between and replace the job's current answer. The first
-    answer's note was not heard when the resume came, so it is taken
-    back and the second carries it."""
+    can start in between. The first answer stays its own note, and the
+    second comes after it."""
     original = Sessions._land
     resumed = []
     asked = threading.Event()
@@ -2206,6 +2184,6 @@ def test_a_resume_between_landing_and_the_runs_end_carries_the_answer(
         assert asked.wait(10)
         landed(sessions, job.name)
         assert [str(a) for _, a in answers(sessions)] == [
-            "answering first"
-            + "\n\n[and then, asked again before that answer was read:]\n\nanswering again",
+            "answering first",
+            "answering again",
         ]

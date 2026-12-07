@@ -20,7 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking: a delegate's answer comes back only as a note, so `Sessions` needs an inbox**: `take()`, `wait()`, `await_ready()`, `answers()`, `outstanding()`, `on_answer` and `answer_notes` are gone, and so is `Wake.next(answers_waiting=)`; wait on the inbox instead. A `Toolset` built from a runner needs `inbox=`, and an MCP server gives its helper one of its own.
 - **Breaking: `Sessions.result()` is a read**: it no longer withdraws the answer's note or touches the job; the agent's `sessions result` still takes a pending note back.
 - **A sweep measures idleness from a job's last ask, keep or run**, not from when its answer was last read.
-- **Storage: `JobRow.uncollected` is gone** from the ledger's rows.
+- **Breaking: a delegate's runs are rows in the call table, and the delegate ledger is gone**: `Sessions(calls=)` replaces `ledger=`, `beat_every` and `orphan_after` (now the table's, `store.calls(session, ...)`), and `helper.calls` replaces `helper.ledger`; a toolset given a built helper shares its table, so `ws-ps` lists the runs.
+- **Breaking: each run of a delegate answers in its own note**, under its row's id (`call-<id>.<owner>`): a resume no longer folds an unheard answer into the next, a cancel discards only the stopped run's answer, and `Job.answer_kept` is gone.
+- **Storage: the delegate ledger (`nontainer.ledger`, `store.ledger()`) is gone**; call rows gain a delegate run's fields (`child`, `child_run`, `task`, `asks`, `answered`, `ref`, `changed`, `uncommitted`) and the table a `Child` record per delegate.
 
 ## 0.20.0 - 2026-12-06
 

@@ -1,4 +1,5 @@
-"""Process entry points for the shared-ledger tests.
+"""Process entry points for the tests of delegates on a shared call
+table.
 
 A spawned process imports its target by module name, so these live in
 a module of their own rather than in the test file.
@@ -26,17 +27,15 @@ class _Hang:
 
 
 def ask_and_hang(path: str, started: Any) -> None:
-    """Delegate a task from session ``analyst`` on a shared ledger, renew
-    its lease often, and hang until killed: a process that dies with a
-    delegate in flight."""
+    """Delegate a task from session ``analyst`` on its shared call table,
+    renew its lease often, and hang until killed: a process that dies
+    with a delegate in flight."""
     store = Store(path)
     ws = store.open("analyst")
     helper = Sessions(
         ws,
         _Hang(started),
-        ledger=store.ledger("analyst"),
-        beat_every=0.05,
-        orphan_after=60,
+        calls=store.calls("analyst", beat_every=0.05, orphan_after=60),
         inbox=store.inbox("analyst"),
     )
     helper.ask("go", name="doomed")

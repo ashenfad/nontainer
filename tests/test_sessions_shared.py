@@ -1,11 +1,11 @@
-"""The delegate ledger: jobs that outlive a helper, and leases on runs.
+"""Delegates on a shared call table: jobs that outlive a helper, and
+leases on runs.
 
-The first half holds every :class:`LedgerStore` to the store contract.
-The rest runs :class:`Sessions` on a store's shared ledger
-(``store.ledger(session)``), where two helpers in one process stand in
-for two processes: each has its own owner token, so each sees the
-other's runs exactly as it would another process's. The last test uses
-a real second process and kills it.
+:class:`Sessions` runs on a store's shared call table
+(``store.calls(session)``), where two helpers in one process stand in
+for two processes: each has its own table and owner token, so each sees
+the other's runs exactly as it would another process's. The last test
+uses a real second process and kills it.
 """
 
 from __future__ import annotations
@@ -14,124 +14,13 @@ import logging
 import multiprocessing
 import threading
 import time
-from collections.abc import Callable
-from dataclasses import replace
 
 import pytest
-from delegate_notes import answered, answers, heard
-from kvgit.kv.memory import Memory
+from delegate_notes import age, answered, answers, ghost, heard, latest
 
 from nontainer import BranchExpired, SessionsError, Store
-from nontainer.errors import NotSupportedError
-from nontainer.inbox import Inbox
-from nontainer.ledger import (
-    JobRow,
-    KvLedgerStore,
-    LedgerStore,
-    MemoryLedgerStore,
-)
-from nontainer.protocol import Answer, Job
 from nontainer.sessions import Sessions, render_answer, render_jobs
 from nontainer.wsgit import register_wsgit
-
-# -- the store contract ------------------------------------------------------------
-
-
-def _memory(tmp_path) -> Callable[[], LedgerStore]:
-    store = MemoryLedgerStore()
-    return lambda: store
-
-
-def _kv(tmp_path) -> Callable[[], LedgerStore]:
-    kv = Memory()
-    return lambda: KvLedgerStore(kv, "s")
-
-
-def _disk(tmp_path) -> Callable[[], LedgerStore]:
-    path = str(tmp_path / "store")
-    return lambda: Store(path).ledger("s")
-
-
-STORES = {"memory": _memory, "kv": _kv, "disk": _disk}
-
-
-@pytest.fixture(params=sorted(STORES))
-def open_ledger(request, tmp_path):
-    """Returns a new store object on the SAME ledger each call."""
-    return STORES[request.param](tmp_path)
-
-
-def _row(name: str, run: str = "r1", **kw) -> JobRow:
-    return JobRow(Job(name=name, task="t", started=1.0, touched=1.0), run, **kw)
-
-
-def _add(name: str, run: str, answer: Answer | None = None):
-    def decide(rows, read):
-        rows[name] = _row(name, run, answered=answer is not None)
-        return name, ({run: answer} if answer else {}), set()
-
-    return decide
-
-
-def test_every_store_is_a_ledger_store(open_ledger):
-    assert isinstance(open_ledger(), LedgerStore)
-
-
-def test_a_change_keeps_rows_and_answers(open_ledger):
-    answer = Answer(text="found it", provenance={"chain": ["a@1"]})
-    assert open_ledger().change(_add("a.x", "r1", answer)) == "a.x"
-    rows = open_ledger().rows()
-    assert list(rows) == ["a.x"] and rows["a.x"].answered
-    assert open_ledger().answers(["r1", "nope"]) == {"r1": answer}
-
-
-def test_a_change_that_raises_writes_nothing(open_ledger):
-    def boom(rows, read):
-        rows["a.x"] = _row("a.x")
-        raise RuntimeError("no")
-
-    with pytest.raises(RuntimeError):
-        open_ledger().change(boom)
-    assert open_ledger().rows() == {}
-
-
-def test_a_change_reads_answers_and_removes_them(open_ledger):
-    open_ledger().change(_add("a.x", "r1", Answer(text="old")))
-
-    def resume(rows, read):
-        seen = read(["r1"])["r1"].text
-        rows["a.x"] = _row("a.x", "r2")
-        return seen, {}, {"r1"}
-
-    assert open_ledger().change(resume) == "old"
-    assert open_ledger().answers(["r1"]) == {}
-    assert open_ledger().rows()["a.x"].run == "r2"
-
-
-def test_racing_changes_all_land(open_ledger):
-    """Each change reads, decides and writes atomically, so writers
-    racing on one ledger lose none of each other's writes."""
-    open_ledger().change(_add("a.x", "r1"))
-
-    def bump(rows, read):
-        row = rows["a.x"]
-        rows["a.x"] = replace(row, beat=row.beat + 1)
-        return None, {}, set()
-
-    def work():
-        ledger = open_ledger()
-        for _ in range(25):
-            ledger.change(bump)
-
-    threads = [threading.Thread(target=work) for _ in range(4)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join(30)
-    assert open_ledger().rows()["a.x"].beat == 100
-
-
-# -- Sessions on a shared ledger ---------------------------------------------------
 
 
 @pytest.fixture
@@ -176,14 +65,19 @@ class Gated:
 
 @pytest.fixture
 def helpers(store, parent):
-    """Builds helpers for ``analyst`` on its shared ledger; closes them."""
+    """Builds helpers for ``analyst`` on its shared call table, each on a
+    table of its own (``beat_every`` and ``orphan_after`` are the
+    table's); closes them."""
     made: list[Sessions] = []
 
-    def make(runner=None, **kw) -> Sessions:
+    def make(runner=None, *, beat_every=None, orphan_after=None, **kw) -> Sessions:
+        settings = {"beat_every": beat_every, "orphan_after": orphan_after}
         helper = Sessions(
             parent,
             runner or Gated(store),
-            ledger=store.ledger("analyst"),
+            calls=store.calls(
+                "analyst", **{k: v for k, v in settings.items() if v is not None}
+            ),
             **kw,
             inbox=store.inbox("analyst"),
         )
@@ -207,34 +101,6 @@ def landed(helper, name, timeout=10):
 
 def status(helper, name):
     return next(j for j in helper.list() if j.name == name).status
-
-
-def age(helper, name, seconds):
-    then = time.time() - seconds
-
-    def rewind(rows, read):
-        row = rows[name]
-        finished = then if row.job.finished is not None else None
-        rows[name] = replace(row, job=replace(row.job, touched=then, finished=finished))
-        return None, {}, set()
-
-    helper.ledger.change(rewind)
-
-
-def ghost(helper, name, *, beat_age=1000.0):
-    """A run some other process started and stopped renewing."""
-
-    def plant(rows, read):
-        rows[name] = JobRow(
-            Job(name=name, task="lost", started=time.time() - beat_age),
-            "dead.1",
-            base=None,
-            owner="dead",
-            beat=time.time() - beat_age,
-        )
-        return None, {}, set()
-
-    helper.ledger.change(plant)
 
 
 def test_a_restarted_helper_finds_its_jobs_and_answers(helpers, store):
@@ -280,11 +146,8 @@ def test_an_answer_is_heard_once_across_helpers(helpers, store):
     assert sorted(taken) == sorted(names)
 
 
-def test_a_lapsed_lease_is_reported_once_as_an_orphan(helpers):
-    probe = helpers()
-    ghost(probe, "analyst.ghost")
-    probe.close()
-
+def test_a_lapsed_lease_is_reported_once_as_an_orphan(helpers, store):
+    ghost(store.calls("analyst"), "analyst.ghost")
     first = helpers()
     assert status(first, "analyst.ghost") == "orphaned"
     helpers()  # reconciles too
@@ -295,9 +158,9 @@ def test_a_lapsed_lease_is_reported_once_as_an_orphan(helpers):
     assert answers(first) == []
 
 
-def test_two_helpers_reconciling_at_once_report_one_orphan(helpers):
+def test_two_helpers_reconciling_at_once_report_one_orphan(helpers, store):
+    ghost(store.calls("analyst"), "analyst.ghost")
     probe = helpers()
-    ghost(probe, "analyst.ghost")
     barrier = threading.Barrier(4)
 
     def build():
@@ -312,9 +175,8 @@ def test_two_helpers_reconciling_at_once_report_one_orphan(helpers):
     assert answered(probe) == ["analyst.ghost"]
 
 
-def test_a_running_lease_still_held_is_not_orphaned(helpers):
-    probe = helpers()
-    ghost(probe, "analyst.alive", beat_age=1.0)
+def test_a_running_lease_still_held_is_not_orphaned(helpers, store):
+    ghost(store.calls("analyst"), "analyst.alive", beat_age=1.0)
     other = helpers(orphan_after=60)
     assert status(other, "analyst.alive") == "running"
     assert other._outstanding() == ["analyst.alive"]
@@ -322,20 +184,17 @@ def test_a_running_lease_still_held_is_not_orphaned(helpers):
 
 def test_an_orphan_can_be_resumed(helpers, store, parent):
     parent.fork("analyst.ghost").close()
-    probe = helpers()
-    ghost(probe, "analyst.ghost")
+    ghost(store.calls("analyst"), "analyst.ghost")
     runner = Gated(store, "carried on")
     helper = helpers(runner)
     assert status(helper, "analyst.ghost") == "orphaned"
     answer = helper.ask("carry on", resume="ghost", wait=True)
-    # the orphan's report was never heard, so the job goes on and its
-    # answer carries the report first
-    assert str(answer).startswith("[an earlier run, which ended failed:]")
-    assert "stopped without answering" in str(answer)
-    assert str(answer).endswith("carried on")
+    assert str(answer) == "carried on"
     job = helper.list()[0]
-    assert job.status == "answered" and job.task == "lost"
-    assert [(a.task, a.state) for a in job.asks] == [("carry on", "carried")]
+    assert job.status == "answered" and job.task == "carry on"
+    # the orphan's report is its own note, left for the turn to hear
+    [(name, report)] = answers(helper)
+    assert name == "analyst.ghost" and "stopped without answering" in str(report)
 
 
 def test_a_slow_run_whose_lease_lapsed_lands_nothing(helpers, store, caplog):
@@ -382,7 +241,7 @@ def test_a_heartbeat_keeps_a_long_run_alive(helpers, store):
 
 def test_an_ask_reaches_a_child_another_helper_runs(helpers, store):
     """The run holds its lease in the first helper; the second reaches it
-    by name, through the child's inbox and the shared ledger. This runner
+    by name, through the child's inbox and the shared table. This runner
     reads no inbox, so the ask is carried into the next run, which the
     run's own helper starts with its own runner."""
     slow = Gated(store, "first", gated=True)
@@ -396,11 +255,9 @@ def test_an_ask_reaches_a_child_another_helper_runs(helpers, store):
     assert [n.text for n in note] == ["two"] and note[0].kind == "principal"
     slow.go.set()
     landed(second, job.name)
-    answer = second.result(job.name)
-    assert str(answer) == (
-        "first\n\n[and then, asked again before that answer was read:]\n\nfirst"
-    )
+    assert str(second.result(job.name)) == "first"
     done = second.list()[0]
+    assert "two" in done.task  # the next run, started by the ask
     assert [(a.task, a.state) for a in done.asks] == [("two", "carried")]
     assert store.inbox(job.name).pending() == []  # taken back, not left
 
@@ -437,7 +294,6 @@ def test_two_helpers_resuming_one_child_at_once_start_one_run(helpers, store):
         for gate in gates:
             gate.go.set()
         landed(first, job.name)
-        first.result(job.name)  # heard: the next round starts a new job
 
 
 def test_a_cancel_from_another_helper_discards_the_answer(helpers, store):
@@ -473,7 +329,7 @@ def test_waiting_hears_an_answer_another_helper_lands(helpers, store):
     assert got == [[job.name]]
 
 
-def test_a_restarted_helper_sweeps_what_the_ledger_records(helpers, store):
+def test_a_restarted_helper_sweeps_what_the_table_records(helpers, store):
     first = helpers()
     job = first.ask("one")
     landed(first, job.name)
@@ -484,11 +340,12 @@ def test_a_restarted_helper_sweeps_what_the_ledger_records(helpers, store):
     assert second.sweep(idle=60, min_age=0) == [job.name]
     assert job.name not in store.sessions()
     assert status(helpers(), job.name) == "expired"
-    assert second.ledger.answers([second.ledger.rows()[job.name].run]) == {}
+    row = latest(second, job.name)
+    assert second.calls.records.outputs([row.id]) == {}
 
 
 def test_a_keep_from_before_a_restart_can_be_taken_back(helpers, store):
-    """On a shared ledger a keep outlives the helper that asked for it,
+    """On a shared table a keep outlives the helper that asked for it,
     so the helper after a restart is the one that takes it back, and
     the job is the sweep's again."""
     first = helpers()
@@ -564,41 +421,14 @@ def test_a_failed_sweep_puts_the_jobs_back(helpers, store, monkeypatch):
     assert str(first.result(job.name)) == "kept"
 
 
-def test_deleting_a_session_deletes_its_ledger(helpers, store):
-    first = helpers()
-    landed(first, first.ask("one").name)
-    first.close()
-    with store.open("other"):
-        pass
-    store.ledger("other").change(_add("other.x", "r9"))
-    store.delete("analyst")
-    assert store.ledger("analyst").rows() == {}
-    assert list(store.ledger("other").rows()) == ["other.x"]
-
-
-def test_a_ledger_needs_the_kvgit_backend(tmp_path):
-    with pytest.raises(NotSupportedError, match="kvgit"):
-        Store(tmp_path / "store", backend="agentfs").ledger("s")
-
-
-def test_a_ledger_needs_a_session_name(tmp_path):
-    with pytest.raises(ValueError, match="session id"):
-        Store(tmp_path / "store").ledger("@store/x")
-
-
-def test_a_ledger_is_the_sessions_own(store, parent):
-    with pytest.raises(SessionsError, match="store.ledger\\('analyst'\\)"):
+def test_a_table_is_the_sessions_own(store, parent):
+    with pytest.raises(SessionsError, match="store.calls\\('analyst'\\)"):
         Sessions(
             parent,
             Gated(store),
-            ledger=store.ledger("someone-else"),
-            inbox=store.inbox("someone-else"),
+            calls=store.calls("someone-else"),
+            inbox=store.inbox("analyst"),
         )
-
-
-def test_a_lease_must_be_renewed_before_it_lapses(parent):
-    with pytest.raises(ValueError, match="beat_every"):
-        Sessions(parent, Gated(None), beat_every=5, orphan_after=5, inbox=Inbox())
 
 
 # -- across processes ----------------------------------------------------------------
@@ -609,7 +439,7 @@ def test_a_lease_must_be_renewed_before_it_lapses(parent):
 
 @pytest.mark.disk_only
 def test_a_delegate_whose_process_died_is_reported_orphaned(store, parent, tmp_path):
-    from ledger_workers import ask_and_hang
+    from shared_workers import ask_and_hang
 
     ctx = multiprocessing.get_context("spawn")
     started = ctx.Event()
@@ -625,9 +455,7 @@ def test_a_delegate_whose_process_died_is_reported_orphaned(store, parent, tmp_p
     helper = Sessions(
         parent,
         Gated(store),
-        ledger=store.ledger("analyst"),
-        orphan_after=0.5,
-        beat_every=0.1,
+        calls=store.calls("analyst", beat_every=0.1, orphan_after=0.5),
         inbox=store.inbox("analyst"),
     )
     try:
