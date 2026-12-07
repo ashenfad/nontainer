@@ -325,6 +325,13 @@ class CallRows:
     """Every delegate's child session by name, kept until the table
     goes: :class:`Child`."""
 
+    def runs(self, child: str) -> list[Call]:
+        """Child ``child``'s runs the table still holds, oldest first."""
+        return sorted(
+            (call for call in self.calls.values() if call.child == child),
+            key=_number,
+        )
+
     def latest(self, child: str) -> Call | None:
         """Child ``child``'s latest run, or ``None`` when no row names it."""
         found: Call | None = None

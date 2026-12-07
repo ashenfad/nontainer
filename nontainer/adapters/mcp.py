@@ -466,6 +466,19 @@ def _parse_mounts(specs: list[str]) -> dict:
     return mounts
 
 
+def _answers_inbox(sessions: Any, call_table: Any) -> "Inbox | None":
+    """Where a server's delegates' answers go: a built helper's inbox,
+    the one the call table tells, or an in-memory one the agent reads
+    with ``sessions result`` (a server has no turn to deliver a note)."""
+    if sessions is None:
+        return None
+    inbox = getattr(sessions, "inbox", None)
+    if isinstance(inbox, Inbox):
+        return inbox
+    told = None if call_table is None else call_table.inbox
+    return told if told is not None else Inbox()
+
+
 def main(argv: list[str] | None = None) -> None:
     import importlib
 
@@ -496,16 +509,3 @@ def main(argv: list[str] | None = None) -> None:
 
 if __name__ == "__main__":
     main()
-
-
-def _answers_inbox(sessions: Any, call_table: Any) -> "Inbox | None":
-    """Where a server's delegates' answers go: a built helper's inbox,
-    the one the call table tells, or an in-memory one the agent reads
-    with ``sessions result`` (a server has no turn to deliver a note)."""
-    if sessions is None:
-        return None
-    inbox = getattr(sessions, "inbox", None)
-    if isinstance(inbox, Inbox):
-        return inbox
-    told = None if call_table is None else call_table.inbox
-    return told if told is not None else Inbox()

@@ -223,6 +223,32 @@ def test_a_sweep_withdraws_the_answers_it_expires(helper, store):
     assert helper.inbox.pending() == []
 
 
+def test_a_sweep_withdraws_every_runs_answer(helper, store):
+    """A resume leaves the earlier run's note pending beside the new
+    one's: both answers point at the branch, so both go with it."""
+    job = helper.ask("polish")
+    landed(helper, job.name)
+    helper.ask("and the docs", resume=job.name)
+    landed(helper, job.name)
+    assert answered(helper) == [job.name, job.name]
+    runs = helper.calls.records.rows().runs(job.name)
+    age(helper, job.name, 120)
+    assert helper.sweep(idle=60, min_age=0) == [job.name]
+    assert helper.inbox.pending() == []
+    assert helper.calls.records.outputs([run.id for run in runs]) == {}
+
+
+def test_an_earlier_answer_being_read_keeps_its_branch_from_the_sweep(helper, store):
+    job = helper.ask("polish")
+    landed(helper, job.name)
+    helper.inbox.drain()  # a turn is reading the first answer
+    helper.ask("and the docs", resume=job.name)
+    landed(helper, job.name)
+    age(helper, job.name, 120)
+    assert helper.sweep(idle=60, min_age=0) == []
+    assert answered(helper) == [job.name]  # the later answer stays too
+
+
 def test_an_answer_note_being_read_keeps_its_branch_from_the_sweep(helper, store):
     """A turn reading the answer may merge its branch next, so a note in
     flight is never swept. Once it is settled, the job's own idle clock
