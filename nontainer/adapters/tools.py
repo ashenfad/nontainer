@@ -1063,12 +1063,14 @@ class Toolset:
         object (a ``bind`` test store) happens at once, and a kill does
         not take it back. An embedder's own ``apps`` runs in place.
 
-        The run also stops when the workspace's runtime is interrupted
-        after the call began (``ws.runtime.interrupt()``), which is how a
-        host stops the turn a tool call is running in, and when the call
-        is killed. An interrupt stops sandboxed code, and a browser run
-        is none, so the run watches ``Runtime.interrupts`` for it: the
-        workspace's, and on a fork the fork's, which a kill interrupts."""
+        The run also stops when the call is killed, and, running in place,
+        when the workspace's runtime is interrupted after the call began
+        (``ws.runtime.interrupt()``). An interrupt stops sandboxed code,
+        and a browser run is none, so the run watches
+        ``Runtime.interrupts`` for it: in place the workspace's, and on a
+        fork only the fork's, which a kill interrupts. Interrupting the
+        workspace does not reach a forked run, which may be an earlier
+        turn's, left running in the background."""
         from ..apps import render_test_app
         from ..apps.testapp import (
             coerce_actions,
@@ -1098,7 +1100,9 @@ class Toolset:
                 apps = AppRuntime(ws, self.apps.config)
                 # The fork's runtime is this call's alone, so every
                 # interrupt it has had is one for this call: a kill's.
-                stop = _stopped_by_interrupt(ws, stopped, since=0)
+                # The workspace's interrupts are not this call's, which
+                # may have outlived the turn that started it.
+                stop = _stopped_by_interrupt(ws, cancelled, since=0)
             extra: dict[str, Any] = {}
             if stop is not None and _takes(apps, "cancelled"):
                 extra["cancelled"] = stop

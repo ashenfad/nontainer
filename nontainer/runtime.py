@@ -787,29 +787,27 @@ class Runtime:
         its browser run stops once this is called after the call began.
 
         A call running on a fork of this workspace on its behalf (the
-        toolset's forked calls, ``Toolset(calls="fork")``) is interrupted
-        too: True when either stopped something.
+        toolset's forked calls, ``Toolset(calls="fork")``) is not
+        touched: it runs in the fork's runtime, and it may belong to an
+        earlier turn that left it running in the background. A forked
+        call stops when its row in the call table is killed
+        (:meth:`~nontainer.calltable.CallTable.kill`), which interrupts
+        the fork's runtime. :meth:`drain` still reaches it.
         """
         if self._closed:
             return False
         with self._interrupts_lock:
             self._interrupts += 1
-            linked = list(self._linked)
         interrupt = getattr(self._executor, "interrupt", None)
-        stopped = bool(interrupt()) if interrupt is not None else False
-        # A call this workspace runs on a fork (``Toolset(calls="fork")``)
-        # executes in the fork's runtime, and stopping the turn means
-        # stopping it there.
-        for runtime in linked:
-            stopped = runtime.interrupt() or stopped
-        return stopped
+        return bool(interrupt()) if interrupt is not None else False
 
     def _link(self, runtime: "Runtime") -> None:
-        """:meth:`interrupt` and :meth:`drain` here also reach ``runtime``
-        from now on: the runtime of a fork running a call for this
-        workspace, kept until :meth:`_unlink` once its processes are
-        confirmed gone. Refused once this runtime is closed, so no call
-        starts on a fork after a drain."""
+        """:meth:`drain` here also reaches ``runtime`` from now on: the
+        runtime of a fork running a call for this workspace, kept until
+        :meth:`_unlink` once its processes are confirmed gone. Refused
+        once this runtime is closed, so no call starts on a fork after a
+        drain. :meth:`interrupt` does not reach it: a forked call stops
+        through its row in the call table."""
         with self._interrupts_lock:
             if self._closed:
                 raise RuntimeError("Runtime is closed")

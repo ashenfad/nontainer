@@ -149,9 +149,10 @@ def run_forked(
     returned with where the change went.
 
     ``call`` gets the scratch session's workspace and must do its work
-    there. Interrupting ``ws``'s runtime interrupts the call, and
-    draining it drains the call's runtime too; ``ws.close()`` waits for
-    the call to land. If ``call`` raises, or deciding what becomes of
+    there. Interrupting ``ws``'s runtime does not reach the call, which
+    runs in the scratch session's runtime: killing ``live`` does.
+    Draining ``ws`` drains the call's runtime too, and ``ws.close()``
+    waits for the call to land. If ``call`` raises, or deciding what becomes of
     its change does (a call table that can't be read), nothing lands,
     the scratch session is deleted, and the error propagates. Refuses
     with :class:`ValueError` a workspace :func:`unforkable` names a
@@ -239,8 +240,8 @@ def _run_forked(
                 live.moved(scratch.session)
             scratch._call_id = live.id
         # Linked until the scratch session settles with its processes
-        # gone: interrupting or draining ws reaches the call, and a
-        # drain after the call returns still waits for what it started.
+        # gone: draining ws reaches the call, and a drain after the call
+        # returns still waits for what it started.
         ws.runtime._link(scratch.runtime)
         if live is not None:
             live.bind(scratch.runtime)

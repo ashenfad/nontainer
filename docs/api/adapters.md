@@ -124,8 +124,10 @@ call's path; the next forked call and `ws.close()` wait for it.
   them, and they keep its change off only by touching the same file or
   cache key. Writes the call leaves uncommitted on its fork (an app
   request served there commits nothing itself) are part of its change.
-- `ws.runtime.interrupt()` reaches the forked call, and `ws.drain()`
-  drains its runtime with the workspace's, as it does a finished call's
+- `ws.runtime.interrupt()` does not reach the forked call, which runs
+  in its scratch session's runtime and may be an earlier turn's, left
+  running in the background: killing its row (`CallTable.kill`, below)
+  stops it. `ws.drain()` drains its runtime with the workspace's, as it does a finished call's
   whose processes were still ending (a supervised tree's grace) when it
   returned. `ws.close()` waits for it to
   land, as it waits out a call running in place. The workspace's lock is
@@ -191,8 +193,14 @@ ws-ps out ID                 the result read for a call
   its `kill` is a request the process running the call carries out
   within `poll_every`. A running call holds a lease its table renews
   (`beat_every`); a call whose lease lapsed (`orphan_after`) is marked
-  `lost`, and the session's agent is told in a note in its shared inbox
-  that names the scratch session holding the call's work. A forked call
+  `lost` when a table reconciles, and the session's agent is told in a
+  note in its shared inbox that names the scratch session holding the
+  call's work. Reading changes nothing: `calls()`, `get()`, `output()`
+  and `ws-ps`'s listing show a dead process's call as running until a
+  reconcile finds it. A table reconciles when it starts a call, kills or
+  waits for one, sweeps, and on its watcher's beat; a host calls
+  `table.reconcile()` to hear about calls nobody here runs (opening a
+  session after a restart, say). A forked call
   claims its landing in the same compare-and-swap that checks it still
   holds its lease: one found lost before the claim lands nothing and
   keeps its scratch session, and a loss found after it says the change
@@ -311,9 +319,10 @@ from nontainer.calltable import CallTable, Call
 CallTable(records=None, *, store=None, inbox=None, keep=100,
           beat_every=30.0, orphan_after=300.0, poll_every=0.5)
 store.calls(session, **settings) -> CallTable   # shared, outlives the process
-table.calls() -> list[Call]             # oldest first
+table.calls() -> list[Call]             # oldest first; a read, changes nothing
 table.get(id) -> Call                   # KeyError: not kept
 table.output(id) -> str | None          # the result the agent read, once it ended
+table.reconcile()                       # mark lapsed calls lost, tell the agent
 table.kill(id) -> bool                  # stop it (a request, for another table's call)
 table.wait(id, timeout=None) -> Call    # still .running if it did not end in time
 table.sweep(*, older_than=3600.0) -> list[str]   # delete kept and lost calls' sessions
