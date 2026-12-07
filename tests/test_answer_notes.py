@@ -121,6 +121,83 @@ def test_the_result_verb_leaves_a_note_already_delivered(helper):
     assert [n.id for n in helper.inbox.delivered()] == [delivered.id]
 
 
+def test_the_result_verb_takes_back_the_note_of_the_answer_it_returns(helper):
+    """A resume that lands while the verb reads leaves the new answer's
+    note pending: the verb takes back only the note of the answer it
+    hands over."""
+    job = helper.ask("first")
+    landed(helper, job.name)
+    helper.inbox.drain()
+    helper.inbox.settle()
+    answers = helper._ledger.answers
+    resumed: list[bool] = []
+
+    def reading(runs):
+        read = answers(runs)
+        if not resumed:
+            resumed.append(True)
+            helper.ask("second", resume=job.name, wait=False)
+            landed(helper, job.name)
+        return read
+
+    helper._ledger.answers = reading
+    assert "did first" in run_action(helper, "result", name=job.name)
+    [new] = helper.inbox.pending()
+    assert str(new.answer) == "did second"
+
+
+def test_the_result_verb_before_the_note_is_put_keeps_it_from_being_put(
+    helper, monkeypatch
+):
+    """The verb can read an answer recorded and not yet noted; the
+    run's own put that follows adds nothing, so the answer isn't said
+    twice."""
+    post = Sessions._post
+    hooked: list[bool] = []
+    collected: list[str] = []
+
+    def posting(self, name, run, answer):
+        if not hooked:  # the run's own put, before it goes in
+            hooked.append(True)
+            collected.append(str(self._collect(name)))
+        return post(self, name, run, answer)
+
+    monkeypatch.setattr(Sessions, "_post", posting)
+    job = helper.ask("polish")
+    landed(helper, job.name)
+    assert collected == ["did polish"]
+    assert helper.inbox.pending() == []
+    assert helper._outstanding() == []
+
+
+def test_the_result_verb_after_a_failed_put_keeps_a_reconcile_from_putting_it(
+    store, parent
+):
+    inbox = Inbox()
+    put = inbox.put
+    failing = [True]
+
+    def flaky(*args, **kwargs):
+        if failing[0]:
+            failing[0] = False
+            raise OSError("the inbox is down")
+        return put(*args, **kwargs)
+
+    inbox.put = flaky
+    with Sessions(parent, Echo(store), inbox=inbox) as helper:
+        job = helper.ask("polish")
+        # waited for in the ledger itself: every verb puts what is missing
+        deadline = time.time() + 10
+        while helper.ledger.rows()[job.name].job.status == "running":
+            assert time.time() < deadline
+            time.sleep(0.01)
+        assert inbox.pending() == []  # the put failed when it landed
+        assert "did polish" in run_action(helper, "result", name=job.name)
+        helper._reconcile()
+        assert inbox.pending() == []
+        assert helper._outstanding() == []
+
+
 def test_a_resume_withdraws_the_answer_it_carries(helper):
     """The unread answer is kept as a prior first, its note withdrawn
     second, and the job's next answer carries it."""
