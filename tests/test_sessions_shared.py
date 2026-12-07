@@ -349,6 +349,19 @@ def test_the_cancel_action_hedges_for_a_run_another_helper_drives(helpers, store
     slow.go.set()
 
 
+def test_the_cancel_action_hedges_for_a_synchronous_run_still_queued(helpers, store):
+    """A queued synchronous run may be begun by a worker before the kill
+    reaches it, and then it runs on: the reply cannot say it stopped."""
+    busy = Gated(store, "first", gated=True)
+    helper = helpers(busy, max_workers=1)
+    helper.ask("one", name="busy")
+    assert busy.started.wait(10)
+    queued = helper.ask("two", name="queued")
+    out = run_action(helper, "cancel", name=queued.name)
+    assert out.startswith(f"{queued.name} cancelled: its run is asked to stop")
+    busy.go.set()
+
+
 def test_waiting_hears_an_answer_another_helper_lands(helpers, store):
     slow = Gated(store, "news", gated=True)
     first = helpers(slow)
