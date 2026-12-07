@@ -24,9 +24,16 @@ running the call carries out.
 **Leases.** As in the delegate ledger (:mod:`nontainer.ledger`), a
 running call's row names its ``owner`` (the table running it) and
 carries a ``beat`` the owner renews while the call runs. A shared table
-that finds a call whose beat is older than ``orphan_after`` marks it
-``lost`` and, with an inbox, tells the session's agent in a note that
-names the scratch session holding the call's work. The owner is a
+that reconciles (:meth:`CallTable.reconcile`) and finds a call whose
+beat is older than ``orphan_after`` marks it ``lost`` and, with an
+inbox, tells the session's agent in a note that names the scratch
+session holding the call's work. Reading the table never does:
+:meth:`~CallTable.calls`, :meth:`~CallTable.get` and
+:meth:`~CallTable.output` change nothing, so a listing from any process
+is only a listing. A table reconciles when it starts a call, kills or
+waits for one, sweeps, and on its watcher's beat while it runs calls;
+a host reconciles on its own when it wants news of calls nobody here
+is running (opening a session after a restart, say). The owner is a
 fencing token: a forked call lands only while its row is still running
 and still names its owner, so a call that was merely slow (its process
 paused past the lease) lands nothing over the loss.
@@ -605,13 +612,13 @@ class CallTable:
     # ------------------------------------------------------------------
 
     def calls(self) -> list[Call]:
-        """Every call kept, oldest first."""
-        self._reconcile()
+        """Every call kept, oldest first. A read: a call whose process
+        died shows as running until a :meth:`reconcile` finds it."""
         return list(self._records.rows().calls.values())
 
     def get(self, call_id: str) -> Call:
-        """The call ``call_id``; ``KeyError`` for one not kept."""
-        self._reconcile()
+        """The call ``call_id``; ``KeyError`` for one not kept. A read,
+        as :meth:`calls` is."""
         rows = self._records.rows().calls
         if call_id not in rows:
             raise KeyError(_unknown(call_id))
@@ -643,7 +650,10 @@ class CallTable:
             if self.shared:
                 self._request_kill(call_id)
             return True
-        self.get(call_id)  # reconciles, and refuses an unknown id
+        # A call whose owner died is lost, not stopping: settle that
+        # before asking an owner that will never answer.
+        self.reconcile()
+        self.get(call_id)  # refuses an unknown id
         return self._request_kill(call_id)
 
     def _request_kill(self, call_id: str) -> bool:
@@ -671,6 +681,9 @@ class CallTable:
             return self.get(call_id)
         deadline = None if timeout is None else time.monotonic() + timeout
         while True:
+            # A call whose process died would otherwise be waited on
+            # for ever: reconciling ends the wait with it lost.
+            self.reconcile()
             call = self.get(call_id)
             if not call.running:
                 return call
@@ -692,7 +705,7 @@ class CallTable:
                 "this call table was built without store=, so it has no "
                 "sessions to sweep"
             )
-        self._reconcile()
+        self.reconcile()
         now = time.time()
         doomed = {
             c.id: c.fork
@@ -747,9 +760,17 @@ class CallTable:
                 )
         return any(c.state == "lost" and not c.noted for c in rows.calls.values())
 
-    def _reconcile(self) -> None:
+    def reconcile(self) -> None:
         """On a shared table, mark lost the calls whose lease lapsed, and
-        tell the agent about every lost call it has not heard of."""
+        tell the agent about every lost call it has not heard of.
+
+        The one way rows change without a call running here. The table
+        does it when it starts a call, kills or waits for one, sweeps,
+        and on its watcher's beat; a host calls it to hear about calls
+        another process was running when it died, which no call here
+        would otherwise look at (on opening a session after a restart,
+        say). Nothing to do on a memory table, whose calls are all this
+        process's."""
         if not self.shared:
             return
         now = time.time()
@@ -844,6 +865,9 @@ class CallTable:
             if now - self._beaten >= self._beat_every:
                 self._renew(now)
                 self._beaten = now
+                # Another process's calls lapse while this one runs its
+                # own: its beat is a reconcile too.
+                self.reconcile()
         for call in live:
             call._interrupt_again()
         return True

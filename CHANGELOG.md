@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Changed
+- **Breaking: `ws.runtime.interrupt()` no longer reaches a call running on a fork**, which may be an earlier turn's, left running in the background; `CallTable.kill` stops it, and `drain()` still reaches it.
+- **Breaking: reading a call table changes nothing**: `calls()`, `get()`, `output()` and `ws-ps` no longer mark a dead process's calls lost, which `CallTable.reconcile()` does, run on a start, kill, wait, sweep and the watcher's beat.
+
 ## 0.20.0 - 2026-12-06
 
 ### Added

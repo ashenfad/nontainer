@@ -408,12 +408,16 @@ def test_a_call_whose_process_stopped_is_lost_and_the_agent_told(store, ws):
     # owner had stopped renewing it long ago
     other = store.calls("s", beat_every=0.01, orphan_after=0.02)
     time.sleep(0.05)
+    # reading changes nothing: the call reads as running until a reconcile
+    assert other.get(live.id).running and other.calls()[0].running
+    assert not ws.inbox().pending()
+    other.reconcile()
     (call,) = other.calls()
     assert call.state == "lost" and call.fork == "s.call-abcdef" and call.noted
     notes = ws.inbox().pending()
     assert [n.id for n in notes] == [f"call-{live.id}-lost"]
     assert "s.call-abcdef" in notes[0].text and notes[0].kind == "mechanism"
-    other.calls()
+    other.reconcile()
     assert len(ws.inbox().pending()) == 1  # told once
     # the owner's own record of the end does not overwrite the loss
     live.finish("done", output="late")
@@ -421,10 +425,52 @@ def test_a_call_whose_process_stopped_is_lost_and_the_agent_told(store, ws):
     assert other.output(live.id) is None
 
 
+def test_a_wait_on_a_call_whose_process_stopped_ends_with_it_lost(store, ws):
+    live = store.calls("s").start("terminal", "make build")
+    other = store.calls("s", beat_every=0.01, orphan_after=0.02)
+    time.sleep(0.05)
+    started = time.monotonic()
+    assert other.wait(live.id, timeout=10).state == "lost"
+    assert time.monotonic() - started < 5
+    assert [n.id for n in ws.inbox().pending()] == [f"call-{live.id}-lost"]
+
+
+def test_a_kill_of_a_call_whose_process_stopped_finds_it_lost(store, ws):
+    live = store.calls("s").start("terminal", "make build")
+    other = store.calls("s", beat_every=0.01, orphan_after=0.02)
+    time.sleep(0.05)
+    assert not other.kill(live.id)  # nobody is left to carry a kill out
+    call = other.get(live.id)
+    assert call.state == "lost" and not call.kill_requested
+
+
+def test_a_running_table_reconciles_on_its_beat(store, ws):
+    dead = store.calls("s").start("terminal", "make build")
+    owner = store.calls("s", beat_every=0.05, orphan_after=0.1, poll_every=0.02)
+    live = owner.start("terminal", "sleep 1")
+    try:
+        deadline = time.monotonic() + 10
+        while store.calls("s").get(dead.id).running:
+            assert time.monotonic() < deadline, "the beat never reconciled"
+            time.sleep(0.02)
+        assert store.calls("s").get(dead.id).state == "lost"
+    finally:
+        live.finish("done")
+
+
+def test_reconciling_a_memory_table_changes_nothing():
+    table = CallTable()
+    live = table.start("terminal", "sleep 1")
+    table.reconcile()
+    assert table.get(live.id).running
+    live.finish("done")
+
+
 def test_a_lost_wait_for_a_delegate_says_it_only_waited(store, ws):
     store.calls("s").start("sessions", "ask: survey the repo")
     other = store.calls("s", beat_every=0.01, orphan_after=0.02)
     time.sleep(0.05)
+    other.reconcile()
     assert other.calls()[0].state == "lost"
     (note,) = ws.inbox().pending()
     assert "It only waited: sessions list shows what became of the delegate" in (
@@ -444,6 +490,7 @@ def test_a_forked_call_found_lost_keeps_its_change(store, ws):
     # look may already find its lease lapsed
     call_id = _running(toolset.call_table)
     time.sleep(0.1)
+    other.reconcile()
     assert other.get(call_id).state == "lost"
     thread.join()
     out = box["out"]
@@ -613,6 +660,7 @@ def test_a_loss_found_after_the_landing_was_claimed_says_it_may_have_landed(stor
     assert live.decide() == "land"
     other = store.calls("s", beat_every=0.01, orphan_after=0.02)
     time.sleep(0.05)
+    other.reconcile()
     lost = other.get(live.id)
     assert lost.state == "lost" and lost.landing
     (note,) = ws.inbox().pending()
@@ -639,6 +687,7 @@ def test_leases_are_renewed_on_the_beat_whatever_the_polling(store):
     try:
         time.sleep(0.6)
         other = store.calls("s", beat_every=0.05, orphan_after=0.3)
+        other.reconcile()
         assert other.get(live.id).running, "a healthy call was counted lost"
     finally:
         live.finish("done")

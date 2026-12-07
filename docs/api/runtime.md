@@ -210,8 +210,10 @@ lock, so a host that interrupts only while the lock is taken should
 interrupt once whenever it stops a turn with a call in flight.
 
 A call the toolset runs on a fork for this workspace
-(`Toolset(calls="fork")`) is interrupted too, in the fork's runtime,
-and `rt.drain()` drains that runtime as well, within the same
+(`Toolset(calls="fork")`) is not interrupted: it runs in the fork's
+runtime, and may be an earlier turn's, left running in the background.
+Killing its row in the call table (`CallTable.kill`) stops it.
+`rt.drain()` drains that runtime as well, within the same
 `timeout`, answering the less certain of the two results. So is a
 finished call whose processes were still ending when it returned: its
 runtime stays with this one until they are confirmed gone. That call

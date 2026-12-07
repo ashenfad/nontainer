@@ -163,7 +163,13 @@ def _kill(table: CallTable, args: list[str], me: str | None) -> tuple[str, int]:
                 else f"{call_id}: stopping; what it changed will not be applied"
             )
         else:
-            lines.append(f"{call_id}: too late, it has begun to land")
+            now = table.get(call_id)
+            lines.append(
+                # the kill reconciled first, and found its process gone
+                f"{call_id}: already ended ({now.state})"
+                if not now.running
+                else f"{call_id}: too late, it has begun to land"
+            )
             code = 1
     return "\n".join(lines) + "\n", code
 

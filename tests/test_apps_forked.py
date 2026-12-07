@@ -140,14 +140,20 @@ def test_killing_a_forked_run_stops_it_and_lands_nothing(app, chromium_available
     assert toolset.call_table.calls()[0].state == "killed"
 
 
-def test_a_host_interrupt_stops_a_forked_run(app, chromium_available):
+def test_a_host_interrupt_leaves_a_forked_run_to_its_kill(app, chromium_available):
+    """A forked run may be an earlier turn's, left running in the
+    background: interrupting the workspace's runtime does not stop it,
+    and killing its row does."""
     ws, rt = app
     toolset = Toolset(ws, apps=rt, calls="fork", vision=False)
-    threading.Timer(1.5, ws.runtime.interrupt).start()
+    threading.Timer(1.0, ws.runtime.interrupt).start()
+    threading.Timer(3.0, toolset.call_table.kill, args=("t1",)).start()
     started = time.monotonic()
     out = toolset.test_app([HANG])
-    assert time.monotonic() - started < 7
-    assert out.is_error and "the run was cancelled" in out.text
+    took = time.monotonic() - started
+    assert 2.5 < took < 7, f"the run stopped after {took:.1f}s"
+    assert out.is_error and "stopped (ws-ps kill)" in out.text
+    assert toolset.call_table.calls()[0].state == "killed"
 
 
 def test_a_detached_run_sends_its_captures_with_its_end_note(app, chromium_available):

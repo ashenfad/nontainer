@@ -337,7 +337,10 @@ def test_calls_must_be_in_place_or_fork(ws):
 # -- stopping, machines, failures --------------------------------------------------
 
 
-def test_interrupting_the_session_stops_a_forked_call(ws):
+def test_interrupting_the_session_leaves_a_forked_call_to_its_kill(ws):
+    """A forked call may be an earlier turn's, left running in the
+    background: interrupting the session's runtime does not reach it,
+    and killing its row does."""
     toolset = Toolset(ws, calls="fork", tools="split")
     box = {}
     t = threading.Thread(
@@ -346,13 +349,17 @@ def test_interrupting_the_session_stops_a_forked_call(ws):
         )
     )
     t.start()
-    deadline = time.monotonic() + 10
-    while not ws.runtime.interrupt():
-        assert time.monotonic() < deadline, "the forked call was never interrupted"
+    _wait_executing(ws)
+    for _ in range(10):
+        ws.runtime.interrupt()
         time.sleep(0.05)
+    assert t.is_alive(), "interrupting the session stopped a forked call"
+    (call,) = toolset.call_table.calls()
+    assert toolset.call_table.kill(call.id)
     t.join(timeout=10)
     assert not t.is_alive()
     assert box["out"].is_error
+    assert toolset.call_table.get(call.id).state == "killed"
 
 
 class _Recording(LocalExecutor):
