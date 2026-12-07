@@ -7,9 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Added
+- **`inbox.put(if_absent=True)` keeps whichever note under an id came first**, for two producers telling of one thing; `Note.call` names the call-table row a note tells of.
+
 ### Changed
 - **Breaking: `ws.runtime.interrupt()` no longer reaches a call running on a fork**, which may be an earlier turn's, left running in the background; `CallTable.kill` stops it, and `drain()` still reaches it.
 - **Breaking: reading a call table changes nothing**: `calls()`, `get()`, `output()` and `ws-ps` no longer mark a dead process's calls lost, which `CallTable.reconcile()` does, run on a start, kill, wait, sweep and the watcher's beat.
+- **Breaking: the agent hears of a call once, in a note put before its row ends**: a detached call's end and a lost call's loss share the id `call-<id>.<owner>` (`calltable.note_id`), and a reconcile puts the note when a detached call's own put failed (`Call.detached`, `Call.noted`).
 
 ## 0.20.0 - 2026-12-06
 

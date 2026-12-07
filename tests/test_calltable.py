@@ -10,7 +10,7 @@ import pytest
 from nontainer import NotSupportedError, PythonConfig, Store
 from nontainer.adapters.tools import Toolset
 from nontainer.calls import run_forked
-from nontainer.calltable import CallTable, summarize
+from nontainer.calltable import CallTable, note_id, summarize
 
 LOOP = "import time\nopen('/workspace/k.txt', 'w').write('x')\nwhile True:\n    time.sleep(0.01)"
 
@@ -415,7 +415,8 @@ def test_a_call_whose_process_stopped_is_lost_and_the_agent_told(store, ws):
     (call,) = other.calls()
     assert call.state == "lost" and call.fork == "s.call-abcdef" and call.noted
     notes = ws.inbox().pending()
-    assert [n.id for n in notes] == [f"call-{live.id}-lost"]
+    assert [n.id for n in notes] == [note_id(live.id, owner.owner)]
+    assert notes[0].call == live.id
     assert "s.call-abcdef" in notes[0].text and notes[0].kind == "mechanism"
     other.reconcile()
     assert len(ws.inbox().pending()) == 1  # told once
@@ -425,14 +426,34 @@ def test_a_call_whose_process_stopped_is_lost_and_the_agent_told(store, ws):
     assert other.output(live.id) is None
 
 
+def test_a_call_told_of_before_it_was_lost_is_not_told_of_again(store, ws):
+    owner = store.calls("s")
+    live = owner.start("terminal", "make build", fork="s.call-abcdef")
+    # its end note went in, and then its process died before the row ended
+    ws.inbox().put(
+        "Call t1 finished.",
+        id=note_id(live.id, owner.owner),
+        kind="mechanism",
+        label="ws-ps",
+        call=live.id,
+        if_absent=True,
+    )
+    other = store.calls("s", beat_every=0.01, orphan_after=0.02)
+    time.sleep(0.05)
+    other.reconcile()
+    assert other.get(live.id).state == "lost" and other.get(live.id).noted
+    assert [n.text for n in ws.inbox().pending()] == ["Call t1 finished."]
+
+
 def test_a_wait_on_a_call_whose_process_stopped_ends_with_it_lost(store, ws):
-    live = store.calls("s").start("terminal", "make build")
+    owner = store.calls("s")
+    live = owner.start("terminal", "make build")
     other = store.calls("s", beat_every=0.01, orphan_after=0.02)
     time.sleep(0.05)
     started = time.monotonic()
     assert other.wait(live.id, timeout=10).state == "lost"
     assert time.monotonic() - started < 5
-    assert [n.id for n in ws.inbox().pending()] == [f"call-{live.id}-lost"]
+    assert [n.id for n in ws.inbox().pending()] == [note_id(live.id, owner.owner)]
 
 
 def test_a_kill_of_a_call_whose_process_stopped_finds_it_lost(store, ws):

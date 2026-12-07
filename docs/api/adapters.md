@@ -253,6 +253,14 @@ so the agent answers the person at once instead of after the call.
   (`Note.images`, labelled `capture 1` and on). The note goes out with
   a later tool result, or wakes the agent once its turn is over
   (`nontainer.wake`, within the wake budget).
+- The note goes in before the call's row reads finished, so a host
+  that sees the row end finds the note already there. Its id is
+  `call-<id>.<owner>` (`calltable.note_id`), which a lost call's note
+  shares, put only if absent (`inbox.put(if_absent=True)`): the agent
+  hears of a call once, from whichever came first. `Note.call` names
+  the row. The row records that the call was detached and whether the
+  note went in (`Call.detached`, `Call.noted`); when the put failed,
+  the table's next reconcile puts a shorter note from the row.
 - The toolset's fence is let go when the stand-in returns, so the calls
   that follow run beside the detached one, each on its own fork. The
   agent's own `ws-ps` can then read and stop it.
@@ -322,7 +330,8 @@ store.calls(session, **settings) -> CallTable   # shared, outlives the process
 table.calls() -> list[Call]             # oldest first; a read, changes nothing
 table.get(id) -> Call                   # KeyError: not kept
 table.output(id) -> str | None          # the result the agent read, once it ended
-table.reconcile()                       # mark lapsed calls lost, tell the agent
+table.reconcile()                       # mark lapsed calls lost; tell the agent of
+                                        # those, and of detached calls not yet told
 table.kill(id) -> bool                  # stop it (a request, for another table's call)
 table.wait(id, timeout=None) -> Call    # still .running if it did not end in time
 table.sweep(*, older_than=3600.0) -> list[str]   # delete kept and lost calls' sessions
@@ -344,6 +353,11 @@ class Call:
     fork: str | None                    # its scratch session; for kept and lost,
                                         # the one holding its work
     kill_requested: bool
+    detached: bool                      # the agent got a stand-in for it
+    noted: bool                         # a note told the agent how it ended
+                                        # (detached) or that it was lost
+
+note_id(call_id, owner) -> str          # call-t4.<owner>: the id of that note
 ```
 
 `render.toolkit_instructions(ws, *, split, turn_commits)` is the

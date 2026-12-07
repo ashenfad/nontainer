@@ -9,6 +9,7 @@ import pytest
 
 from nontainer import Store
 from nontainer.adapters.tools import END_INLINE, Toolset
+from nontainer.calltable import note_id
 from nontainer.inbox import Inbox, default_frame, split
 
 # A call that runs long enough for a note to detach it, and stops at once
@@ -47,6 +48,13 @@ def _toolset(ws, inbox, grace=0.05, **kwargs):
     return Toolset(ws, calls="fork", detach=grace, inbox=inbox, tools="split", **kwargs)
 
 
+def _finished(table, call_id, timeout=15.0):
+    deadline = time.monotonic() + timeout
+    while table.get(call_id).running:
+        assert time.monotonic() < deadline, f"{call_id} still running"
+        time.sleep(0.02)
+
+
 def _end_note(inbox, call_id, timeout=15.0):
     """The note telling of call ``call_id``'s end, once it is pending.
     Other notes pending are taken out of the way first, as a delivery
@@ -54,7 +62,7 @@ def _end_note(inbox, call_id, timeout=15.0):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         for note in inbox.pending():
-            if note.id.startswith(f"call-{call_id}-end."):
+            if note.call == call_id:
                 return note
         time.sleep(0.02)
     raise AssertionError(f"no note told of {call_id}'s end")
@@ -113,6 +121,72 @@ def test_a_principal_note_detaches_the_running_call(ws, inbox):
     call = toolset.call_table.get("t1")
     assert call.state == "done" and call.commit == ws.head
     assert toolset.call_table.output("t1") == "slow done"
+
+
+def test_a_detached_call_is_told_of_before_its_row_ends(ws, inbox, monkeypatch):
+    toolset = _toolset(ws, inbox)
+    table = toolset.call_table
+    seen = []
+    finish = table._finish
+
+    def watched(live, state, **kwargs):
+        seen.append(
+            (state, kwargs["detached"], kwargs["noted"])
+            + (any(n.call == live.id for n in inbox.pending()),)
+        )
+        return finish(live, state, **kwargs)
+
+    monkeypatch.setattr(table, "_finish", watched)
+    inbox.put("go on")
+    assert "still running" in toolset.run_python(SLOW.format(seconds=0.6)).text
+    inbox.drain()
+    note = _end_note(inbox, "t1")
+    _finished(table, "t1")
+    # the note was pending as the row was recorded, and the row says so
+    assert seen == [("done", True, True, True)]
+    assert note.id == note_id("t1", table.owner)
+    row = table.get("t1")
+    assert row.detached and row.noted
+
+
+def test_a_detached_call_whose_note_failed_is_told_by_a_reconcile(
+    ws, inbox, monkeypatch
+):
+    toolset = _toolset(ws, inbox)
+    put = inbox.put
+
+    def failing_put(text, **kwargs):
+        if kwargs.get("call"):
+            raise OSError("inbox unreachable")
+        return put(text, **kwargs)
+
+    monkeypatch.setattr(inbox, "put", failing_put)
+    inbox.put("go on")
+    assert "still running" in toolset.run_python(SLOW.format(seconds=0.3)).text
+    inbox.drain()
+    _finished(toolset.call_table, "t1")
+    row = toolset.call_table.get("t1")
+    assert row.state == "done" and row.detached and not row.noted
+    assert not any(n.call for n in inbox.pending())
+
+    monkeypatch.setattr(inbox, "put", put)
+    toolset.call_table.reconcile()
+    note = _end_note(inbox, "t1")
+    assert note.id == note_id("t1", toolset.call_table.owner)
+    assert note.text.startswith("Call t1 (run_python: import time …) finished.")
+    assert "`ws-ps out t1`" in note.text
+    assert toolset.call_table.get("t1").noted
+    toolset.call_table.reconcile()
+    assert [n.call for n in inbox.pending()] == ["t1"]  # told once
+
+
+def test_a_quick_call_is_never_told_of_in_a_note(ws, inbox):
+    toolset = _toolset(ws, inbox, grace=5.0)
+    toolset.terminal("echo hi")
+    row = toolset.call_table.get("t1")
+    assert not row.detached and not row.noted
+    toolset.call_table.reconcile()
+    assert inbox.pending() == []
 
 
 def test_calls_after_a_detach_run_beside_it_and_land(ws, inbox):
@@ -233,7 +307,8 @@ def test_closing_the_session_waits_for_a_detached_call_to_land_and_be_told(
     inbox.drain()
     ws.close()
     [note] = store.inbox("closing").pending()
-    assert note.id.startswith("call-t1-end.") and "slow done" in note.text
+    assert note.call == "t1" and "slow done" in note.text
+    assert note.id == note_id("t1", toolset.call_table.owner)
     assert toolset.call_table.get("t1").state == "done"
     with store.open("closing") as again:
         assert again.files.read("/workspace/slow.txt") == b"slow"

@@ -142,6 +142,7 @@ class DeliveredNote:
     kind: NoteKind = "principal"
     label: str = ""
     job: str | None = None
+    call: str | None = None
     answer: Answer | None = None
 
     @classmethod
@@ -153,6 +154,7 @@ class DeliveredNote:
             kind=note.kind,
             label=note.label,
             job=note.job,
+            call=note.call,
             answer=note.answer,
         )
 

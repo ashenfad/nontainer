@@ -60,7 +60,7 @@ def _end_note(inbox, call_id, timeout=20.0):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         for note in inbox.pending():
-            if note.id.startswith(f"call-{call_id}-end."):
+            if note.call == call_id:
                 return note
         time.sleep(0.05)
     raise AssertionError(f"no note told of {call_id}'s end")

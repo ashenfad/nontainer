@@ -142,6 +142,11 @@ class Note:
     """The delegation this note carries the answer of, when it carries
     one; ``None`` otherwise."""
 
+    call: str | None = None
+    """The call-table row this note tells of (``t4``), for a note about
+    how a call ended or that it was lost; ``None`` otherwise. A host
+    picks out the notes about its calls by this rather than by id."""
+
     answer: Answer | None = field(default=None, compare=False)
     """The :class:`~nontainer.Answer` behind a delegate's note, for an
     embedder that records what was delivered and wants the structured
@@ -510,6 +515,7 @@ def _note_to_json(note: Note) -> bytes:
         "label": note.label,
         "created": note.created,
         "job": note.job,
+        "call": note.call,
     }
     if note.answer is not None:
         data["answer"] = dump(note.answer)
@@ -531,6 +537,7 @@ def _note_from_json(raw: bytes) -> Note:
         label=data["label"],
         created=float(data["created"]),
         job=data["job"],
+        call=data.get("call"),
         answer=load(Answer, answer) if answer is not None else None,
         images=tuple(
             NoteImage(b"", image["label"]) for image in data.get("images", ())
@@ -770,8 +777,10 @@ class Inbox:
         kind: NoteKind = "principal",
         label: str = "",
         job: "str | None" = None,
+        call: "str | None" = None,
         answer: "Answer | None" = None,
         images: "Iterable[NoteImage]" = (),
+        if_absent: bool = False,
     ) -> Note:
         """Queue a note for the next tool result; returns it.
 
@@ -783,8 +792,14 @@ class Inbox:
         is already here returns that note, in whatever state it is in.
         A settled or withdrawn note's id is remembered for
         ``settled_ttl``, so a retry does not bring it back. The same
-        id with different text, kind, label, job or images is a
+        id with different text, kind, label, job, call or images is a
         different note, and is refused with ``ValueError``.
+
+        ``if_absent=True`` puts the note only if its id is not here yet,
+        and otherwise returns the note that is, whatever it says: for two
+        producers telling of one thing, where whichever came first
+        stands. A call's end and its loss share an id this way, so the
+        agent hears of the call once.
 
         ``images`` come with the note (:class:`NoteImage`): its rendered
         text names them, and a harness shows them to the model beside it.
@@ -798,9 +813,12 @@ class Inbox:
             label=label,
             created=time.time(),
             job=job,
+            call=call,
             answer=answer,
             images=_check_images(images),
         )
+        if if_absent and not supplied:
+            raise ValueError("if_absent=True needs the note's id")
 
         def decide(
             rows: list[InboxRow], read: Read
@@ -809,7 +827,8 @@ class Inbox:
                 existing = read([note_id]).get(note_id)
                 if existing is None:
                     raise WorkspaceError(f"inbox note {note_id!r} has no body")
-                _check_same(existing, note)
+                if not if_absent:
+                    _check_same(existing, note)
                 return existing, {}, set()
             rows.append(InboxRow(note_id, _PENDING, None, note.created, supplied))
             return note, {note_id: note}, set()
@@ -1288,7 +1307,7 @@ def _to_front(rows: list[InboxRow], ids: "list[str]") -> None:
 
 def _check_same(existing: Note, note: Note) -> None:
     """Refuse a ``put`` that reuses an id for a different note."""
-    for field_name in ("text", "kind", "label", "job", "images"):
+    for field_name in ("text", "kind", "label", "job", "call", "images"):
         if getattr(existing, field_name) != getattr(note, field_name):
             raise ValueError(
                 f"inbox note {note.id!r} is already here with a different "

@@ -42,6 +42,7 @@ paused past the lease) lands nothing over the loss.
 from __future__ import annotations
 
 import json
+import logging
 import secrets
 import threading
 import time
@@ -66,7 +67,10 @@ __all__ = [
     "KvCallStore",
     "LiveCall",
     "MemoryCallStore",
+    "note_id",
 ]
+
+_logger = logging.getLogger(__name__)
 
 #: The prefix a shared call table's keys sit under in its key-value
 #: store, beside the store's own keys and outside every branch.
@@ -94,6 +98,18 @@ MAX_OUTPUT = 256 * 1024
 
 #: The most of a command a call's summary keeps, in characters.
 MAX_SUMMARY = 80
+
+
+def note_id(call_id: str, owner: str) -> str:
+    """The id of the one note that tells of call ``call_id`` (run by the
+    table ``owner`` names): its end, for a detached call, or its loss.
+    The two share it, so whichever is put first stands
+    (``Inbox.put(if_absent=True)``) and the agent hears of a call once.
+    The owner is in it because a memory table numbers its calls from
+    ``t1`` again in the next process, while a shared inbox remembers a
+    settled note's id for days."""
+    return f"call-{call_id}.{owner}"
+
 
 CallState = Literal["running", "done", "kept", "killed", "failed", "lost"]
 """What became of a call:
@@ -159,8 +175,13 @@ class Call:
     at its end): from then on a kill is too late, and a loss found
     afterwards can't say whether the change landed."""
 
+    detached: bool = False
+    """Whether the call came back to the agent as a stand-in while it
+    ran, so that the agent hears how it ended in a note."""
+
     noted: bool = False
-    """For a ``lost`` call: whether the session's agent was told."""
+    """Whether the session's agent was told how the call ended in a
+    note: a ``detached`` call's end, or a ``lost`` call's loss."""
 
     @property
     def running(self) -> bool:
@@ -399,15 +420,26 @@ class LiveCall:
         error: bool = False,
         commit: str | None = None,
         kept: str | None = None,
+        detached: bool = False,
+        noted: bool = False,
     ) -> None:
         """Record how the call ended: its ``state``, the ``output`` the
         agent read, whether that was an ``error``, the ``commit`` a
         landed change made, and the scratch session a ``kept`` change
-        is on. Nothing is recorded over a row another table has marked
-        lost."""
+        is on. A ``detached`` call's end is told in a note, put before
+        this so that a reader who finds the call ended finds the note
+        too; ``noted`` says whether that put went in. Nothing is
+        recorded over a row another table has marked lost."""
         try:
             self.table._finish(
-                self, state, output=output, error=error, commit=commit, kept=kept
+                self,
+                state,
+                output=output,
+                error=error,
+                commit=commit,
+                kept=kept,
+                detached=detached,
+                noted=noted,
             )
         finally:
             self._done.set()
@@ -501,7 +533,7 @@ class CallTable:
         now = time.time()
 
         def add(rows: CallRows, read: Any) -> Any:
-            lost = self._mark_lapsed(rows, now)
+            owed = self._mark_lapsed(rows, now)
             call_id = f"t{rows.next}"
             rows.next += 1
             rows.calls[call_id] = Call(
@@ -514,16 +546,16 @@ class CallTable:
                 owner=self._owner,
                 beat=now,
             )
-            return (call_id, lost), {}, self._trim(rows)
+            return (call_id, owed), {}, self._trim(rows)
 
-        call_id, lost = self._records.change(add)
+        call_id, owed = self._records.change(add)
         live = LiveCall(self, call_id, fork)
         with self._lock:
             self._live[call_id] = live
         if self.shared:
             self._watch()
-        if lost:
-            self._tell_lost()
+        if owed:
+            self._tell_owed()
         return live
 
     def _finish(
@@ -535,6 +567,8 @@ class CallTable:
         error: bool,
         commit: str | None,
         kept: str | None,
+        detached: bool,
+        noted: bool,
     ) -> None:
         now = time.time()
         text = output if len(output) <= MAX_OUTPUT else output[:MAX_OUTPUT]
@@ -555,6 +589,8 @@ class CallTable:
                 error=error,
                 commit=commit,
                 fork=kept if state == "kept" else None,
+                detached=detached,
+                noted=noted,
             )
             trimmed = self._trim(rows)
             # A row trimmed as it finishes (keep=0) takes no output with
@@ -749,73 +785,76 @@ class CallTable:
         )
 
     def _mark_lapsed(self, rows: CallRows, now: float) -> bool:
-        """Mark lost every call whose lease lapsed; whether one is lost
-        and its agent not yet told."""
-        if not self.shared:
-            return False
-        for call_id, call in rows.calls.items():
-            if self._lapsed(call, now):
-                rows.calls[call_id] = replace(
-                    call, state="lost", finished=now, error=True
-                )
-        return any(c.state == "lost" and not c.noted for c in rows.calls.values())
+        """Mark lost every call whose lease lapsed, on a shared table;
+        whether the agent is owed a note about a call it has not had."""
+        if self.shared:
+            for call_id, call in rows.calls.items():
+                if self._lapsed(call, now):
+                    rows.calls[call_id] = replace(
+                        call, state="lost", finished=now, error=True
+                    )
+        return any(_owed(c) for c in rows.calls.values())
 
     def reconcile(self) -> None:
-        """On a shared table, mark lost the calls whose lease lapsed, and
-        tell the agent about every lost call it has not heard of.
+        """On a shared table, mark lost the calls whose lease lapsed; on
+        any table, tell the agent about every call it is owed a note
+        about: a lost call, or a detached call whose own note telling of
+        its end did not go in.
 
         The one way rows change without a call running here. The table
         does it when it starts a call, kills or waits for one, sweeps,
         and on its watcher's beat; a host calls it to hear about calls
         another process was running when it died, which no call here
         would otherwise look at (on opening a session after a restart,
-        say). Nothing to do on a memory table, whose calls are all this
-        process's."""
-        if not self.shared:
-            return
+        say)."""
         now = time.time()
         rows = self._records.rows().calls
-        if not any(
-            self._lapsed(c, now) or (c.state == "lost" and not c.noted)
-            for c in rows.values()
-        ):
+        if not any(self._lapsed(c, now) or _owed(c) for c in rows.values()):
             return
 
         def mark(rows: CallRows, read: Any) -> Any:
             return self._mark_lapsed(rows, now), {}, set()
 
         if self._records.change(mark):
-            self._tell_lost()
+            self._tell_owed()
 
-    def _tell_lost(self) -> None:
-        """Put a note in the inbox for every lost call not yet noted,
-        then mark them noted. A note's id is the call's, so a put a
-        crash repeats queues it once."""
+    def _tell_owed(self) -> None:
+        """Put a note in the inbox for every call the agent is owed one
+        about, then mark those calls noted. The note's id is the call's
+        (:func:`note_id`) and goes in only if absent: a put that a crash
+        repeats queues one note, and a call whose end was told before it
+        was found lost is not told of again."""
         if self._inbox is None:
             return
         from .inbox import CALLS_LABEL
 
-        unnoted = [
-            c
-            for c in self._records.rows().calls.values()
-            if c.state == "lost" and not c.noted
-        ]
-        for call in unnoted:
-            self._inbox.put(
-                _lost_text(call),
-                id=f"call-{call.id}-lost",
-                kind="mechanism",
-                label=CALLS_LABEL,
-            )
+        owed = [c for c in self._records.rows().calls.values() if _owed(c)]
+        told: list[Call] = []
+        for call in owed:
+            try:
+                self._inbox.put(
+                    _owed_text(call),
+                    id=note_id(call.id, call.owner),
+                    kind="mechanism",
+                    label=CALLS_LABEL,
+                    call=call.id,
+                    if_absent=True,
+                )
+            except Exception:  # noqa: BLE001 - the next reconcile tries again
+                _logger.warning(
+                    "calltable: noting call %s failed", call.id, exc_info=True
+                )
+                continue
+            told.append(call)
 
         def noted(rows: CallRows, read: Any) -> Any:
-            for call in unnoted:
+            for call in told:
                 row = rows.calls.get(call.id)
-                if row is not None and row.state == "lost":
+                if row is not None and row.state == call.state and _owed(row):
                     rows.calls[call.id] = replace(row, noted=True)
             return None, {}, set()
 
-        if unnoted:
+        if told:
             self._records.change(noted)
 
     def _renew(self, now: float) -> None:
@@ -892,6 +931,34 @@ def _watch_while_running(ref: weakref.ref[CallTable], every: float) -> None:
 
 def _unknown(call_id: str) -> str:
     return f"no call {call_id!r} is kept here (ws-ps lists them)"
+
+
+def _owed(call: Call) -> bool:
+    """Whether the agent is owed a note about ``call`` it has not had: a
+    lost call, or a detached call that ended without telling of it."""
+    return not call.noted and (
+        call.state == "lost" or (call.detached and not call.running)
+    )
+
+
+def _owed_text(call: Call) -> str:
+    if call.state == "lost":
+        return _lost_text(call)
+    what = f"Call {call.id} ({call.tool}: {call.summary})"
+    if call.state == "killed":
+        how = "was stopped"
+    elif call.state == "failed":
+        how = "failed"
+    elif call.state == "kept":
+        how = (
+            "finished, but its change was not applied to the workspace; it is "
+            f"on session {call.fork}"
+        )
+    elif call.error:
+        how = "ended with an error"
+    else:
+        how = "finished"
+    return f"{what} {how}. `ws-ps out {call.id}` prints its result."
 
 
 def _lost_text(call: Call) -> str:
