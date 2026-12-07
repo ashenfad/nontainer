@@ -802,6 +802,55 @@ def test_a_run_named_late_reaches_the_calls_already_started():
     live.finish("killed")
 
 
+def test_a_run_named_late_reaches_a_call_that_starts_after(store):
+    # The turn's run is read before the bind, and the row goes in after.
+    table = CallTable()
+    table._bind_run("turn-a", "r1")
+    live = table.start("terminal", "echo", scope="turn-a")
+    assert table.get(live.id).run == "r1"
+    live.finish("done")
+    # On a shared table, the bind's change can find no row to name
+    # because the call's row is not in yet, after the call read no run.
+    shared = store.calls("s")
+    change = shared._records.change
+
+    def bind_midway(decide):
+        def add(rows, read):
+            out = decide(rows, read)
+            with shared._lock:
+                shared._bound["turn-b"] = "r2"  # the bind, finding nothing
+            return out
+
+        return change(add)
+
+    shared._records.change = bind_midway
+    live = shared.start("terminal", "echo", scope="turn-b")
+    shared._records.change = change
+    assert shared.get(live.id).run == "r2"
+    live.finish("done")
+
+
+def test_a_cancel_before_the_handle_is_registered_still_kills(store):
+    for table in (CallTable(), store.calls("s")):
+        change = table._records.change
+        calls = []
+
+        def cancel_after_insert(decide, table=table, change=change, calls=calls):
+            out = change(decide)
+            if not calls:
+                calls.append(out)
+                table._records.change = change
+                # The row is in; the live handle is not registered yet.
+                assert table.cancel(scopes=["turn-a"]) == [out[0]]
+            return out
+
+        table._records.change = cancel_after_insert
+        live = table.start("terminal", "sleep 9", scope="turn-a", run="r1")
+        assert live.killed
+        assert live.decide() == "drop"
+        live.finish("killed")
+
+
 def test_scopes_and_quiet_survive_the_shared_encoding(store):
     table = store.calls("s")
     live = table.start("terminal", "echo", scope="turn-a", run="r1")
