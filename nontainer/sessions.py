@@ -1094,7 +1094,10 @@ class Sessions:
                     or row.running
                     or name in self._busy
                     or max(child.touched, row.finished or 0.0) > cutoff
-                    or states.get(note_id(row.id, row.owner)) == "delivered"
+                    or any(
+                        states.get(note_id(run.id, run.owner)) == "delivered"
+                        for run in rows.runs(name)
+                    )
                 ):
                     continue
                 before[name] = child
@@ -1116,14 +1119,16 @@ class Sessions:
             except BaseException:
                 self._table.records.change(partial(_unexpire, before))
                 raise
-            # The answers go with the branches they describe, and so do
-            # their notes, unless a turn has them already.
+            # The answers go with the branches they describe, every
+            # run's, and so do their notes while they are pending: an
+            # earlier run's answer would otherwise still offer a merge
+            # of a branch that is gone.
             rows = self._rows()
-            latest = [row for name in names if (row := rows.latest(name)) is not None]
-            for row in latest:
-                self._withdraw(row)
+            gone = [run for name in names for run in rows.runs(name)]
+            for run in gone:
+                self._withdraw(run)
             self._table.records.change(
-                lambda rows, read: (None, {}, {row.id for row in latest})
+                lambda rows, read: (None, {}, {run.id for run in gone})
             )
             return names
 

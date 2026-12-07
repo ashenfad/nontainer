@@ -529,3 +529,15 @@ def test_a_request_cancelled_before_its_body_starts_ends_at_once():
 
     assert anyio.run(main) < 2
     assert ran == []
+
+
+def test_the_entry_point_guard_comes_last():
+    """``python -m nontainer.adapters.mcp`` runs ``main()`` at the guard,
+    so whatever ``main()`` reaches must be defined before it."""
+    import ast
+    import inspect
+
+    import nontainer.adapters.mcp as mcp
+
+    last = ast.parse(inspect.getsource(mcp)).body[-1]
+    assert isinstance(last, ast.If) and "__main__" in ast.unparse(last.test)
