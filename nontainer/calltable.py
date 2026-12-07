@@ -90,6 +90,10 @@ ORPHAN_AFTER = 300.0
 #: call that has not stopped yet.
 POLL_EVERY = 0.5
 
+#: How many runs named late a table remembers, by turn attempt: a
+#: workspace has one turn open at a time.
+BOUND_RUNS = 8
+
 #: How many finished calls a table keeps, newest first. Running calls,
 #: and calls whose work is kept on a scratch session, are kept besides.
 KEEP = 100
@@ -513,6 +517,10 @@ class CallTable:
         self._owner = secrets.token_hex(6)
         self._lock = threading.Lock()
         self._live: dict[str, LiveCall] = {}
+        #: The runs turns named late (:meth:`_bind_run`), by scope, for
+        #: a call whose row goes in after the naming. Only the newest
+        #: few: a workspace has one turn open at a time.
+        self._bound: dict[str, str] = {}
         self._watcher: threading.Thread | None = None
         self._beaten = 0.0
 
@@ -570,6 +578,7 @@ class CallTable:
                 raise ScopeClosed(
                     f"turn attempt {scope!r} was stopped: {tool} did not start"
                 )
+            named = run if run is not None or scope is None else self._bound.get(scope)
             call_id = f"t{rows.next}"
             rows.next += 1
             rows.calls[call_id] = Call(
@@ -582,7 +591,7 @@ class CallTable:
                 owner=self._owner,
                 beat=now,
                 scope=scope,
-                run=run,
+                run=named,
             )
             return (call_id, owed), {}, self._trim(rows)
 
@@ -590,6 +599,18 @@ class CallTable:
         live = LiveCall(self, call_id, fork)
         with self._lock:
             self._live[call_id] = live
+            bound = self._bound.get(scope) if scope is not None else None
+        row = self._records.rows().calls.get(call_id)
+        if row is not None:
+            # A kill or cancel between the row and the handle found no
+            # handle to stop, and left its request in the row.
+            if row.kill_requested:
+                live.kill()
+            # A run named while the row went in: the naming missed the
+            # row, or this missed the naming; whichever came second
+            # names it.
+            if row.run is None and scope is not None and bound is not None:
+                self._bind_run(scope, bound)
         if self.shared:
             self._watch()
         if owed:
@@ -828,7 +849,13 @@ class CallTable:
 
     def _bind_run(self, scope: str, run: str) -> None:
         """Name run ``run`` on the calls of turn attempt ``scope`` that
-        started before the turn's loop named it."""
+        started before the turn's loop named it, and on those that start
+        after."""
+        with self._lock:
+            self._bound.pop(scope, None)
+            self._bound[scope] = run
+            while len(self._bound) > BOUND_RUNS:
+                del self._bound[next(iter(self._bound))]
 
         def name(rows: CallRows, read: Any) -> Any:
             for call_id, call in rows.calls.items():
