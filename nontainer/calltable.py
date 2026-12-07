@@ -636,8 +636,16 @@ class CallTable:
     def _trim(self, rows: CallRows) -> set[str]:
         """Forget the oldest finished calls past :attr:`keep`; the ids
         whose outputs go with them. A call whose work is kept on a
-        scratch session stays until a sweep lets that session go."""
-        finished = [c for c in rows.calls.values() if not c.running and c.fork is None]
+        scratch session stays until a sweep lets that session go. With
+        an inbox, a call the agent is still owed a note about stays
+        until a reconcile has told it: the note is made from the row."""
+        finished = [
+            c
+            for c in rows.calls.values()
+            if not c.running
+            and c.fork is None
+            and not (self._inbox is not None and _owed(c))
+        ]
         doomed = finished[: max(0, len(finished) - self._keep)]
         for call in doomed:
             del rows.calls[call.id]
