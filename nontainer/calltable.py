@@ -1,9 +1,8 @@
 """The calls a session's tools run, as every process on its store sees them.
 
 A :class:`CallTable` keeps one row per ``terminal``, ``run_python`` and
-``test_app`` call a :class:`~nontainer.adapters.tools.Toolset` runs, per
-``sessions`` ask that waits for its answer, and per run of a delegate
-(:class:`~nontainer.sessions.Sessions`): its id (``t1``, ``t2`` and on),
+``test_app`` call a :class:`~nontainer.adapters.tools.Toolset` runs,
+and per run of a delegate (:class:`~nontainer.sessions.Sessions`): its id (``t1``, ``t2`` and on),
 the tool, the start of the command, when it started and ended, what
 became of it, and the output the agent read (for a delegate's run, its
 answer). Beside the rows it keeps a record of each delegate's child
@@ -146,7 +145,7 @@ class Call:
 
     tool: str
     """The tool that ran it: ``terminal``, ``run_python``, ``test_app``
-    or ``sessions`` (an ask waiting for its answer)."""
+    or ``sessions`` (a delegate's run)."""
 
     summary: str
     """The start of the command or code: its first line, cut short."""
@@ -298,6 +297,16 @@ class Child:
     expired: bool = False
     """Whether a sweep took the child's branch. The record stays, so a
     later resume is told so."""
+
+    run: str | None = None
+    """The turn's run that asked for the child (:attr:`Call.run`), or
+    that resumed it once it was unsaid; ``None`` for one asked outside a
+    turn. A quiet :meth:`CallTable.cancel` of that run unsays it."""
+
+    unsaid: bool = False
+    """Whether an edit cut the run that asked for the child
+    (:attr:`run`): the agent never asked for it, as far as it knows, so
+    it is not listed. A resume says it again."""
 
     def encode(self) -> dict[str, Any]:
         data = asdict(self)
@@ -776,11 +785,7 @@ class CallTable:
 
         def add(rows: CallRows, read: Any) -> Any:
             owed = self._mark_lapsed(rows, now)
-            if scope is not None and scope in rows.closed:
-                raise ScopeClosed(
-                    f"turn attempt {scope!r} was stopped: {tool} did not start"
-                )
-            named = run if run is not None or scope is None else self._bound.get(scope)
+            named = self.admit(rows, scope, run, tool)
             call_id = f"t{rows.next}"
             rows.next += 1
             rows.calls[call_id] = Call(
@@ -864,6 +869,24 @@ class CallTable:
     def _forget(self, call_id: str) -> None:
         with self._lock:
             self._live.pop(call_id, None)
+
+    def admit(
+        self, rows: CallRows, scope: str | None, run: str | None, what: str
+    ) -> str | None:
+        """For a row about to be added to ``rows`` in turn attempt
+        ``scope`` of run ``run``, inside a change of :attr:`records`:
+        the run it records (``run``, or the one the turn's loop named
+        after the attempt began). Refused with
+        :class:`~nontainer.ScopeClosed` when :meth:`cancel` closed
+        ``scope``, naming ``what`` did not start."""
+        if scope is not None and scope in rows.closed:
+            raise ScopeClosed(
+                f"turn attempt {scope!r} was stopped: {what} did not start"
+            )
+        if run is not None or scope is None:
+            return run
+        with self._lock:
+            return self._bound.get(scope)
 
     def adopt(self, call_id: str, on_kill: Callable[[], None]) -> LiveCall:
         """The live handle for row ``call_id``, which its runner put in
@@ -1024,7 +1047,8 @@ class CallTable:
         from the conversation does: the agent is never told of a call
         selected. A running one is killed and puts no note when it ends,
         and a finished one's note, if still pending in the table's inbox,
-        is withdrawn.
+        is withdrawn. A delegate's child asked in one of ``runs``
+        (:attr:`Child.run`) is unsaid (:attr:`Child.unsaid`).
         """
         scopes, runs = set(scopes), set(runs)
         now = time.time()
@@ -1045,6 +1069,10 @@ class CallTable:
                     stopping.append(call.id)
                     row = replace(row, kill_requested=True)
                 rows.calls[call.id] = row
+            if quiet:
+                for name, child in rows.children.items():
+                    if child.run is not None and child.run in runs:
+                        rows.children[name] = replace(child, unsaid=True)
             return (picked, stopping), {}, set()
 
         picked, stopping = self._records.change(close)
@@ -1361,14 +1389,14 @@ def _unknown(call_id: str) -> str:
 
 def _owed(call: Call) -> bool:
     """Whether the agent is owed a note about ``call`` it has not had: a
-    lost call, a delegate's run that answered, or a detached call that
+    lost call, a delegate's run that ended, or a detached call that
     ended, none of them told of yet."""
     if call.noted or call.quiet:
         return False
     if call.state == "lost":
         return True
     if call.child is not None:
-        return call.state == "done"
+        return not call.running
     return call.detached and not call.running
 
 
@@ -1376,17 +1404,19 @@ def note_parts(call: Call, output: str | None) -> tuple[str, str, dict[str, Any]
     """The note that tells of ``call``'s end or loss, given its output:
     its text, its label, and the rest of what the inbox puts with it. A
     delegate's run is told of with its answer: the one it gave, or, for
-    one lost, an answer saying so."""
+    one lost or stopped, an answer saying so."""
     from .inbox import CALLS_LABEL
 
     if call.child is None:
         return _owed_text(call), CALLS_LABEL, {}
-    from .answers import orphan_answer, render_answer
+    from .answers import killed_answer, orphan_answer, render_answer
 
     if call.state == "done" and output is not None:
         answer = decode_answer(output)
-    else:
+    elif call.state == "lost":
         answer = orphan_answer(call)
+    else:
+        answer = killed_answer(call)
     return (
         render_answer(answer),
         f"delegate {call.child}",

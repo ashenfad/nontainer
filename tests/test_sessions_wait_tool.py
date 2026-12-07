@@ -1,8 +1,9 @@
-"""The ``sessions`` tool's ``wait=true``: a call in the call table while
-it waits, which a kill, the harness's cancel, an interrupt of the
-workspace's runtime, a note from the person the agent works for, or
-the toolset's wait limit ends early. The delegate goes on either way,
-and its answer comes as it would have without the wait."""
+"""The ``sessions`` tool's ``wait=true``: a wait on the delegate's run,
+a row in the call table. A kill of the row stops the run and ends the
+wait. The harness's cancel, an interrupt of the workspace's runtime, a
+note from the person the agent works for, or the toolset's wait limit
+end only the wait: the delegate goes on, and its answer comes as it
+would have without the wait."""
 
 from __future__ import annotations
 
@@ -77,7 +78,9 @@ def _answer_note(inbox, timeout=10.0):
     raise AssertionError("no answer note arrived")
 
 
-def test_a_wait_returns_the_answer_and_is_a_call(ws):
+def test_a_wait_returns_the_answer_of_its_runs_row(ws):
+    from nontainer.calltable import decode_answer
+
     runner = Gated()
     runner.gate = None
     inbox = Inbox()
@@ -85,16 +88,13 @@ def test_a_wait_returns_the_answer_and_is_a_call(ws):
     try:
         out = toolset.sessions_action("ask", task="read the notes", wait=True)
         assert out.text.startswith("did read the notes")
-        call, run = toolset.call_table.calls()
-        assert (call.tool, call.summary, call.state) == (
-            "sessions",
-            "ask: read the notes",
-            "done",
-        )
-        assert toolset.call_table.output(call.id) == out.text
-        # the delegate's run is a row of the same table
+        # one row: the delegate's run, which the ask waited on
+        (run,) = toolset.call_table.calls()
         assert (run.tool, run.task, run.state) == ("sessions", "read the notes", "done")
         assert run.child is not None and run.summary.startswith(run.child)
+        assert decode_answer(toolset.call_table.output(run.id)).text == (
+            "did read the notes"
+        )
         # Read here, so its note is not delivered too.
         assert not inbox.pending()
     finally:
@@ -114,7 +114,7 @@ def test_an_ask_that_does_not_wait_is_one_call_its_run(ws):
         toolset.sessions.close()
 
 
-def test_a_kill_ends_the_wait_and_the_delegate_goes_on(ws):
+def test_a_kill_stops_the_delegate_and_ends_the_wait(ws):
     runner = Gated()
     inbox = Inbox()
     toolset = _toolset(ws, runner, inbox=inbox)
@@ -124,23 +124,21 @@ def test_a_kill_ends_the_wait_and_the_delegate_goes_on(ws):
         )
         runner.started.acquire(timeout=10)
         listing = toolset.terminal("ws-ps").text
-        assert "sessions" in listing and "ask: survey the repo" in listing
+        assert "sessions" in listing and "survey the repo" in listing
         killed = toolset.terminal("ws-ps kill t1").text
-        assert "t1: stopping the wait; the delegate goes on working" in killed
+        assert "t1: stopping lead." in killed and "will be discarded" in killed
         thread.join(5)
         assert not thread.is_alive()
         text = box["out"].text
-        assert text.startswith("delegated to lead.")
-        assert "stopped waiting for it after" in text
-        assert "call t1 was stopped (ws-ps kill)" in text
-        assert "its answer arrives as a note when it lands" in text
-        assert toolset.call_table.get("t1").state == "killed"
+        assert "was stopped before it answered" in text and " stopped\n" in text
         (job,) = toolset.sessions.list()
-        assert job.status == "running"
-
+        assert job.status == "cancelled"
+        # A sync runner can't be interrupted: once it returns, the row
+        # ends killed, and the agent, told by the wait, gets no note.
         runner.gate.set()
-        note = _answer_note(inbox)
-        assert "did survey the repo" in note.text
+        toolset.call_table.wait("t1", timeout=10)
+        assert toolset.call_table.get("t1").state == "killed"
+        assert inbox.pending() == []
     finally:
         runner.gate.set()
         toolset.sessions.close()
@@ -164,7 +162,8 @@ def test_the_harness_cancel_ends_the_wait(ws):
         text = box["out"].text
         assert "the run was cancelled" in text
         assert "its answer arrives as a note when it lands" in text
-        assert toolset.call_table.get("t1").state == "done"
+        # the wait alone ended: no turn was stopped, so the run goes on
+        assert toolset.call_table.get("t1").running
     finally:
         runner.gate.set()
         toolset.sessions.close()
@@ -264,10 +263,11 @@ def test_a_resume_into_a_running_delegate_reads_as_sent(ws):
         out = toolset.sessions_action(
             "resume", name=job.name, task="and the docs", wait=True
         )
-        assert out.text.startswith(f"sent to {job.name}: and the docs")
+        assert out.text.startswith(f"sent to {job.name} (call t1): and the docs")
         assert "stopped waiting for it after" in out.text
-        call = toolset.call_table.calls()[-1]
-        assert call.summary == f"resume {job.name}: and the docs"
+        # sent into the running row: no row of its own
+        (run,) = toolset.call_table.calls()
+        assert [a.task for a in run.asks] == ["and the docs"]
     finally:
         runner.gate.set()
         toolset.sessions.close()
@@ -344,9 +344,7 @@ def test_a_cancelled_mcp_request_ends_the_wait(ws):
 
     try:
         assert anyio.run(main) < 4
-        call, run = table.calls()
-        assert call.tool == "sessions" and call.state == "done"
-        assert "the run was cancelled" in (table.output(call.id) or "")
+        (run,) = table.calls()
         assert run.child is not None and run.running
         assert helper.list()[0].status == "running"
     finally:

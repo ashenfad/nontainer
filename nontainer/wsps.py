@@ -29,10 +29,10 @@ usage: ws-ps [-a | -n N]            list this session's calls (the last 20)
        ws-ps out ID                 the result read for a call
 
 Calls are the terminal, run_python and test_app calls this session's
-tools ran, and its sessions asks that wait for an answer: t1, t2 and on.
-A killed call that runs on a fork of the session lands nothing, so
-nothing it wrote reaches the workspace. A killed wait for a delegate
-ends the wait, and the delegate goes on working."""
+tools ran, and the runs of its delegates (sessions): t1, t2 and on. A
+killed call that runs on a fork of the session lands nothing, so
+nothing it wrote reaches the workspace. A killed delegate's run stops,
+and its answer is discarded."""
 
 #: How many calls a bare ``ws-ps`` lists.
 DEFAULT_LIMIT = 20
@@ -162,8 +162,6 @@ def _kill(table: CallTable, args: list[str], me: str | None) -> tuple[str, int]:
                     f"{call_id}: stopping {call.child}'s run; its answer will be "
                     "discarded, and its branch is left as it is"
                 )
-            elif call.tool == "sessions":
-                said = f"{call_id}: stopping the wait; the delegate goes on working"
             else:
                 said = f"{call_id}: stopping; what it changed will not be applied"
             lines.append(said)

@@ -30,7 +30,7 @@ sessions.ask(task, *, name=None, paths=None, inherit=None,
              runner=None) -> Job | Answer
 sessions.list() -> list[Job]
 sessions.result(name) -> Answer      # a read; JobRunning while it runs
-sessions.cancel(name) -> Job        # the run's answer is discarded; an async run is stopped
+sessions.cancel(name) -> Job        # stops the run: its answer discarded, a note says so
 sessions.keep(name, *, kept=True) -> Job   # out of the retention sweep; kept=False puts it back
 sessions.base(name) -> str | None    # the commit it was forked from
 sessions.sweep(idle, *, min_age=3600, spare=()) -> list[str]   # the branches it took
@@ -242,8 +242,10 @@ has not heard yet is left alone when the job goes on: nothing is folded
 into a later answer, and nothing waits on a read. The parent cannot
 tell whether its ask reached a run, just missed one, or found it
 answered, and whichever it was, the answers it has not seen are in its
-inbox. `list()` and `result()` show the job's latest run. Cancelling a
-run discards that run's answer, and an earlier run's note stays.
+inbox. `list()` and `result()` show the job's latest run, and
+`Job.call` names its row, the id `ws-ps` lists and `ws-ps kill` takes.
+Cancelling a run discards that run's answer, and an earlier run's note
+stays.
 
 `Job.asks` keeps the follow-ups sent to the latest run, and those
 carried into it, in the order they were recorded, each with what became
@@ -307,8 +309,11 @@ under its run's row id in the call table (`call-<id>.<owner>`, with
 `note.call` the row's id). Delivery is then the inbox's: a tool result
 drains it (mid-turn rather than on the next turn), a woken turn opens
 with it (`turn.opening()`), and the turn's end settles it. A failure
-and an orphan's report (below) arrive the same way; a cancelled run's
-answer is discarded and puts no note. To hear an answer land outside a turn, wait on the inbox
+and an orphan's report (below) arrive the same way, and so does a
+stopped run's, once it has ended: its answer is discarded, and the note
+says it was stopped and names the asks it leaves unanswered (status
+`failed`, provenance `{"killed": True, ...}`), which is also what
+`result` reads for it. To hear an answer land outside a turn, wait on the inbox
 (`inbox.wait()`, `await inbox.await_pending()`).
 
 `result(name)` is a read: it changes nothing, the note included. The
@@ -455,6 +460,25 @@ is the child's branch, exactly as the delegate left it
 (`store.sessions()` lists it, `ws-git diff <branch>` reads it). A
 toolset given a built helper shares its table (`helper.calls`), so
 `ws-ps` lists the runs beside the calls.
+
+<a id="stopping-a-run"></a>
+**A run stops as a call does.** An ask made in a turn records the
+turn's scope and run on its row (`Call.scope`, `Call.run`), and a child
+records the run that first asked for it (`Child.run`). So the stops
+that reach calls reach runs: `ws-ps kill <id>`, the stop of the turn
+that asked (`table.cancel(scopes=[turn.scope])`, which a turn that ends
+cancelled or interrupted makes itself), and `cancel(name)` each stop
+the run as `cancel` does, and a note tells the agent. An ask on its
+way when its turn stopped starts nothing (`ScopeClosed`; the toolset
+answers "not run"), and a run an earlier turn asked for is in another
+scope and goes on. A wait on the run ends with it.
+
+A quiet cancel (`table.cancel(runs=[...], quiet=True)`, what an edit
+that cuts turns from the conversation runs) stops those turns' runs
+without a note, takes back a finished one's note while it is pending,
+and unsays a child one of them first asked for (`Child.unsaid`):
+`list()` leaves it out until a resume says it again. A child asked for
+in an earlier turn stays, even when the cut turn resumed it.
 
 `calls=store.calls(ws.session)` keeps the table in the store instead,
 beside its branches and outside every one, like a [shared

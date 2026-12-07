@@ -15,7 +15,7 @@ import threading
 import time
 
 import pytest
-from delegate_notes import answers, ghost, latest
+from delegate_notes import answers, ghost, heard, latest
 
 from nontainer import SessionsError, Store
 from nontainer.inbox import Inbox
@@ -312,17 +312,19 @@ def test_a_cancel_leaves_an_earlier_answer_to_its_own_note(parent, store):
         cancelled = sessions.cancel(job.name)
         assert cancelled.status == "cancelled"
         assert asks(cancelled) == [("and a title", "unanswered")]
-        with pytest.raises(SessionsError, match="cancelled"):
-            sessions.result(job.name)
-        [note] = inbox.pending()
+        assert sessions.result(job.name).provenance["killed"]
+        [note] = inbox.pending()  # the stopped run is told once it ends
         assert note.answer is not None and note.answer.text == "did the report"
         assert "(answer discarded)" in run_action(sessions, "list")
 
         runner.gate.set()  # the cancelled run returns, and lands nothing
         _idle(sessions)
-        with pytest.raises(SessionsError, match="cancelled"):
-            sessions.result(job.name)
-        assert [n.answer.text for n in inbox.pending()] == ["did the report"]
+        assert sessions.result(job.name).provenance["killed"]
+        assert heard(sessions, at_least=2) == [job.name, job.name]
+        earlier, stopped = inbox.pending()
+        assert earlier.answer.text == "did the report"
+        assert "was stopped before it answered" in stopped.answer.text
+        assert "and a title" in stopped.answer.text
     assert [r.state for r in runs(sessions, job.name)] == ["done", "killed"]
 
 
@@ -341,7 +343,7 @@ def test_the_cancel_action_leaves_the_earlier_answer_in_its_note(parent, store):
         runner.gate.set()
 
 
-def test_a_cancel_with_nothing_unheard_discards_as_before(parent, store):
+def test_a_cancel_with_nothing_unheard_answers_as_stopped(parent, store):
     runner = Runner(store)
     runner.gate = threading.Event()
     with Sessions(parent, runner, inbox=Inbox()) as sessions:
@@ -352,8 +354,8 @@ def test_a_cancel_with_nothing_unheard_discards_as_before(parent, store):
         deadline = time.time() + 5
         while sessions._busy and time.time() < deadline:
             time.sleep(0.01)
-        with pytest.raises(SessionsError, match="discarded"):
-            sessions.result(job.name)
+        stopped = sessions.result(job.name)
+        assert stopped.status == "failed" and stopped.provenance["killed"]
 
 
 def test_an_orphan_leaves_its_asks_unanswered_and_says_so(store, parent):
@@ -534,16 +536,18 @@ def test_a_cancel_between_carrying_and_starting_starts_nothing(
         assert fired, "the cancel never fired"
         _idle(sessions)
         final = sessions.list()[0]
-        with pytest.raises(SessionsError, match="cancelled"):
-            sessions.result(job.name)
+        assert sessions.result(job.name).provenance["killed"]
         first, second = runs(sessions, job.name)
-    heard = [str(a) for _, a in answers(sessions)]
+        heard(sessions, at_least=2)
+    told = [str(a) for _, a in answers(sessions)]
     assert runner.tasks == ["the report"]
     assert final.status == "cancelled" and second.state == "killed"
     # the run carrying it was cancelled, so nothing answered it
     assert asks(first) == [("also the date", "carried")]
     assert asks(final) == [("also the date", "unanswered")]
-    assert heard == ["did the report"]
+    assert told[0] == "did the report"
+    assert "was stopped before it answered" in told[1]
+    assert "also the date" in told[1]
 
 
 def test_an_async_cancel_between_carrying_and_starting_starts_nothing(
@@ -562,10 +566,10 @@ def test_an_async_cancel_between_carrying_and_starting_starts_nothing(
             await sessions.aask("also the date", resume=job.name)
             fired = _cancel_in_carry_window(monkeypatch)
             inner.gate.set()
-            with pytest.raises(SessionsError, match="cancelled"):
-                await asyncio.wait_for(
-                    asyncio.to_thread(sessions._wait_job, job.name), 10
-                )
+            stopped = await asyncio.wait_for(
+                asyncio.to_thread(sessions._wait_job, job.name), 10
+            )
+            assert stopped.provenance["killed"]
             await asyncio.to_thread(_idle, sessions)
             return fired, sessions.list()[0]
         finally:
@@ -657,11 +661,13 @@ def test_a_resume_of_an_orphan_leaves_its_report_to_its_note(store, parent):
         said = run_action(helper, "cancel", name=name)
         runner.gate.set()
         _idle(helper)
-        [note] = inbox.pending()
+        heard(helper, at_least=2)
+        orphaned, stopped = inbox.pending()
     finally:
         helper.close()
     assert "will be discarded" in said
-    assert "stopped without answering" in note.answer.text
+    assert "stopped without answering" in orphaned.answer.text
+    assert "was stopped before it answered" in stopped.answer.text
 
 
 def test_landing_settles_the_notes_its_run_read(parent, store):

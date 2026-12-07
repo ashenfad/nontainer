@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`inbox.put(if_absent=True)` keeps whichever note under an id came first**, for two producers telling of one thing; `Note.call` names the call-table row a note tells of.
 - **`CallTable.cancel(scopes=, runs=)` stops a turn's calls and refuses any it starts later** (`ScopeClosed`, `NOT_RUN`): each turn attempt has a scope (`Turn.scope`) its calls record with its run (`Call.scope`, `Call.run`), and a turn that ends cancelled or interrupted closes its own.
 - **`cancel(quiet=True)` unsays a cut turn's calls**: a running one is killed without a note, a finished one's pending note is withdrawn, and the row is marked `Call.quiet`.
+- **A quiet cancel also unsays the delegates a cut run asked for**: `Child.run` records the run that first asked, and `Child.unsaid` keeps the child out of `list()` until a resume; `Job.call` names a job's latest row.
 
 ### Changed
 - **Breaking: `ws.runtime.interrupt()` no longer reaches a call running on a fork**, which may be an earlier turn's, left running in the background; `CallTable.kill` stops it, and `drain()` still reaches it.
@@ -22,7 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A sweep measures idleness from a job's last ask, keep or run**, not from when its answer was last read.
 - **Breaking: a delegate's runs are rows in the call table, and the delegate ledger is gone**: `Sessions(calls=)` replaces `ledger=`, `beat_every` and `orphan_after` (now the table's, `store.calls(session, ...)`), and `helper.calls` replaces `helper.ledger`; a toolset given a built helper shares its table, so `ws-ps` lists the runs.
 - **Breaking: each run of a delegate answers in its own note**, under its row's id (`call-<id>.<owner>`): a resume no longer folds an unheard answer into the next, a cancel discards only the stopped run's answer, and `Job.answer_kept` is gone.
-- **Storage: the delegate ledger (`nontainer.ledger`, `store.ledger()`) is gone**; call rows gain a delegate run's fields (`child`, `child_run`, `task`, `asks`, `answered`, `ref`, `changed`, `uncommitted`) and the table a `Child` record per delegate.
+- **Breaking: `ws-ps kill` and a turn's stop reach a delegate's run**, as they reach any call: a `wait=true` ask waits on the run's own row, and an ask made after its turn stopped starts nothing.
+- **Breaking: a stopped delegate run is told in a note, and `result()` reads its answer as failed** (provenance `killed`) instead of raising.
+- **Storage: the delegate ledger (`nontainer.ledger`, `store.ledger()`) is gone**; call rows gain a delegate run's fields (`child`, `child_run`, `task`, `asks`, `answered`, `ref`, `changed`, `uncommitted`) and the table a `Child` record per delegate, with `run` and `unsaid`.
 
 ## 0.20.0 - 2026-12-06
 

@@ -297,6 +297,8 @@ def test_two_helpers_resuming_one_child_at_once_start_one_run(helpers, store):
 
 
 def test_a_cancel_from_another_helper_discards_the_answer(helpers, store):
+    """The run's own helper ends its row, and its answer reads as a
+    stopped run's from either helper."""
     slow = Gated(store, "unwanted", gated=True)
     first = helpers(slow)
     job = first.ask("one")
@@ -309,8 +311,8 @@ def test_a_cancel_from_another_helper_discards_the_answer(helpers, store):
         second.ask("again", resume=job.name)
     slow.go.set()
     first.close()
-    with pytest.raises(SessionsError, match="cancelled"):
-        second.result(job.name)
+    stopped = second.result(job.name)
+    assert stopped.provenance["killed"] and "unwanted" not in stopped.text
     assert str(second.ask("again", resume=job.name, wait=True)) == "again"
 
 

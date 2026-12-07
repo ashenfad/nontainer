@@ -889,6 +889,8 @@ def test_a_child_and_its_runs_survive_the_shared_encoding(store):
         origin=("main~1", "abc"),
         pinned=True,
         touched=3.0,
+        run="r1",
+        unsaid=True,
     )
     row = _delegate_row(
         "t1",

@@ -18,7 +18,13 @@ if TYPE_CHECKING:
     from .calltable import Call
     from .protocol import Ask
 
-__all__ = ["leave_unanswered", "orphan_answer", "render_answer", "unanswered_text"]
+__all__ = [
+    "killed_answer",
+    "leave_unanswered",
+    "orphan_answer",
+    "render_answer",
+    "unanswered_text",
+]
 
 
 def render_answer(answer: Answer) -> str:
@@ -31,11 +37,18 @@ def render_answer(answer: Answer) -> str:
     parent decides, in the terminal.
     """
     name = answer.branch or "the delegate"
-    if answer.provenance.get("orphaned"):
+    ended = (
+        "orphaned"
+        if answer.provenance.get("orphaned")
+        else "stopped"
+        if answer.provenance.get("killed")
+        else None
+    )
+    if ended is not None:
         # No run finished, so nothing was landed or described: the
         # branch is as the run left it, and resuming continues it.
         return (
-            f"{answer.text.rstrip()}\n\n-- {name} orphaned\n"
+            f"{answer.text.rstrip()}\n\n-- {name} {ended}\n"
             f"next: ws-git diff {name} --stat (what it got done), then "
             f'sessions ask with resume="{name}" to have it carry on, or '
             "ask afresh"
@@ -99,6 +112,26 @@ def orphan_answer(call: Call) -> Answer:
         status="failed",
         branch=name,
         provenance={"orphaned": True, "started": call.started},
+    )
+
+
+def killed_answer(call: Call) -> Answer:
+    """What the parent reads for a delegate's run ``call`` that was
+    stopped (a cancel, ``ws-ps kill``, a stop of the turn that asked for
+    it) before it answered: whatever it would have answered is
+    discarded."""
+    name = call.child or ""
+    asks, _ = leave_unanswered(call.asks, call.child_run or "")
+    unanswered = [ask for ask in asks if ask.state == "unanswered"]
+    return Answer(
+        text=(
+            f"{name} was stopped before it answered, so its answer is "
+            "discarded. Its branch holds whatever it did by then."
+            + unanswered_text(unanswered)
+        ),
+        status="failed",
+        branch=name,
+        provenance={"killed": True, "started": call.started},
     )
 
 

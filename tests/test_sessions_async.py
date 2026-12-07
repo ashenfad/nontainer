@@ -200,7 +200,9 @@ def test_cancel_stops_an_async_run_and_frees_the_branch(parent, store):
                 await asyncio.sleep(0.01)
             assert runner.stopped == ["api.py"]
             assert sessions.list()[0].status == "cancelled"
-            assert await aheard(sessions, timeout=0.2) == []
+            assert await aheard(sessions) == [job.name]
+            [(_, stopped)] = answers(sessions)
+            assert stopped.provenance["killed"]
             # the branch is free again for the child's next task
             runner.gate = None
             answer = await resume_when_free(sessions, job.name, "export.py")
@@ -225,7 +227,12 @@ def test_a_cancel_before_the_run_starts_frees_its_branch(parent, store):
             # A run gives its slot back when its runner returns and lands
             # its answer a moment later on a thread, so with one slot the
             # c.py run can end before a.py's answer is recorded.
-            assert await aheard(sessions, timeout=5) == [first.name]
+            assert sorted(await aheard(sessions, at_least=2)) == sorted(
+                [first.name, second.name]
+            )
+            told = dict(answers(sessions))
+            assert told[first.name].text == "did a.py"
+            assert told[second.name].provenance["killed"]
             assert sessions.result(first.name).text == "did a.py"
         finally:
             await sessions.aclose()
@@ -316,8 +323,12 @@ def test_a_cancel_stops_the_run_a_resume_just_started(parent, store, monkeypatch
             answer = await resume_when_free(sessions, first.name, "notes.md")
             assert answer.text == "did notes.md"
             # api.py's answer is its own note, which the cancel of the run
-            # after it left alone
-            assert [str(a) for _, a in answers(sessions)] == ["did api.py"]
+            # after it left alone; the stopped run is told in a note of
+            # its own
+            await aheard(sessions, at_least=2)
+            told = [str(a) for _, a in answers(sessions)]
+            assert told[0] == "did api.py"
+            assert "was stopped before it answered" in told[1]
         finally:
             # bounded: a run the cancel missed would hold aclose forever
             await asyncio.wait_for(sessions.aclose(), 5)
