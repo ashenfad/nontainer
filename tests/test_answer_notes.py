@@ -14,7 +14,7 @@ import threading
 import time
 
 import pytest
-from delegate_notes import age, answered, latest
+from delegate_notes import age, answered, heard, latest
 
 from nontainer import SessionsError, Store
 from nontainer.calltable import note_id
@@ -59,6 +59,9 @@ class Echo:
 
 
 def landed(helper, name, timeout=10):
+    """Wait for job ``name`` to stop running. Its answer is recorded
+    before its note is put, so a test reading the note waits for that
+    too (``heard``)."""
     deadline = time.time() + timeout
     while time.time() < deadline:
         job = next(j for j in helper.list() if j.name == name)
@@ -78,6 +81,7 @@ def helper(store, parent):
 def test_an_answer_lands_as_a_mechanism_note(helper):
     job = helper.ask("polish")
     landed(helper, job.name)
+    heard(helper)  # recorded first, noted second
     [note] = helper.inbox.pending()
     assert note.kind == "mechanism" and note.label == f"delegate {job.name}"
     assert note.call == job.call and str(note.answer) == "did polish"
@@ -111,8 +115,19 @@ def test_the_result_verb_withdraws_the_note_so_it_is_not_delivered_too(helper):
 def test_result_is_a_read_and_leaves_the_note(helper):
     job = helper.ask("polish")
     landed(helper, job.name)
+    heard(helper)
     assert str(helper.result(job.name)) == "did polish"
     assert answered(helper) == [job.name]
+
+
+def test_a_host_collects_an_answer_and_takes_back_its_note(helper):
+    """A host that hands an answer on itself collects it: the note
+    still pending is taken back, so the model never reads it too."""
+    job = helper.ask("polish")
+    landed(helper, job.name)
+    assert str(helper.collect(job.name)) == "did polish"
+    assert helper.inbox.pending() == []
+    assert helper._outstanding() == []
 
 
 def test_the_result_verb_leaves_a_note_already_delivered(helper):
@@ -163,7 +178,7 @@ def test_the_result_verb_before_the_note_is_put_keeps_it_from_being_put(
         if not hooked:  # the run's own put, before it goes in
             hooked.append(True)
             name = self._rows().calls[row_id].child
-            collected.append(str(self._collect(name)))
+            collected.append(str(self.collect(name)))
         return post(self, row_id)
 
     monkeypatch.setattr(Sessions, "_post", posting)
@@ -207,9 +222,11 @@ def test_a_resume_leaves_the_earlier_answers_note(helper):
     takes nothing back, so both answers reach the parent."""
     job = helper.ask("first")
     landed(helper, job.name)
+    heard(helper)
     [old] = helper.inbox.pending()
     helper.ask("second", resume=job.name, wait=False)
     landed(helper, job.name)
+    heard(helper, at_least=2)
     first, second = helper.inbox.pending()
     assert first.id == old.id and str(first.answer) == "did first"
     assert second.id != old.id and str(second.answer) == "did second"

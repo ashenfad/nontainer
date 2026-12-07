@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+- **`Sessions.collect(name)` reads an answer and takes back its pending note**, for a host that hands a delegate's answer on itself; the agent's `sessions result` and an ask that waited collect this way.
+
 ## 0.21.0 - 2026-12-07
 
 ### Added
