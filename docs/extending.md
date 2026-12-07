@@ -715,6 +715,17 @@ through `until_settled`. A delegate is held until a `delegate_answers`
 event releases it and waits for its answer, so where the answer lands
 is fixed by the script.
 
+Stops and edits reach delegates through the call table. A turn that
+ends cancelled stops the calls and delegates it started, on the table
+attached to its workspace: a harness that builds a `Toolset` with its
+helper has that done for it, and one that asks through the helper
+directly calls `helper.calls.attach(ws)`. A `checkout` act plays a
+host's edit. The runner unsays the turns it cuts, a quiet
+`CallTable.cancel(runs=...)` by the run ids their `RunStarted` events
+named, so a harness's rows must carry the run id it streams. A delegate
+the first stopped comes back `killed`, and one the second took back
+`unsaid` (`DelegateExp.status`).
+
 The agno adapter's harness is
 `nontainer.adapters.agno_conformance.AgnoHarness`. It opens a turn
 around each run and ends it with `nontainer.adapters.agno.finish_turn`,

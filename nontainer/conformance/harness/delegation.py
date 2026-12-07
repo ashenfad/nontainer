@@ -12,6 +12,10 @@ of its own, until nothing it waits on is outstanding
 - A note left in a delegate's inbox after its last tool call is read,
   in a woken turn, before it answers.
 - A delegate's runner returns with its work committed (checked always).
+- A cancelled turn stops the delegates it asked, and only those; the
+  asker is told, in a note, that a stopped one never answered.
+- A checkout that cuts turns unsays the delegates they asked: no note
+  comes back from them, and a note already waiting is withdrawn.
 
 Delegates start held, and a ``delegate_answers`` event releases one and
 waits for its answer, so where an answer lands is fixed by the script.
@@ -28,6 +32,8 @@ from ..corpus import (
     Turn,
     TurnExp,
     asks,
+    cancel,
+    checkout,
     delegate,
     delegate_answers,
     queue_note,
@@ -164,6 +170,103 @@ SCENARIOS = (
         expect=Expect(
             turns=(TurnExp(status="completed", events=(*ASKED, *DELIVERED, *ENDS)),),
             delegates={"scout": DelegateExp(mentions=("dated today",), wakes=1)},
+        ),
+    ),
+    Scenario(
+        name="a-cancel-stops-the-turns-own-delegates",
+        summary=(
+            "A cancelled turn stops the delegates it asked, and only those: "
+            "one asked in an earlier turn goes on and answers. The stopped "
+            "one's answer is never delivered; its asker is told instead, in "
+            "a note, that it stopped before it answered. A harness passes "
+            "only if ending the turn cancelled closes the turn's scope on "
+            "the call table its sessions helper records delegates in."
+        ),
+        tiers=(5,),
+        needs=("delegation",),
+        delegates={
+            "survey": delegate(says("the repo has 3 modules")),
+            "scout": delegate(says("the rates are 4 and 7")),
+        },
+        acts=(
+            turn("Survey the repo.", asks("survey", "survey the repo"), says("asked")),
+            turn(
+                "Find the rates.",
+                asks("scout", "find the rates"),
+                cancel(),
+                says("never reached"),
+            ),
+            turn(
+                "Go on.",
+                delegate_answers("survey"),
+                delegate_answers("scout"),
+                writes(A, "a"),
+                says("done"),
+            ),
+        ),
+        expect=Expect(
+            turns=(
+                TurnExp(status="completed", events=(*ASKED, *ENDS)),
+                TurnExp(status="cancelled", events=(*ASKED, "RunEnded:cancelled")),
+                TurnExp(status="completed", events=("RunStarted", *DELIVERED, *ENDS)),
+            ),
+            files={A: "a"},
+            inbox=InboxExp(pending=0, delivered=0),
+            delegates={
+                "survey": DelegateExp(mentions=("3 modules",)),
+                "scout": DelegateExp(
+                    status="killed", mentions=("stopped before it answered",)
+                ),
+            },
+        ),
+    ),
+    Scenario(
+        name="a-checkout-unsays-the-delegates-of-the-turns-it-cuts",
+        summary=(
+            "A checkout back to an earlier turn cuts the turns after it and "
+            "unsays the delegates they asked. One that answered is never "
+            "told of: its note, still waiting, is withdrawn before the next "
+            "turn's tool result would deliver it. One still running puts no "
+            "note when it ends. A harness passes only if the delegates' rows "
+            "carry the run id its RunStarted named."
+        ),
+        tiers=(5,),
+        needs=("delegation",),
+        delegates={
+            "scout": delegate(says("the rates are 4 and 7")),
+            "survey": delegate(says("the repo has 3 modules")),
+        },
+        acts=(
+            turn("Write a.", writes(A, "a"), says("wrote a")),
+            turn(
+                "Find the rates and survey the repo.",
+                asks("scout", "find the rates"),
+                asks("survey", "survey the repo"),
+                delegate_answers("scout"),
+                says("asked both"),
+            ),
+            checkout(1),
+            turn("Write b.", writes(B, "b"), says("wrote b")),
+        ),
+        expect=Expect(
+            turns=(
+                TurnExp(
+                    status="completed",
+                    events=("RunStarted", "ToolStarted", "ToolEnded", *ENDS),
+                ),
+                TurnExp(status="completed", events=(*ASKED, *ASKED[1:], *ENDS)),
+                TurnExp(
+                    status="completed",
+                    events=("RunStarted", "ToolStarted", "ToolEnded", *ENDS),
+                ),
+            ),
+            files={A: "a", B: "b"},
+            runs=(RunExp(tool_results=1), RunExp(tool_results=1)),
+            inbox=InboxExp(pending=0, delivered=0),
+            delegates={
+                "scout": DelegateExp(status="unsaid"),
+                "survey": DelegateExp(status="unsaid"),
+            },
         ),
     ),
 )

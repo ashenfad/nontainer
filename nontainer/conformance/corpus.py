@@ -171,7 +171,15 @@ class Turn:
 @dataclass(frozen=True, kw_only=True)
 class Checkout:
     """Check out the commit the ``after_turn``-th turn (counting from 1)
-    ended on: the files and the conversation as they stood then."""
+    ended on: the files and the conversation as they stood then.
+
+    The turns after it are cut, as a host's edit cuts them, and the
+    runner (the host here) first unsays them: a quiet cancel of their
+    runs on the session's call table (``CallTable.cancel(runs=...,
+    quiet=True)``), by the run ids their ``RunStarted`` events named,
+    leaving out any a kept turn also ran under (a resume continues a
+    run in place). A call or delegate they started is stopped without
+    a note, and a note one left pending is withdrawn."""
 
     kind: Literal["checkout"] = "checkout"
     after_turn: int
@@ -261,9 +269,17 @@ class DelegateExp:
     """One delegate, by the name it was asked under: how its answer
     came back (its ``status``, and words its text must hold), and how
     its turns ended: the woken turns it took (``None``: unchecked) and
-    the delegates of its own it answered without hearing from."""
+    the delegates of its own it answered without hearing from.
 
-    status: Literal["answered", "declined", "capped", "failed"] = "answered"
+    ``killed`` is a delegate a stop reached (a kill of its row, or the
+    stop of the turn that asked); its asker was told, in a note, that
+    it stopped before it answered. ``unsaid`` is one asked in a turn a
+    checkout cut: no answer came back, and its helper no longer lists
+    it."""
+
+    status: Literal["answered", "declined", "capped", "failed", "killed", "unsaid"] = (
+        "answered"
+    )
     mentions: tuple[str, ...] = ()
     wakes: int | None = None
     unread: tuple[str, ...] = ()

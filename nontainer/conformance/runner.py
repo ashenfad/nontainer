@@ -218,7 +218,8 @@ class Observed:
 @dataclass(frozen=True)
 class DelegateView:
     """One delegate as the scenario saw it: the answer its asker got
-    (``status`` empty when none came), how many woken turns it took, the
+    (``status`` empty when none came, ``unsaid`` for one a checkout's
+    cut took back), how many woken turns it took, the
     delegates of its own it answered without hearing from (by the names
     they were asked under), whether it left writes uncommitted when
     its runner returned, and how many steps of its script it left
@@ -314,6 +315,7 @@ def run(scenario: Scenario, harness: Harness) -> Observed:
         start = ws.head
         holder["session"] = open_session(ws)
         turns: list[tuple[TurnEvent, ...]] = []
+        run_ids: list[str | None] = []
         sent: list[tuple[Sent, ...] | None] = []
         unused: list[int] = []
         ended_at: list[str] = []
@@ -326,6 +328,9 @@ def run(scenario: Scenario, harness: Harness) -> Observed:
                 clock.load(act.steps)
                 events = session.resume() if act.resume else session.turn(act.prompt)
                 turns.append(tuple(events))
+                run_ids.append(
+                    next((e.run_id for e in events if isinstance(e, RunStarted)), None)
+                )
                 sent.append(clock.sent)
                 unused.append(clock.unused)
                 ended_at.append(ws.head)
@@ -336,6 +341,7 @@ def run(scenario: Scenario, harness: Harness) -> Observed:
                 )
                 in_force.append(recorded[-1].summary if recorded else None)
             elif isinstance(act, Checkout):
+                _unsay(ws, holder.get("helper"), run_ids, act.after_turn)
                 ws.checkout(ended_at[act.after_turn - 1])
             elif isinstance(act, Fork):
                 child = ws.fork(act.name, inherit=act.inherit)
@@ -386,6 +392,21 @@ def run(scenario: Scenario, harness: Harness) -> Observed:
         finally:
             ws.close()
             store.close()
+
+
+def _unsay(
+    ws: Workspace, helper: Any, run_ids: Sequence[str | None], after_turn: int
+) -> None:
+    """Unsay the turns after the ``after_turn``-th, as a host's edit
+    that cuts them does: a quiet cancel of their runs on the session's
+    call table, the ``sessions`` helper's when there is one. A run a
+    kept turn also ran under (a resume continues one in place) is not
+    cut."""
+    kept = set(run_ids[:after_turn])
+    cut = {r for r in run_ids[after_turn:] if r is not None and r not in kept}
+    table = helper.calls if helper is not None else ws._call_table
+    if cut and table is not None:
+        table.cancel(runs=sorted(cut), quiet=True)
 
 
 def _folded(
