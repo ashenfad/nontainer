@@ -33,6 +33,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`ws-ps` leaves out quiet rows and says how long another process's call has gone without a beat.**
 - **Storage: the delegate ledger (`nontainer.ledger`, `store.ledger()`) is gone**; call rows gain a delegate run's fields (`child`, `child_run`, `task`, `asks`, `answered`, `ref`, `changed`, `uncommitted`) and the table a `Child` record per delegate, with `run`, `scope` and `unsaid`.
 
+### Fixed
+- **Closing a workspace waits for a forked call's row to record how it ended**, not only for its change to land, so a close that takes the store down no longer races that record.
+
 ## 0.20.0 - 2026-12-06
 
 ### Added

@@ -461,6 +461,11 @@ def test_closing_the_session_waits_for_a_running_forked_call_to_land(store):
     t.start()
     _wait_running(ws)
     ws.close()
+    # The close waited for the landing and for the row to record the
+    # call's end; the thread has only its return left.
+    (call,) = toolset.call_table.calls()
+    assert call.state == "done" and not call.error
+    t.join(10)
     assert not t.is_alive()
     with store.open("s") as again:
         assert again.files.read("/workspace/late.txt") == b"x"
