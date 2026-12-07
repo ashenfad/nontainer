@@ -18,18 +18,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking: reading a call table changes nothing**: `calls()`, `get()`, `output()` and `ws-ps` no longer mark a dead process's calls lost, which `CallTable.reconcile()` does, run on a start, kill, wait, sweep and the watcher's beat.
 - **Breaking: a turn that ends cancelled or interrupted stops the calls it started**, detached ones included, and refuses any still on their way; calls of earlier turns run on.
 - **Breaking: the agent hears of a call once, in a note put before its row ends**: a detached call's end and a lost call's loss share the id `call-<id>.<owner>` (`calltable.note_id`), and a reconcile puts the note when a detached call's own put failed (`Call.detached`, `Call.noted`).
-- **Breaking: a delegate's answer comes back only as a note, so `Sessions` needs an inbox**: `take()`, `wait()`, `await_ready()`, `answers()`, `outstanding()`, `on_answer` and `answer_notes` are gone, and so is `Wake.next(answers_waiting=)`; wait on the inbox instead. A `Toolset` built from a runner needs `inbox=`, and an MCP server gives its helper one of its own.
-- **Breaking: `Sessions.result()` is a read**: it no longer withdraws the answer's note or touches the job; the agent's `sessions result` still takes a pending note back.
-- **A sweep measures idleness from a job's last ask, pin or run**, not from when its answer was last read.
 - **Breaking: a delegate's runs are rows in the call table, and the delegate ledger is gone**: `Sessions(calls=)` replaces `ledger=`, `beat_every` and `orphan_after` (now the table's, `store.calls(session, ...)`), and `helper.calls` replaces `helper.ledger`; a toolset given a built helper shares its table, so `ws-ps` lists the runs.
+- **Breaking: a delegate's answer comes back only as a note, so `Sessions` needs an inbox**: `take()`, `wait()`, `await_ready()`, `answers()`, `outstanding()`, `on_answer` and `answer_notes` are gone, and so is `Wake.next(answers_waiting=)`; wait on the inbox instead. A `Toolset` built from a runner needs `inbox=`, and an MCP server gives its helper one of its own.
 - **Breaking: each run of a delegate answers in its own note**, under its row's id (`call-<id>.<owner>`): a resume no longer folds an unheard answer into the next, a cancel discards only the stopped run's answer, and `Job.answer_kept` is gone.
+- **Breaking: `Sessions.result()` is a read**: it no longer withdraws the answer's note or touches the job; the agent's `sessions result` still takes a pending note back.
+- **Breaking: `Sessions.list()` and `sessions list` are reads**: a dead process's run lists as running until `CallTable.reconcile()` marks it lost.
 - **Breaking: `ws-ps kill` and a turn's stop reach a delegate's run**, as they reach any call: a `wait=true` ask waits on the run's own row, and an ask made after its turn stopped starts nothing.
 - **Breaking: a stopped delegate run is told in a note, and `result()` reads its answer as failed** (provenance `killed`) instead of raising.
 - **Breaking: calls and delegates share one vocabulary**: the call state `kept` is `held` (`Landing.held`), and a job's `cancelled` and `orphaned` are `killed` and `lost` (provenance `{"lost": True}`, `answers.lost_answer`).
 - **Breaking: `Sessions.keep(kept=)` is `Sessions.pin(pinned=)`**, with `sessions pin` for the agent and `Job.pinned`, over the new `CallTable.pin`, `children()` and `child()`.
 - **Breaking: `Note.job` is gone**: a delegate's note names its run's row in `Note.call`, as any call's does, and `note.answer.branch` names the child.
 - **Breaking: one `CallTable.sweep(idle=, spare=, min_age=)` retires what calls and delegates leave behind**: held and lost calls' scratch sessions and idle, unpinned delegates' branches; `Sessions.sweep` and `sweep(older_than=)` are gone, and `spare` takes full session names.
-- **Breaking: `Sessions.list()` and `sessions list` are reads**: a dead process's run lists as running until `CallTable.reconcile()` marks it lost.
+- **A sweep measures idleness from a job's last ask, pin or run**, not from when its answer was last read, and the `sessions` description says so.
 - **`ws-ps` leaves out quiet rows and says how long another process's call has gone without a beat.**
 - **Storage: the delegate ledger (`nontainer.ledger`, `store.ledger()`) is gone**; call rows gain a delegate run's fields (`child`, `child_run`, `task`, `asks`, `answered`, `ref`, `changed`, `uncommitted`) and the table a `Child` record per delegate, with `run`, `scope` and `unsaid`.
 

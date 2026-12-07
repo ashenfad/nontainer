@@ -53,9 +53,11 @@ inbox = Inbox(*, frame=None, on_delivered=None, settled_ttl=SETTLED_TTL, store=N
               beat_every=30, orphan_after=300,   # leases on deliveries (below)
               max_hold=MAX_HOLD)         # longest a delivery goes without progress
 inbox = Inbox.shared(kv, name, *, frame=None, ...)  # Inbox(store=KvInboxStore(kv, name))
-note = inbox.put(text, *, id=None, kind="principal", label="", job=None, answer=None,
-                 images=())                # id=: a retry returns the note already there
-inbox.deliver_now(text, *, kind=..., label=..., job=None, answer=None,
+note = inbox.put(text, *, id=None, kind="principal", label="", call=None, answer=None,
+                 images=(), if_absent=False)
+                                           # id=: a retry returns the note already there;
+                                           # if_absent: whichever note came first stands
+inbox.deliver_now(text, *, kind=..., label=..., call=None, answer=None,
                   attempt=None) -> Note    # minted delivered: what a turn source adds
 inbox.pending() -> list[Note]              # queued, in arrival order
 inbox.withdraw(note_id) -> bool            # False once it is on its way, or unknown
@@ -78,8 +80,9 @@ inbox.on_delivered = lambda notes: ...     # awaited by adeliver / aopening if a
 inbox.name -> str | None                   # a shared store's name for it
 inbox.store -> InboxStore
 
-Note(id, text, kind="principal", label="", created=0.0, job=None, answer=None,
-     images=())                            # images: NoteImage(png, label="") each
+Note(id, text, kind="principal", label="", created=0.0, call=None, answer=None,
+     images=())                            # call: the call-table row it tells of;
+                                           # images: NoteImage(png, label="") each
 render(notes, *, frame=None, vision=True, marked=True) -> str
                                            # each framed note; marked: MARK before
                                            # and a trailer after; "" for none
@@ -191,7 +194,11 @@ counts as stuck. `max_hold=None` lifts it.
 **Ids.** `put(id=...)` names the note, so a producer that retries
 after losing the acknowledgment gets the note back, in whatever state
 it is in, rather than queueing it twice; the same id with a different
-text, kind, label or job raises `ValueError`. An id is 1 to
+text, kind, label, call or images raises `ValueError`. With
+`if_absent=True` an id already here returns that note whatever it says:
+for two producers telling of one thing, such as a call's end and its
+loss, which share the id `call-<id>.<owner>` so the agent hears of the
+call once. An id is 1 to
 `MAX_ID_LENGTH` (200) characters with no whitespace or control
 characters; one that is not raises `ValueError` too. A settled note
 with a producer's id is remembered for `settled_ttl` (`SETTLED_TTL`,

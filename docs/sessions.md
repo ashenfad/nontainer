@@ -429,7 +429,8 @@ Job(name, task, status, ref, started, finished, touched, changed, pinned,
 Answer(text, status, ref, branch, changed, artifacts, provenance, uncommitted)
 # status: nontainer.AnswerStatus — answered | declined | capped |
 #         failed. Fewer words than a job's: an answer exists only once
-#         the run is over, so it is never running, cancelled or expired
+#         the run is over, so it is never running or expired, and a
+#         killed or lost run's answer is failed (provenance says which)
 str(answer) == answer.text            # printing one yields prose
 repr(answer)                          # one line, never the body
 answer.changed                        # {"seed": [...], "elsewhere": [...]}
@@ -531,8 +532,8 @@ the report of its loss.
 Declining and running out of budget **resolve**: the caller reads a
 status, never catches an exception. `JobRunning`, `BranchExpired` and
 `SessionsError` are the three that do raise (not yet; swept; and no
-such job, a cancelled job's discarded answer, or an ask the helper
-refuses).
+such job, or an ask the helper refuses). A run that was stopped or
+lost reads as a failed answer saying so.
 
 ### The `sessions` tool
 
