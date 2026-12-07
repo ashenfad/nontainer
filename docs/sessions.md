@@ -30,6 +30,7 @@ sessions.ask(task, *, name=None, paths=None, inherit=None,
              runner=None) -> Job | Answer
 sessions.list() -> list[Job]         # a read; a dead process's run shows running until a reconcile
 sessions.result(name) -> Answer      # a read; JobRunning while it runs
+sessions.collect(name) -> Answer     # result(), its pending note taken back: for a caller that hands it on
 sessions.cancel(name) -> Job        # stops the run: its answer discarded, a note says so
 sessions.pin(name, *, pinned=True) -> Job  # out of the retention sweep; pinned=False puts it back
 sessions.base(name) -> str | None    # the commit it was forked from
@@ -316,10 +317,13 @@ says it was stopped and names the asks it leaves unanswered (status
 `result` reads for it. To hear an answer land outside a turn, wait on the inbox
 (`inbox.wait()`, `await inbox.await_pending()`).
 
-`result(name)` is a read: it changes nothing, the note included. The
-agent's `sessions result` and an `ask` that waited hand the answer to
-the model themselves, so they withdraw its note while it is pending;
-one already delivered is the turn's, and stays. A sweep withdraws the
+`result(name)` is a read: it changes nothing, the note included.
+`collect(name)` is for a caller that hands the answer on itself: it
+reads the answer and withdraws its note while it is pending, so the
+model doesn't read it twice; one already delivered is the turn's, and
+stays. The agent's `sessions result` and an `ask` that waited collect
+this way, and so does a host that returns a delegate's answer to the
+code that asked for it. A sweep withdraws the
 note of the answer it discards. The answer is recorded first, as its
 run's row output, and noted second, since the table and the inbox are
 two stores; a put a crash cuts off is made again by the next reconcile,

@@ -741,8 +741,8 @@ class Sessions:
         saying so.
 
         A read: it changes nothing, and the answer's note stays as it
-        is. The agent's ``sessions result`` takes the note back when it
-        is still pending, so the agent doesn't read the answer twice.
+        is. :meth:`collect` takes the note back when it is still
+        pending, for a caller that hands the answer on itself.
         """
         return self._answer(name)[2]
 
@@ -780,12 +780,15 @@ class Sessions:
             return key, row, killed_answer(row)
         return key, row, decode_answer(output)
 
-    def _collect(self, name: str) -> Answer:
-        """:meth:`result`, for a caller that hands the answer to the
-        model itself (the ``sessions result`` verb, an ask that waited):
+    def collect(self, name: str) -> Answer:
+        """:meth:`result`, for a caller that hands the answer on itself:
         the answer's note is taken back while still pending, so the
         model doesn't read it twice. One already delivered is the
-        caller's in its turn, and stays.
+        caller's in its turn, and stays. The agent's ``sessions result``
+        and an ask that waited collect this way, and so does a host
+        that runs work on a delegate and returns its answer to the code
+        that asked (a typed task run as a delegate, say). Raises as
+        :meth:`result` does.
 
         The note is the one for the run whose answer is returned, which
         a resume landing meanwhile doesn't change. It is put first, in
@@ -1760,7 +1763,7 @@ class Sessions:
             if row is None or not row.running or row.kill_requested:
                 future = self._ending(name, row)
                 if future is None:
-                    return self._collect(name)
+                    return self.collect(name)
             else:
                 with self._lock:
                     future = self._futures.get(name)
@@ -1787,7 +1790,7 @@ class Sessions:
             if row is None or not row.running or row.kill_requested:
                 future = self._ending(name, row)
                 if future is None:
-                    return self._collect(name)
+                    return self.collect(name)
             else:
                 with self._lock:
                     future = self._futures.get(name)
@@ -3269,7 +3272,7 @@ def run_action(
             if action == "result":
                 # Read here, the answer's pending note would only say it
                 # again.
-                return render_answer(sessions._collect(name))
+                return render_answer(sessions.collect(name))
             # The job's own name, not the one typed: a short name finds
             # its child, and the verbs these lines suggest take the whole
             # branch name (ws-git knows no short one).
