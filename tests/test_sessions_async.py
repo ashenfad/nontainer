@@ -232,6 +232,40 @@ def test_the_cancel_action_says_an_async_run_is_stopped(parent, store):
     asyncio.run(main())
 
 
+class Blocking:
+    """A synchronous runner that answers once ``go`` is set."""
+
+    def __init__(self):
+        self.started = threading.Event()
+        self.go = threading.Event()
+
+    def run(self, session, task, *, budget=None):
+        self.started.set()
+        assert self.go.wait(20), "the test never let the run finish"
+        return f"did {task}"
+
+
+def test_the_cancel_action_reads_the_runner_of_the_run_it_stops(parent, store):
+    """An ask can name a runner other than the helper's, and the cancel
+    reaches that one: a synchronous run a worker has begun runs on under
+    an async helper, and the agent is told so."""
+
+    async def main():
+        blocking = Blocking()
+        sessions = Sessions(parent, Writing(store), inbox=Inbox())
+        try:
+            job = await sessions.aask("api.py", runner=blocking)
+            assert await asyncio.to_thread(blocking.started.wait, 10)
+            out = run_action(sessions, "cancel", name=job.name)
+            assert "its runner can't be interrupted, so it runs on" in out
+            assert "it is stopped" not in out
+        finally:
+            blocking.go.set()
+            await sessions.aclose()
+
+    asyncio.run(main())
+
+
 def test_a_cancel_before_the_run_starts_frees_its_branch(parent, store):
     async def main():
         gate = asyncio.Event()

@@ -945,6 +945,13 @@ class Sessions:
         (:attr:`Job.asks`), and their notes taken back. An answer an
         earlier run gave stays as it is, with its note.
         """
+        return self._cancel(name)[0]
+
+    def _cancel(self, name: str) -> "tuple[Job, bool | None]":
+        """:meth:`cancel`, and whether it stops the run it caught:
+        ``True`` or ``False`` for a run here (see :meth:`_stops_locked`),
+        ``None`` when it caught none here, because the job had finished
+        or another helper on the shared table runs it."""
         self._reconcile()
 
         def stop(rows: CallRows, read: Any) -> Any:
@@ -962,10 +969,12 @@ class Sessions:
 
         with self._lock:
             key, job, row_id, unanswered = self._table.records.change(stop)
+            stops = None
             if row_id is not None:
                 self._notify_locked()
+                stops = self._stops_locked(key)
         if row_id is None:
-            return job
+            return job, None
         self._retire(key, [ask.id for ask in unanswered])
         # A run here stops now; one another process runs is asked to,
         # through the row, which is already marked.
@@ -973,7 +982,29 @@ class Sessions:
             self._table.kill(row_id)
         except KeyError:  # trimmed meanwhile: nothing left to stop
             pass
-        return job
+        return job, stops
+
+    def _stops_locked(self, name: str) -> bool | None:
+        """Whether a kill stops the run holding ``name`` in this helper,
+        judged by that run's own runner (an ask can name one other than
+        the helper's): an async run is a task the kill cancels, and a
+        run still waiting to start never starts; a synchronous run a
+        worker has begun cannot be interrupted. ``None`` when no run
+        holds ``name`` here."""
+        token = self._busy.get(name)
+        if token is None:
+            return None
+        args = self._run_args.get(token)
+        if args is None:
+            # Holding the branch but not scheduled yet: the run finds
+            # its row killed and starts nothing.
+            return True
+        if _is_async(args[0]):
+            return True
+        future = self._futures.get(name)
+        if self._future_tokens.get(name) != token or future is None:
+            return False
+        return not (future.running() or future.done())
 
     def _kill_run(self, name: str, token: int) -> None:
         """A kill reached run ``token``'s row (:meth:`cancel`, ``ws-ps
@@ -3277,21 +3308,25 @@ def run_action(
             # its child, and the verbs these lines suggest take the whole
             # branch name (ws-git knows no short one).
             if action == "cancel":
-                job = sessions.cancel(name)
+                job, stops = sessions._cancel(name)
                 if job.status != "killed":
                     return (
                         f"{job.name} had already finished ({job.status}); "
                         "nothing to stop."
                     )
                 unanswered = [a for a in job.asks if a.state == "unanswered"]
-                # An async runner's run is a task, which the cancel
-                # stops; a synchronous one is the embedder's loop, which
-                # nothing here can interrupt.
-                how = (
-                    "it is stopped"
-                    if _is_async(sessions._runner)
-                    else "its runner can't be interrupted, so it runs on"
-                )
+                # An async run is a task, which the cancel stops; a
+                # synchronous one is the embedder's loop, which nothing
+                # here can interrupt. A run another helper drives is
+                # asked to stop, and how it takes that is its runner's.
+                how = {
+                    True: "it is stopped",
+                    False: "its runner can't be interrupted, so it runs on",
+                    None: (
+                        "its run is asked to stop (one whose runner can't "
+                        "be interrupted runs on)"
+                    ),
+                }[stops]
                 return (
                     f"{job.name} cancelled: {how}, and its answer will be "
                     "discarded. Its branch is left as it is (ws-git diff "
