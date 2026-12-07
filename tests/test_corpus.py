@@ -67,13 +67,17 @@ class ReferenceSession:
     the round's results, and ends by handing the turn its
     body (with a closing note when it was cancelled or failed). The turn
     stores it, settles the inbox and commits once, stamped with the
-    run's status."""
+    run's status. It asks delegates through ``sessions`` with no
+    toolset, so it attaches the helper's call table to the workspace
+    itself: a turn that ends cancelled stops its calls on that table."""
 
     def __init__(self, ws, clock, budget=None, sessions=None):
         self.ws = ws
         self.clock = clock
         self.budget = budget
         self.sessions = sessions
+        if sessions is not None:
+            sessions.calls.attach(ws)
         # the session's own shared inbox: where a note put by its name,
         # from this process or another, arrives
         self.inbox = ws.inbox()
@@ -383,6 +387,51 @@ def test_a_harness_that_stops_before_the_last_reply_is_caught():
     problems = check(scenario, run(scenario, HastyHarness()))
     assert set(problems) == {"turn1.script"}
     assert "1 step(s)" in problems["turn1.script"]
+
+
+def test_a_harness_whose_cancel_leaves_the_turns_delegates_running_is_caught():
+    """A turn that ends cancelled stops its calls on the call table
+    attached to its workspace. A harness that asks through a helper
+    whose table it never attached stops nothing: the delegate its
+    cancelled turn asked answers as if nothing happened."""
+
+    class Unattached(ReferenceSession):
+        def __init__(self, ws, clock, budget=None, sessions=None):
+            super().__init__(ws, clock, budget, None)
+            self.sessions = sessions
+
+    class UnattachedHarness(ReferenceHarness):
+        def open(self, ws, clock, *, budget=None, sessions=None):
+            return Unattached(ws, clock, budget, sessions)
+
+    scenario = by_name("a-cancel-stops-the-turns-own-delegates")
+    problems = check(scenario, run(scenario, UnattachedHarness()))
+    assert set(problems) == {"delegate.scout.status", "delegate.scout.mentions"}
+
+
+def test_a_harness_whose_rows_name_another_run_is_caught():
+    """A checkout unsays the cut turns by the run ids their RunStarted
+    named. A harness that streams one id and runs its turn under
+    another leaves the cut turns' delegates said: the answer waiting
+    is delivered, and the one still running answers."""
+
+    class Misnamed(ReferenceSession):
+        def _run(self, turn, messages):
+            events = super()._run(turn, messages)
+            return [RunStarted(run_id=f"other-{turn.run_id}"), *events[1:]]
+
+    class MisnamedHarness(ReferenceHarness):
+        def open(self, ws, clock, *, budget=None, sessions=None):
+            return Misnamed(ws, clock, budget, sessions)
+
+    scenario = by_name("a-checkout-unsays-the-delegates-of-the-turns-it-cuts")
+    problems = check(scenario, run(scenario, MisnamedHarness()))
+    assert set(problems) == {
+        "turn3.events",
+        "inbox",
+        "delegate.scout.status",
+        "delegate.survey.status",
+    }
 
 
 def test_a_delegate_that_answers_before_its_last_reply_is_caught():

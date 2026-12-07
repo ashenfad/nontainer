@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`CallTable.cancel(scopes=, runs=)` stops a turn's calls and refuses any it starts later** (`ScopeClosed`, `NOT_RUN`): each turn attempt has a scope (`Turn.scope`) its calls record with its run (`Call.scope`, `Call.run`), and a turn that ends cancelled or interrupted closes its own.
 - **`cancel(quiet=True)` unsays a cut turn's calls**: a running one is killed without a note, a finished one's pending note is withdrawn, and the row is marked `Call.quiet`.
 - **A quiet cancel also unsays the delegates a cut run asked for**: `Child.run` records the run that first asked, and `Child.unsaid` keeps the child out of `list()` until a resume; `Job.call` names a job's latest row.
+- **Harness scenarios for stops and edits**: a cancelled turn stops only its own delegates, and a `checkout` act unsays the delegates of the turns it cuts. The runner does the unsay, as a host's edit would; `DelegateExp.status` gains `killed` and `unsaid`.
 
 ### Changed
 - **Breaking: `ws.runtime.interrupt()` no longer reaches a call running on a fork**, which may be an earlier turn's, left running in the background; `CallTable.kill` stops it, and `drain()` still reaches it.

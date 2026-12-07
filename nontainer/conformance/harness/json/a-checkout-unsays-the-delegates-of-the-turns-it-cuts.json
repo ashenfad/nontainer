@@ -1,0 +1,241 @@
+{
+  "acts": [
+    {
+      "kind": "turn",
+      "prompt": "Write a.",
+      "resume": false,
+      "steps": [
+        {
+          "fail": "",
+          "input_tokens": 0,
+          "kind": "model",
+          "text": "",
+          "thinking": "",
+          "tool_calls": [
+            {
+              "args": {
+                "content": "a",
+                "path": "/workspace/a.txt"
+              },
+              "name": "file_write"
+            }
+          ]
+        },
+        {
+          "fail": "",
+          "input_tokens": 0,
+          "kind": "model",
+          "text": "wrote a",
+          "thinking": "",
+          "tool_calls": []
+        }
+      ]
+    },
+    {
+      "kind": "turn",
+      "prompt": "Find the rates and survey the repo.",
+      "resume": false,
+      "steps": [
+        {
+          "fail": "",
+          "input_tokens": 0,
+          "kind": "model",
+          "text": "",
+          "thinking": "",
+          "tool_calls": [
+            {
+              "args": {
+                "action": "ask",
+                "name": "scout",
+                "task": "find the rates"
+              },
+              "name": "sessions"
+            }
+          ]
+        },
+        {
+          "fail": "",
+          "input_tokens": 0,
+          "kind": "model",
+          "text": "",
+          "thinking": "",
+          "tool_calls": [
+            {
+              "args": {
+                "action": "ask",
+                "name": "survey",
+                "task": "survey the repo"
+              },
+              "name": "sessions"
+            }
+          ]
+        },
+        {
+          "kind": "event",
+          "text": "scout",
+          "what": "delegate_answers"
+        },
+        {
+          "fail": "",
+          "input_tokens": 0,
+          "kind": "model",
+          "text": "asked both",
+          "thinking": "",
+          "tool_calls": []
+        }
+      ]
+    },
+    {
+      "after_turn": 1,
+      "kind": "checkout"
+    },
+    {
+      "kind": "turn",
+      "prompt": "Write b.",
+      "resume": false,
+      "steps": [
+        {
+          "fail": "",
+          "input_tokens": 0,
+          "kind": "model",
+          "text": "",
+          "thinking": "",
+          "tool_calls": [
+            {
+              "args": {
+                "content": "b",
+                "path": "/workspace/b.txt"
+              },
+              "name": "file_write"
+            }
+          ]
+        },
+        {
+          "fail": "",
+          "input_tokens": 0,
+          "kind": "model",
+          "text": "wrote b",
+          "thinking": "",
+          "tool_calls": []
+        }
+      ]
+    }
+  ],
+  "budget": null,
+  "delegates": {
+    "scout": {
+      "steps": [
+        {
+          "fail": "",
+          "input_tokens": 0,
+          "kind": "model",
+          "text": "the rates are 4 and 7",
+          "thinking": "",
+          "tool_calls": []
+        }
+      ],
+      "wakes": 3
+    },
+    "survey": {
+      "steps": [
+        {
+          "fail": "",
+          "input_tokens": 0,
+          "kind": "model",
+          "text": "the repo has 3 modules",
+          "thinking": "",
+          "tool_calls": []
+        }
+      ],
+      "wakes": 3
+    }
+  },
+  "expect": {
+    "absent": [],
+    "commits": null,
+    "delegates": {
+      "scout": {
+        "mentions": [],
+        "status": "unsaid",
+        "unread": [],
+        "wakes": null
+      },
+      "survey": {
+        "mentions": [],
+        "status": "unsaid",
+        "unread": [],
+        "wakes": null
+      }
+    },
+    "files": {
+      "/workspace/a.txt": "a",
+      "/workspace/b.txt": "b"
+    },
+    "folds": null,
+    "inbox": {
+      "delivered": 0,
+      "pending": 0
+    },
+    "runs": [
+      {
+        "closing_note": false,
+        "tool_results": 1
+      },
+      {
+        "closing_note": false,
+        "tool_results": 1
+      }
+    ],
+    "turns": [
+      {
+        "events": [
+          "RunStarted",
+          "ToolStarted",
+          "ToolEnded",
+          "TextDelta",
+          "RunEnded:completed"
+        ],
+        "folded": null,
+        "notes_apart": [],
+        "status": "completed"
+      },
+      {
+        "events": [
+          "RunStarted",
+          "ToolStarted",
+          "ToolEnded",
+          "ToolStarted",
+          "ToolEnded",
+          "TextDelta",
+          "RunEnded:completed"
+        ],
+        "folded": null,
+        "notes_apart": [],
+        "status": "completed"
+      },
+      {
+        "events": [
+          "RunStarted",
+          "ToolStarted",
+          "ToolEnded",
+          "TextDelta",
+          "RunEnded:completed"
+        ],
+        "folded": null,
+        "notes_apart": [],
+        "status": "completed"
+      }
+    ]
+  },
+  "name": "a-checkout-unsays-the-delegates-of-the-turns-it-cuts",
+  "needs": [
+    "delegation"
+  ],
+  "summary": "A checkout back to an earlier turn cuts the turns after it and unsays the delegates they asked. One that answered is never told of: its note, still waiting, is withdrawn before the next turn's tool result would deliver it. One still running puts no note when it ends. A harness passes only if the delegates' rows carry the run id its RunStarted named.",
+  "tiers": [
+    5
+  ],
+  "world": {
+    "files": {}
+  }
+}

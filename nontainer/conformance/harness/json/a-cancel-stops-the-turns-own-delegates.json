@@ -1,0 +1,223 @@
+{
+  "acts": [
+    {
+      "kind": "turn",
+      "prompt": "Survey the repo.",
+      "resume": false,
+      "steps": [
+        {
+          "fail": "",
+          "input_tokens": 0,
+          "kind": "model",
+          "text": "",
+          "thinking": "",
+          "tool_calls": [
+            {
+              "args": {
+                "action": "ask",
+                "name": "survey",
+                "task": "survey the repo"
+              },
+              "name": "sessions"
+            }
+          ]
+        },
+        {
+          "fail": "",
+          "input_tokens": 0,
+          "kind": "model",
+          "text": "asked",
+          "thinking": "",
+          "tool_calls": []
+        }
+      ]
+    },
+    {
+      "kind": "turn",
+      "prompt": "Find the rates.",
+      "resume": false,
+      "steps": [
+        {
+          "fail": "",
+          "input_tokens": 0,
+          "kind": "model",
+          "text": "",
+          "thinking": "",
+          "tool_calls": [
+            {
+              "args": {
+                "action": "ask",
+                "name": "scout",
+                "task": "find the rates"
+              },
+              "name": "sessions"
+            }
+          ]
+        },
+        {
+          "kind": "event",
+          "text": "",
+          "what": "cancel"
+        },
+        {
+          "fail": "",
+          "input_tokens": 0,
+          "kind": "model",
+          "text": "never reached",
+          "thinking": "",
+          "tool_calls": []
+        }
+      ]
+    },
+    {
+      "kind": "turn",
+      "prompt": "Go on.",
+      "resume": false,
+      "steps": [
+        {
+          "kind": "event",
+          "text": "survey",
+          "what": "delegate_answers"
+        },
+        {
+          "kind": "event",
+          "text": "scout",
+          "what": "delegate_answers"
+        },
+        {
+          "fail": "",
+          "input_tokens": 0,
+          "kind": "model",
+          "text": "",
+          "thinking": "",
+          "tool_calls": [
+            {
+              "args": {
+                "content": "a",
+                "path": "/workspace/a.txt"
+              },
+              "name": "file_write"
+            }
+          ]
+        },
+        {
+          "fail": "",
+          "input_tokens": 0,
+          "kind": "model",
+          "text": "done",
+          "thinking": "",
+          "tool_calls": []
+        }
+      ]
+    }
+  ],
+  "budget": null,
+  "delegates": {
+    "scout": {
+      "steps": [
+        {
+          "fail": "",
+          "input_tokens": 0,
+          "kind": "model",
+          "text": "the rates are 4 and 7",
+          "thinking": "",
+          "tool_calls": []
+        }
+      ],
+      "wakes": 3
+    },
+    "survey": {
+      "steps": [
+        {
+          "fail": "",
+          "input_tokens": 0,
+          "kind": "model",
+          "text": "the repo has 3 modules",
+          "thinking": "",
+          "tool_calls": []
+        }
+      ],
+      "wakes": 3
+    }
+  },
+  "expect": {
+    "absent": [],
+    "commits": null,
+    "delegates": {
+      "scout": {
+        "mentions": [
+          "stopped before it answered"
+        ],
+        "status": "killed",
+        "unread": [],
+        "wakes": null
+      },
+      "survey": {
+        "mentions": [
+          "3 modules"
+        ],
+        "status": "answered",
+        "unread": [],
+        "wakes": null
+      }
+    },
+    "files": {
+      "/workspace/a.txt": "a"
+    },
+    "folds": null,
+    "inbox": {
+      "delivered": 0,
+      "pending": 0
+    },
+    "runs": null,
+    "turns": [
+      {
+        "events": [
+          "RunStarted",
+          "ToolStarted",
+          "ToolEnded",
+          "TextDelta",
+          "RunEnded:completed"
+        ],
+        "folded": null,
+        "notes_apart": [],
+        "status": "completed"
+      },
+      {
+        "events": [
+          "RunStarted",
+          "ToolStarted",
+          "ToolEnded",
+          "RunEnded:cancelled"
+        ],
+        "folded": null,
+        "notes_apart": [],
+        "status": "cancelled"
+      },
+      {
+        "events": [
+          "RunStarted",
+          "ToolStarted",
+          "Delivered",
+          "ToolEnded",
+          "TextDelta",
+          "RunEnded:completed"
+        ],
+        "folded": null,
+        "notes_apart": [],
+        "status": "completed"
+      }
+    ]
+  },
+  "name": "a-cancel-stops-the-turns-own-delegates",
+  "needs": [
+    "delegation"
+  ],
+  "summary": "A cancelled turn stops the delegates it asked, and only those: one asked in an earlier turn goes on and answers. The stopped one's answer is never delivered; its asker is told instead, in a note, that it stopped before it answered. A harness passes only if ending the turn cancelled closes the turn's scope on the call table its sessions helper records delegates in.",
+  "tiers": [
+    5
+  ],
+  "world": {
+    "files": {}
+  }
+}

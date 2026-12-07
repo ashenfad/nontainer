@@ -41,6 +41,22 @@ def _reply(events: Sequence[TurnEvent]) -> str:
     return "".join(ev.text for ev in events if isinstance(ev, TextDelta))
 
 
+def _landed(helper: Any, job: Any) -> bool:
+    """Whether ``job``'s run has ended and the note telling of it is in
+    ``helper``'s inbox. A stopped job reads ``killed`` as soon as the
+    stop is asked for, while its run is still ending, so its status
+    alone does not say."""
+    if job.call is None:
+        return job.status != "running"
+    row = helper.calls.get(job.call)
+    if row.running:
+        return False
+    if row.quiet:
+        return True
+    inbox = helper.inbox
+    return any(note.call == row.id for note in (*inbox.pending(), *inbox.delivered()))
+
+
 class CorpusDelegates:
     """The runner every delegate of a scenario runs on: a session of the
     harness under test, opened on the delegate's branch with its script
@@ -137,12 +153,13 @@ class CorpusDelegates:
 
     def answer(self, helper: Any, name: str) -> None:
         """Release the delegate ``name`` and wait for its answer to land
-        in ``helper``."""
+        in ``helper``: its run's row ended, and the note that tells of
+        it put in ``helper``'s inbox (none for a quiet stop)."""
         self._gate(name).set()
         deadline = time.monotonic() + PATIENCE
         while time.monotonic() < deadline:
             jobs = [j for j in helper.list() if _short(j.name) == name]
-            if jobs and all(j.status != "running" for j in jobs):
+            if jobs and all(_landed(helper, j) for j in jobs):
                 return
             time.sleep(0.02)
         raise RuntimeError(f"delegate {name!r} did not answer in {PATIENCE}s")
@@ -150,7 +167,8 @@ class CorpusDelegates:
     def finish(self) -> dict[str, DelegateView]:
         """Release every delegate still held, close every helper (which
         waits for their runs), and say how each delegate's answer came
-        back to its asker."""
+        back to its asker: ``unsaid`` for one a checkout's cut took
+        back, which its helper no longer lists."""
         with self._lock:
             self._finishing = True
             for gate in self._gates.values():
@@ -161,9 +179,12 @@ class CorpusDelegates:
             helper.close()
             for job in helper.list():
                 text = ""
-                if job.status not in ("running", "killed", "expired"):
+                if job.status not in ("running", "expired"):
                     text = str(helper.result(job.name))
                 answers[_short(job.name)] = (job.status, text)
+            for name, child in helper.calls.children().items():
+                if child.unsaid:
+                    answers[_short(name)] = ("unsaid", "")
         with self._lock:
             views = dict(self.views)
         for name, (status, text) in answers.items():
