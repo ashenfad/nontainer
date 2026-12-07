@@ -192,7 +192,10 @@ class Call:
 
     noted: bool = False
     """Whether the session's agent was told how the call ended in a
-    note: a ``detached`` call's end, or a ``lost`` call's loss."""
+    note: a ``detached`` call's end, a ``lost`` call's loss, or a
+    delegate's run ending. A call's note is put before its row ends; a
+    delegate run's after, so a run that reads finished may not be
+    noted yet."""
 
     scope: str | None = None
     """The turn attempt it started in

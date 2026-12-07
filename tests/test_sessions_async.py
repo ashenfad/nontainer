@@ -21,7 +21,7 @@ from delegate_notes import (
 
 from nontainer import Answer, SessionsError, Store
 from nontainer.inbox import Inbox
-from nontainer.sessions import Sessions
+from nontainer.sessions import Sessions, run_action
 from nontainer.wsgit import register_wsgit
 
 
@@ -207,6 +207,25 @@ def test_cancel_stops_an_async_run_and_frees_the_branch(parent, store):
             runner.gate = None
             answer = await resume_when_free(sessions, job.name, "export.py")
             assert answer.text == "did export.py"
+        finally:
+            await sessions.aclose()
+
+    asyncio.run(main())
+
+
+def test_the_cancel_action_says_an_async_run_is_stopped(parent, store):
+    """The tool's word for a cancel matches what happened: an async
+    run's task is cancelled, so the agent is told it stopped."""
+
+    async def main():
+        runner = Writing(store, asyncio.Event())  # never opens
+        sessions = Sessions(parent, runner, inbox=Inbox())
+        try:
+            job = await sessions.aask("api.py")
+            await asyncio.sleep(0.05)
+            out = run_action(sessions, "cancel", name=job.name)
+            assert out.startswith(f"{job.name} cancelled: it is stopped,")
+            assert "can't be interrupted" not in out
         finally:
             await sessions.aclose()
 

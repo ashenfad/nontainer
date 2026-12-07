@@ -339,6 +339,8 @@ def test_the_cancel_action_leaves_the_earlier_answer_in_its_note(parent, store):
         runner.wait_started(2)
         out = run_action(sessions, "cancel", name=job.name)
         assert "its answer will be discarded" in out
+        # a synchronous runner is the embedder's loop: it runs on
+        assert "can't be interrupted, so it runs on" in out
         assert [n.answer.text for n in inbox.pending()] == ["did the report"]
         runner.gate.set()
 
