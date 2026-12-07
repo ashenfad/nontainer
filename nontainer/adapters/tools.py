@@ -917,14 +917,28 @@ class Toolset:
                     raise
                 detached = race.listen(self._principal_heard, self.detach)
             else:
+                # A forked call lands on the workspace after the code
+                # that started it has returned, and a close waits for
+                # the landing; held here too, it waits for the row to
+                # record how the call ended as well, so a store a close
+                # takes down is not gone from under that record.
+                held = fork
+                if held:
+                    hold_close(self.workspace)
                 try:
                     value, landing = self._run(live, fork, tool, work)
                 except BaseException as e:
                     _fail(live, e)
+                    if held:
+                        let_close(self.workspace)
                     raise
                 race = None
         if race is None:
-            return _finish(live, landing, render(value, landing, live))
+            try:
+                return _finish(live, landing, render(value, landing, live))
+            finally:
+                if held:
+                    let_close(self.workspace)
         if detached:
             elapsed = time.monotonic() - race.started
             return ToolOutput(
