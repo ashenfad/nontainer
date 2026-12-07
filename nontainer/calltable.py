@@ -303,6 +303,11 @@ class Child:
     that resumed it once it was unsaid; ``None`` for one asked outside a
     turn. A quiet :meth:`CallTable.cancel` of that run unsays it."""
 
+    scope: str | None = None
+    """The turn attempt that asked for the child (:attr:`Call.scope`),
+    so a run the turn's loop names only later is recorded as
+    :attr:`run` then, as it is on the attempt's rows."""
+
     unsaid: bool = False
     """Whether an edit cut the run that asked for the child
     (:attr:`run`): the agent never asked for it, as far as it knows, so
@@ -870,6 +875,13 @@ class CallTable:
         with self._lock:
             self._live.pop(call_id, None)
 
+    def closed(self, scope: str | None) -> bool:
+        """Whether :meth:`cancel` closed turn attempt ``scope``, so that
+        a call starting in it is refused. A read, for a runner that
+        checks before it prepares anything; :meth:`admit` checks again
+        in the change that adds the row."""
+        return scope is not None and scope in self._records.rows().closed
+
     def admit(
         self, rows: CallRows, scope: str | None, run: str | None, what: str
     ) -> str | None:
@@ -1115,11 +1127,14 @@ class CallTable:
             for call_id, call in rows.calls.items():
                 if call.scope == scope and call.run is None:
                     rows.calls[call_id] = replace(call, run=run)
+            for child_name, child in rows.children.items():
+                if child.scope == scope and child.run is None:
+                    rows.children[child_name] = replace(child, run=run)
             return None, {}, set()
 
-        if any(
-            c.scope == scope and c.run is None
-            for c in self._records.rows().calls.values()
+        rows = self._records.rows()
+        if any(c.scope == scope and c.run is None for c in rows.calls.values()) or any(
+            c.scope == scope and c.run is None for c in rows.children.values()
         ):
             self._records.change(name)
 

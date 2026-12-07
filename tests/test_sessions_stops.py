@@ -142,17 +142,60 @@ def test_a_waited_ask_ends_with_the_stop_of_its_turn(ws, made):
     turn.end("cancelled")
 
 
-def test_an_ask_in_a_stopped_turn_runs_nothing(ws, made):
+def test_an_ask_in_a_stopped_turn_runs_nothing(ws, made, store):
     runner = Gated()
     runner.gate = None
     toolset = made(runner)
     turn = ws.turns.begin("r1")
     turn.end("cancelled")  # an ask still on its way finds the scope closed
+    before = set(store.sessions())
     out = toolset.sessions_action("ask", task="read the notes")
     assert out.is_error and out.text == NOT_RUN
     assert toolset.sessions.list() == []
     assert toolset.call_table.calls() == []
     assert toolset.call_table.records.rows().children == {}
+    assert set(store.sessions()) == before  # nothing was forked
+
+
+def test_a_stop_while_the_fork_is_made_leaves_no_branch(ws, made, store, monkeypatch):
+    runner = Gated()
+    runner.gate = None
+    toolset = made(runner)
+    turn = ws.turns.begin("r1")
+    fork = Sessions._fork
+
+    def forking(self, *args, **kwargs):
+        forked = fork(self, *args, **kwargs)
+        toolset.call_table.cancel(scopes=[turn.scope])  # the stop comes now
+        return forked
+
+    monkeypatch.setattr(Sessions, "_fork", forking)
+    before = set(store.sessions())
+    out = toolset.sessions_action("ask", task="read the notes", name="late")
+    assert out.is_error and out.text == NOT_RUN
+    assert set(store.sessions()) == before
+    assert toolset.call_table.calls() == []
+    assert toolset.call_table.records.rows().children == {}
+    turn.end("cancelled")
+
+
+def test_a_run_named_late_is_recorded_on_the_child(ws, made):
+    """A loop that learns its run's id once the run has started binds it
+    then; a delegate asked before that gets the run with its rows."""
+    runner = Gated()
+    runner.gate = None
+    toolset = made(runner)
+    turn = ws.turns.begin()
+    name = _ask(toolset, "survey the repo")
+    assert _child(toolset, name).run is None
+    turn.bind("r1")
+    assert _child(toolset, name).run == "r1"
+    assert toolset.call_table.get("t1").run == "r1"
+    _settle(toolset, "t1")
+    turn.end("completed")
+    toolset.call_table.cancel(runs=["r1"], quiet=True)
+    assert _child(toolset, name).unsaid
+    assert toolset.sessions.list() == []
 
 
 def test_a_resume_in_a_stopped_turn_leaves_the_delegate_as_it_was(ws, made):
