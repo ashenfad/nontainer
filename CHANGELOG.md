@@ -17,6 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking: reading a call table changes nothing**: `calls()`, `get()`, `output()` and `ws-ps` no longer mark a dead process's calls lost, which `CallTable.reconcile()` does, run on a start, kill, wait, sweep and the watcher's beat.
 - **Breaking: a turn that ends cancelled or interrupted stops the calls it started**, detached ones included, and refuses any still on their way; calls of earlier turns run on.
 - **Breaking: the agent hears of a call once, in a note put before its row ends**: a detached call's end and a lost call's loss share the id `call-<id>.<owner>` (`calltable.note_id`), and a reconcile puts the note when a detached call's own put failed (`Call.detached`, `Call.noted`).
+- **Breaking: a delegate's answer comes back only as a note, so `Sessions` needs an inbox**: `take()`, `wait()`, `await_ready()`, `answers()`, `outstanding()`, `on_answer` and `answer_notes` are gone, and so is `Wake.next(answers_waiting=)`; wait on the inbox instead. A `Toolset` built from a runner needs `inbox=`, and an MCP server gives its helper one of its own.
+- **Breaking: `Sessions.result()` is a read**: it no longer withdraws the answer's note or touches the job; the agent's `sessions result` still takes a pending note back.
+- **A sweep measures idleness from a job's last ask, keep or run**, not from when its answer was last read.
+- **Storage: `JobRow.uncollected` is gone** from the ledger's rows.
 
 ## 0.20.0 - 2026-12-06
 

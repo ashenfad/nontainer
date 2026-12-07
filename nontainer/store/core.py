@@ -509,10 +509,11 @@ class Store(_Publishing, _Changes):
         their answers, as every process and host on this store sees
         them, outliving them all.
 
-        Pass it to the helper that delegates for the session,
-        ``Sessions(ws, runner, ledger=store.ledger(ws.session))``: a
-        helper built later, in this process or another, finds the same
-        jobs, and a run whose process died is reported as orphaned
+        Pass it, with the shared inbox, to the helper that delegates
+        for the session: ``Sessions(ws, runner, ledger=store.ledger(
+        ws.session), inbox=store.inbox(ws.session))``. A helper built
+        later, in this process or another, finds the same jobs, and a
+        run whose process died is reported as orphaned
         (see :mod:`nontainer.ledger`). Kept beside the store's branches
         and outside every one, like :meth:`inbox`; deleting the session
         deletes its ledger.

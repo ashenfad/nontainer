@@ -269,10 +269,10 @@ def event_from_dict(data: Mapping[str, Any]) -> TurnEvent:
 _KEEP: Any = object()
 
 Source = Callable[[Inbox], "list[Note]"]
-"""Something that adds notes at each delivery, given the turn's inbox:
-:func:`nontainer.sessions.answer_notes` for a session's delegate
-answers. Notes a source adds should be minted delivered
-(``inbox.deliver_now``), so the turn's end settles them."""
+"""Something that adds notes at each delivery, given the turn's inbox,
+such as events a host keeps outside it. Notes a source adds should be
+minted delivered (``inbox.deliver_now``), so the turn's end settles
+them."""
 
 
 class Turn:

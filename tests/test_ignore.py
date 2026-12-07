@@ -16,6 +16,7 @@ import pytest
 
 from nontainer import Store
 from nontainer.ignore import IGNORED_DIRS, Patterns, is_ignored, why_ignored
+from nontainer.inbox import Inbox
 from nontainer.sessions import Sessions
 from nontainer.wsgit import register_wsgit
 
@@ -170,7 +171,7 @@ def test_a_delegate_that_checked_its_work_after_committing_merges_cleanly(store,
                 child.close()
             return "built and checked the intro"
 
-    with Sessions(ws, Checked()) as sessions:
+    with Sessions(ws, Checked(), inbox=Inbox()) as sessions:
         answer = sessions.ask("build the intro", wait=True)
 
     assert answer.uncommitted is False
@@ -313,7 +314,7 @@ def test_a_delegate_answers_with_its_own_work_and_not_what_it_inherited(store, w
                 child.close()
             return "built the engine"
 
-    with Sessions(ws, Builder()) as sessions:
+    with Sessions(ws, Builder(), inbox=Inbox()) as sessions:
         answer = sessions.ask("build the engine", wait=True)
 
     assert answer.uncommitted is False

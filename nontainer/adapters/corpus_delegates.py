@@ -63,7 +63,7 @@ class CorpusDelegates:
 
     def helper(self, ws: Workspace) -> Any:
         """A ``Sessions`` helper over ``ws`` whose delegates run here."""
-        helper = Sessions(ws, self)
+        helper = Sessions(ws, self, inbox=ws.inbox())
         with self._lock:
             self.helpers.append(helper)
         return helper
@@ -144,8 +144,7 @@ class CorpusDelegates:
             jobs = [j for j in helper.list() if _short(j.name) == name]
             if jobs and all(j.status != "running" for j in jobs):
                 return
-            if not helper.wait(timeout=0.05):
-                time.sleep(0.01)
+            time.sleep(0.02)
         raise RuntimeError(f"delegate {name!r} did not answer in {PATIENCE}s")
 
     def finish(self) -> dict[str, DelegateView]:

@@ -74,12 +74,6 @@ class JobRow:
     answered: bool = False
     """Whether an answer is kept for :attr:`run`."""
 
-    uncollected: bool = False
-    """Whether that answer has landed and not yet been collected. For a
-    helper with an inbox, an answer put there as a note (:attr:`noted`)
-    is collected once its note is settled or withdrawn, whatever this
-    says."""
-
     noted: bool = False
     """Whether the answer has been put into the helper's inbox as a
     note. Set after the put, so an answer whose put was cut off by a
@@ -110,7 +104,6 @@ class JobRow:
             "base": self.base,
             "source": self.source,
             "answered": self.answered,
-            "uncollected": self.uncollected,
             "noted": self.noted,
             "owner": self.owner,
             "beat": self.beat,
@@ -127,7 +120,6 @@ class JobRow:
             base=data["base"],
             source=data["source"],
             answered=bool(data["answered"]),
-            uncollected=bool(data["uncollected"]),
             noted=bool(data.get("noted", False)),
             owner=data["owner"],
             beat=float(data["beat"]),

@@ -126,7 +126,8 @@ def main() -> None:
     # The runner is the third seam: nontainer has no loop, so driving a
     # session to an answer is the embedder's. This one has no model in
     # it — it edits the child and answers, which is all the seam is.
-    with Sessions(ws, Editor(store)) as sessions:
+    # An answer comes back as a note in the session's inbox.
+    with Sessions(ws, Editor(store), inbox=ws.inbox()) as sessions:
         # run_action is what the `sessions` tool call goes through, so
         # these two prints are exactly what a model would read back.
         print(

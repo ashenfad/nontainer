@@ -6,6 +6,7 @@ import asyncio
 import pytest
 
 from nontainer import Store
+from nontainer.inbox import Inbox
 from nontainer.sessions import Sessions
 
 
@@ -35,14 +36,14 @@ def test_a_world_without_a_helper_has_none(ws):
 
 
 def test_the_open_helper_is_the_worlds(ws):
-    with Sessions(ws, Echo()) as helper:
+    with Sessions(ws, Echo(), inbox=Inbox()) as helper:
         assert Sessions.of(ws) is helper
     assert Sessions.of(ws) is None
 
 
 def test_the_latest_open_helper_wins_and_the_last_one_comes_back(ws):
-    first = Sessions(ws, Echo())
-    second = Sessions(ws, Echo())
+    first = Sessions(ws, Echo(), inbox=Inbox())
+    second = Sessions(ws, Echo(), inbox=Inbox())
     try:
         assert Sessions.of(ws) is second
         second.close()
@@ -54,11 +55,11 @@ def test_the_latest_open_helper_wins_and_the_last_one_comes_back(ws):
 
 
 def test_a_delegates_helper_is_its_own_not_its_parents(ws):
-    with Sessions(ws, Echo()) as helper:
+    with Sessions(ws, Echo(), inbox=Inbox()) as helper:
         child = ws.fork("lead.child")
         try:
             assert Sessions.of(child) is None
-            with Sessions(child, Echo()) as theirs:
+            with Sessions(child, Echo(), inbox=Inbox()) as theirs:
                 assert Sessions.of(child) is theirs
                 assert Sessions.of(ws) is helper
         finally:
@@ -67,7 +68,7 @@ def test_a_delegates_helper_is_its_own_not_its_parents(ws):
 
 def test_a_helper_closed_from_a_coroutine_is_gone_too(ws):
     async def scenario():
-        helper = Sessions(ws, AsyncEcho())
+        helper = Sessions(ws, AsyncEcho(), inbox=Inbox())
         assert Sessions.of(ws) is helper
         await helper.aclose()
         assert Sessions.of(ws) is None
@@ -79,7 +80,7 @@ def test_a_helper_nobody_holds_is_not_kept_alive(ws):
     import gc
     import weakref
 
-    helper = Sessions(ws, Echo())
+    helper = Sessions(ws, Echo(), inbox=Inbox())
     ref = weakref.ref(helper)
     helper._pool.shutdown(wait=True)  # its threads hold it while they live
     del helper

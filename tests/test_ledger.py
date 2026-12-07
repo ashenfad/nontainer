@@ -18,10 +18,12 @@ from collections.abc import Callable
 from dataclasses import replace
 
 import pytest
+from delegate_notes import answered, answers, heard
 from kvgit.kv.memory import Memory
 
 from nontainer import BranchExpired, SessionsError, Store
 from nontainer.errors import NotSupportedError
+from nontainer.inbox import Inbox
 from nontainer.ledger import (
     JobRow,
     KvLedgerStore,
@@ -183,6 +185,7 @@ def helpers(store, parent):
             runner or Gated(store),
             ledger=store.ledger("analyst"),
             **kw,
+            inbox=store.inbox("analyst"),
         )
         made.append(helper)
         return helper
@@ -211,7 +214,8 @@ def age(helper, name, seconds):
 
     def rewind(rows, read):
         row = rows[name]
-        rows[name] = replace(row, job=replace(row.job, touched=then))
+        finished = then if row.job.finished is not None else None
+        rows[name] = replace(row, job=replace(row.job, touched=then, finished=finished))
         return None, {}, set()
 
     helper.ledger.change(rewind)
@@ -244,16 +248,16 @@ def test_a_restarted_helper_finds_its_jobs_and_answers(helpers, store):
     [seen] = second.list()
     assert (seen.name, seen.status) == (job.name, "answered")
     assert second.base(job.name) == base
-    assert second.outstanding() == [job.name]
-    assert [(n, str(a)) for n, a in second.take()] == [(job.name, "found it")]
+    assert second._outstanding() == [job.name]
+    assert [(n, str(a)) for n, a in answers(second)] == [(job.name, "found it")]
 
     third = helpers()
-    assert third.take() == []  # collected once, across restarts
-    assert third.outstanding() == []
+    assert answers(third) == []  # heard once, across restarts
+    assert third._outstanding() == []
     assert str(third.result(job.name)) == "found it"
 
 
-def test_an_answer_is_taken_once_across_helpers(helpers, store):
+def test_an_answer_is_heard_once_across_helpers(helpers, store):
     first = helpers(max_workers=4)
     names = [first.ask(f"task {i}").name for i in range(6)]
     for name in names:
@@ -265,7 +269,7 @@ def test_an_answer_is_taken_once_across_helpers(helpers, store):
     def take(i):
         barrier.wait()
         for _ in range(5):
-            got[i].extend(name for name, _ in others[i].take())
+            got[i].extend(name for name, _ in answers(others[i]))
 
     threads = [threading.Thread(target=take, args=(i,)) for i in range(len(others))]
     for t in threads:
@@ -277,47 +281,35 @@ def test_an_answer_is_taken_once_across_helpers(helpers, store):
 
 
 def test_a_lapsed_lease_is_reported_once_as_an_orphan(helpers):
-    heard: list[tuple[str, Answer]] = []
     probe = helpers()
     ghost(probe, "analyst.ghost")
     probe.close()
 
-    first = helpers(on_answer=lambda n, a: heard.append((n, a)))
+    first = helpers()
     assert status(first, "analyst.ghost") == "orphaned"
-    [(name, answer)] = heard
+    helpers()  # reconciles too
+    [(name, answer)] = answers(first)
     assert name == "analyst.ghost" and answer.provenance["orphaned"]
     assert "orphaned" in render_answer(answer)
     assert "resume" in render_jobs(first.list())
-
-    helpers(on_answer=lambda n, a: heard.append((n, a)))  # reconciles too
-    assert len(heard) == 1
-    [(taken, _)] = first.take()
-    assert taken == "analyst.ghost"
-    assert first.take() == []
+    assert answers(first) == []
 
 
 def test_two_helpers_reconciling_at_once_report_one_orphan(helpers):
     probe = helpers()
     ghost(probe, "analyst.ghost")
-    heard: list[str] = []
-    lock = threading.Lock()
-
-    def record(name, answer):
-        with lock:
-            heard.append(name)
-
     barrier = threading.Barrier(4)
 
     def build():
         barrier.wait()
-        helpers(on_answer=record)
+        helpers()
 
     threads = [threading.Thread(target=build) for _ in range(4)]
     for t in threads:
         t.start()
     for t in threads:
         t.join(30)
-    assert heard == ["analyst.ghost"]
+    assert answered(probe) == ["analyst.ghost"]
 
 
 def test_a_running_lease_still_held_is_not_orphaned(helpers):
@@ -325,7 +317,7 @@ def test_a_running_lease_still_held_is_not_orphaned(helpers):
     ghost(probe, "analyst.alive", beat_age=1.0)
     other = helpers(orphan_after=60)
     assert status(other, "analyst.alive") == "running"
-    assert other.outstanding() == ["analyst.alive"]
+    assert other._outstanding() == ["analyst.alive"]
 
 
 def test_an_orphan_can_be_resumed(helpers, store, parent):
@@ -472,13 +464,13 @@ def test_waiting_hears_an_answer_another_helper_lands(helpers, store):
     job = first.ask("one")
     assert slow.started.wait(10)
     second = helpers()
-    heard: list[list[str]] = []
-    waiter = threading.Thread(target=lambda: heard.append(second.wait(timeout=10)))
+    got: list[list[str]] = []
+    waiter = threading.Thread(target=lambda: got.append(heard(second, timeout=10)))
     waiter.start()
     time.sleep(0.1)
     slow.go.set()
     waiter.join(15)
-    assert heard == [[job.name]]
+    assert got == [[job.name]]
 
 
 def test_a_restarted_helper_sweeps_what_the_ledger_records(helpers, store):
@@ -552,7 +544,7 @@ def test_a_resume_whose_child_cannot_open_leaves_the_job_as_it_was(helpers, stor
     with pytest.raises(RuntimeError):
         first.ask("two", resume=job.name)
     assert status(first, job.name) == "answered"
-    assert first.outstanding() == [job.name]
+    assert first._outstanding() == [job.name]
     assert str(first.result(job.name)) == "kept"
 
 
@@ -596,12 +588,17 @@ def test_a_ledger_needs_a_session_name(tmp_path):
 
 def test_a_ledger_is_the_sessions_own(store, parent):
     with pytest.raises(SessionsError, match="store.ledger\\('analyst'\\)"):
-        Sessions(parent, Gated(store), ledger=store.ledger("someone-else"))
+        Sessions(
+            parent,
+            Gated(store),
+            ledger=store.ledger("someone-else"),
+            inbox=store.inbox("someone-else"),
+        )
 
 
 def test_a_lease_must_be_renewed_before_it_lapses(parent):
     with pytest.raises(ValueError, match="beat_every"):
-        Sessions(parent, Gated(None), beat_every=5, orphan_after=5)
+        Sessions(parent, Gated(None), beat_every=5, orphan_after=5, inbox=Inbox())
 
 
 # -- across processes ----------------------------------------------------------------
@@ -625,20 +622,21 @@ def test_a_delegate_whose_process_died_is_reported_orphaned(store, parent, tmp_p
         proc.kill()
         proc.join(30)
 
-    heard: list[str] = []
     helper = Sessions(
         parent,
         Gated(store),
         ledger=store.ledger("analyst"),
         orphan_after=0.5,
         beat_every=0.1,
-        on_answer=lambda name, answer: heard.append(name),
+        inbox=store.inbox("analyst"),
     )
     try:
-        assert helper.wait(timeout=10) == ["analyst.doomed"]
-        assert heard == ["analyst.doomed"]
-        assert status(helper, "analyst.doomed") == "orphaned"
-        helper.take()  # the orphan's report, heard
+        deadline = time.monotonic() + 10
+        while status(helper, "analyst.doomed") != "orphaned":  # list reconciles
+            assert time.monotonic() < deadline, "the dead delegate was never found"
+            time.sleep(0.05)
+        assert answered(helper) == ["analyst.doomed"]
+        answers(helper)  # the orphan's report, heard
         assert str(helper.ask("finish it", resume="doomed", wait=True)) == "done"
     finally:
         helper.close()

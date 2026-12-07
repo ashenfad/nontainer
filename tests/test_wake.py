@@ -94,12 +94,6 @@ def test_a_zero_budget_turns_waking_off_without_a_notice():
     assert Wake(budget=0).next(inbox) == Idle()
 
 
-def test_answers_waiting_outside_the_inbox_count():
-    wake = Wake(budget=1)
-    assert wake.next(Inbox(), answers_waiting=True) == Woken(())
-    assert isinstance(wake.next(Inbox(), answers_waiting=True), Spent)
-
-
 def test_without_refill_a_principal_note_spends_the_budget():
     inbox = Inbox()
     inbox.put("from the parent")

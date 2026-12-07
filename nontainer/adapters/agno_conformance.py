@@ -228,14 +228,9 @@ class AgnoSession:
     def wake(self) -> list[TurnEvent]:
         """A woken turn: it opens with what is waiting, the answers the
         helper has landed among it."""
-        sources = []
-        if self.sessions is not None:
-            from ..sessions import answer_notes
-
-            sources.append(lambda inbox: answer_notes(self.sessions, inbox))
         from .agno import agno_images
 
-        turn = self.ws.turn(inbox=self.inbox, sources=sources)
+        turn = self.ws.turn(inbox=self.inbox)
         opening = turn.opening() or ""
         images = agno_images(turn.opened) or None
         # The opening is the run's own user message, which an agno retry

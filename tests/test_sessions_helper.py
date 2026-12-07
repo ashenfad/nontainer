@@ -15,6 +15,7 @@ import time
 from dataclasses import replace
 
 import pytest
+from delegate_notes import answered, answers, heard, hold_after_recording
 
 from nontainer import (
     Answer,
@@ -25,6 +26,7 @@ from nontainer import (
     WorkspaceError,
     conversation,
 )
+from nontainer.inbox import Inbox
 
 # These tests seed the conversation plane as sessions stored before it
 # was harness-neutral wrote it (``__agno__/``): what a fork carries, and
@@ -102,7 +104,7 @@ def test_a_child_is_scoped_under_its_parent(parent, store):
     """Session ids become branch names, so the scope separator has to
     be one a session id may hold."""
     runner = Scripted(store, {"/workspace/report.md": "polished\n"})
-    with Sessions(parent, runner) as sessions:
+    with Sessions(parent, runner, inbox=Inbox()) as sessions:
         name = sessions.ask("polish it", wait=True).branch
 
     assert name.startswith(f"analyst{SEPARATOR}")
@@ -114,7 +116,7 @@ def test_a_minted_name_is_suffixed_past_a_collision(parent, store, monkeypatch):
     lands on the same words is settled rather than reported."""
     monkeypatch.setattr("nontainer.sessions.pet_name", lambda: "twin")
     runner = Scripted(store, {"/workspace/notes.md": "note\n"})
-    with Sessions(parent, runner, max_workers=2) as sessions:
+    with Sessions(parent, runner, max_workers=2, inbox=Inbox()) as sessions:
         jobs = [sessions.ask("one"), sessions.ask("two")]
         names = {j.name for j in jobs}
         sessions.close()
@@ -129,7 +131,7 @@ def test_an_asked_for_name_that_is_taken_is_refused(parent, store):
     caller's to settle: a silent suffix hands back a branch that is not
     the one asked for, and the next verb goes to the wrong child."""
     runner = Scripted(store, {"/workspace/notes.md": "note\n"})
-    with Sessions(parent, runner, max_workers=2) as sessions:
+    with Sessions(parent, runner, max_workers=2, inbox=Inbox()) as sessions:
         first = sessions.ask("one", name="twin", wait=True)
         with pytest.raises(SessionsError, match="already") as exc:
             sessions.ask("two", name="twin")
@@ -143,7 +145,7 @@ def test_an_asked_for_name_that_is_taken_is_refused(parent, store):
 
 
 def test_a_name_that_cannot_be_a_session_id_is_refused(parent, store):
-    with Sessions(parent, Scripted(store, {})) as sessions:
+    with Sessions(parent, Scripted(store, {}), inbox=Inbox()) as sessions:
         with pytest.raises(SessionsError, match="not a session id"):
             sessions.ask("go", name="../escape")
 
@@ -162,7 +164,7 @@ def test_ask_then_list_then_result(parent, store):
             return super().run(session, task, budget=budget)
 
     runner = Gated(store, {"/workspace/report.md": "polished\n"}, text="polished it")
-    with Sessions(parent, runner) as sessions:
+    with Sessions(parent, runner, inbox=Inbox()) as sessions:
         job = sessions.ask("polish the report")
         assert isinstance(job, Job)
         assert job.status == "running"
@@ -187,7 +189,7 @@ def test_ask_then_list_then_result(parent, store):
 
 def test_wait_returns_the_answer(parent, store):
     runner = Scripted(store, {"/workspace/report.md": "polished\n"}, text="here")
-    with Sessions(parent, runner) as sessions:
+    with Sessions(parent, runner, inbox=Inbox()) as sessions:
         answer = sessions.ask("polish", wait=True)
     assert isinstance(answer, Answer)
     assert answer.text == "here"
@@ -195,7 +197,7 @@ def test_wait_returns_the_answer(parent, store):
 
 def test_the_runner_is_given_the_child_and_the_budget(parent, store):
     runner = Scripted(store, {})
-    with Sessions(parent, runner, budget=7) as sessions:
+    with Sessions(parent, runner, budget=7, inbox=Inbox()) as sessions:
         answer = sessions.ask("go", wait=True)
         sessions.ask("go again", budget=9, wait=True)
     assert {(task, budget) for _, task, budget in runner.seen} == {
@@ -206,7 +208,7 @@ def test_the_runner_is_given_the_child_and_the_budget(parent, store):
 
 
 def test_an_unknown_name_is_refused(parent, store):
-    with Sessions(parent, Scripted(store, {})) as sessions:
+    with Sessions(parent, Scripted(store, {}), inbox=Inbox()) as sessions:
         with pytest.raises(SessionsError, match="no job named"):
             sessions.result("nobody")
         with pytest.raises(SessionsError, match="no job named"):
@@ -225,7 +227,7 @@ def test_a_child_that_never_used_ws_git_merges_at_its_head(parent, store):
         {"/workspace/report.md": "# Rates\n\nNorth 4, South 7.\n"},
         text="capitalized the regions",
     )
-    with Sessions(parent, runner) as sessions:
+    with Sessions(parent, runner, inbox=Inbox()) as sessions:
         answer = sessions.ask("polish the report", wait=True)
 
     child = store.open(answer.branch)
@@ -243,7 +245,7 @@ def test_a_child_that_never_used_ws_git_merges_at_its_head(parent, store):
 
 def test_take_from_the_child_works_too(parent, store):
     runner = Scripted(store, {"/workspace/notes.md": "how I did it\n"})
-    with Sessions(parent, runner) as sessions:
+    with Sessions(parent, runner, inbox=Inbox()) as sessions:
         answer = sessions.ask("write notes", wait=True)
 
     parent.take(answer.branch, paths=["notes.md"])
@@ -255,7 +257,7 @@ def test_a_delegate_that_committed_is_named_at_its_own_commit(parent, store):
     """A delegate is the author of its own commits, and the answer
     names the last one it made."""
     runner = Scripted(store, {"/workspace/report.md": "own\n"}, commits=True)
-    with Sessions(parent, runner) as sessions:
+    with Sessions(parent, runner, inbox=Inbox()) as sessions:
         answer = sessions.ask("polish", wait=True)
 
     child = store.open(answer.branch)
@@ -281,7 +283,7 @@ def test_changed_groups_seed_and_elsewhere(parent, store):
         store,
         {"/workspace/report.md": "polished\n", "/workspace/notes.md": "why\n"},
     )
-    with Sessions(parent, runner) as sessions:
+    with Sessions(parent, runner, inbox=Inbox()) as sessions:
         answer = sessions.ask("polish the report", paths=["report.md"], wait=True)
 
     assert answer.status == "answered"
@@ -304,7 +306,7 @@ def test_a_resumed_answer_lists_only_what_is_new_since_the_merge(parent, store):
             self.writes = {"/workspace/" + task: task + "\n"}
             return super().run(session, task, budget=budget)
 
-    with Sessions(parent, ByTask(store, {})) as sessions:
+    with Sessions(parent, ByTask(store, {}), inbox=Inbox()) as sessions:
         first = sessions.ask("api.py", wait=True)
         assert first.changed["seed"] == ("/workspace/api.py",)
         assert parent.index.merge(first.branch).merged
@@ -336,7 +338,7 @@ def test_a_resumed_delegate_is_judged_by_the_parents_ignore_rules(store):
             return "done"
 
     try:
-        with Sessions(parent, Resumed(store, {})) as sessions:
+        with Sessions(parent, Resumed(store, {}), inbox=Inbox()) as sessions:
             first = sessions.ask("api.py", wait=True)
             second = sessions.ask("export.py", resume=first.branch, wait=True)
         changed = set(second.changed["seed"]) | set(second.changed["elsewhere"])
@@ -363,7 +365,7 @@ def test_an_unmerged_resume_still_lists_everything_since_the_fork(parent, store)
             self.writes = {"/workspace/" + task: task + "\n"}
             return super().run(session, task, budget=budget)
 
-    with Sessions(parent, ByTask(store, {})) as sessions:
+    with Sessions(parent, ByTask(store, {}), inbox=Inbox()) as sessions:
         first = sessions.ask("api.py", wait=True)
         second = sessions.ask("export.py", resume=first.branch, wait=True)
     assert second.changed["seed"] == ("/workspace/api.py", "/workspace/export.py")
@@ -371,14 +373,14 @@ def test_an_unmerged_resume_still_lists_everything_since_the_fork(parent, store)
 
 def test_a_child_with_the_whole_tree_reports_everything_as_seed(parent, store):
     runner = Scripted(store, {"/workspace/main.py": "print('x')\n"})
-    with Sessions(parent, runner) as sessions:
+    with Sessions(parent, runner, inbox=Inbox()) as sessions:
         answer = sessions.ask("edit main", wait=True)
     assert answer.changed == {"seed": ("/workspace/main.py",), "elsewhere": ()}
 
 
 def test_provenance_names_the_chain_not_the_last_hop(parent, store):
     runner = Scripted(store, {"/workspace/notes.md": "n\n"})
-    with Sessions(parent, runner, chain=("boss@aaaaaa",)) as sessions:
+    with Sessions(parent, runner, chain=("boss@aaaaaa",), inbox=Inbox()) as sessions:
         answer = sessions.ask("go", wait=True)
 
     chain = answer.provenance["chain"]
@@ -398,7 +400,7 @@ def test_a_delivered_answer_reads_back_from_json_as_it_was(parent, store):
     from nontainer.turns import Delivered, DeliveredNote, event_from_dict
 
     runner = Scripted(store, {"/workspace/notes.md": "n\n"})
-    with Sessions(parent, runner, chain=("boss@aaaaaa",)) as sessions:
+    with Sessions(parent, runner, chain=("boss@aaaaaa",), inbox=Inbox()) as sessions:
         answer = sessions.ask("go", wait=True)
 
     event = Delivered(
@@ -427,7 +429,7 @@ def test_the_runner_is_told_the_fork_point(parent, store):
             return super().run(session, task, budget=budget)
 
     runner = Aware(store, {"/workspace/notes.md": "n\n"})
-    with Sessions(parent, runner) as sessions:
+    with Sessions(parent, runner, inbox=Inbox()) as sessions:
         answer = sessions.ask("go", wait=True)
 
     # ``fork`` lands the parent's uncommitted writes first, so the fork
@@ -440,14 +442,14 @@ def test_a_runner_with_the_old_signature_still_runs(parent, store):
     """Only a runner whose signature accepts the fork point is handed
     it; one written before the parameter existed keeps working."""
     runner = Scripted(store, {"/workspace/notes.md": "n\n"}, text="ran")
-    with Sessions(parent, runner) as sessions:
+    with Sessions(parent, runner, inbox=Inbox()) as sessions:
         answer = sessions.ask("go", wait=True)
     assert (answer.text, answer.status) == ("ran", "answered")
 
 
 def test_base_names_the_fork_point_by_job(parent, store):
     runner = Scripted(store, {"/workspace/notes.md": "n\n"})
-    with Sessions(parent, runner) as sessions:
+    with Sessions(parent, runner, inbox=Inbox()) as sessions:
         answer = sessions.ask("go", wait=True)
         assert sessions.base(answer.branch) == parent.head
         with pytest.raises(SessionsError, match="no job named"):
@@ -460,7 +462,7 @@ def test_base_names_the_fork_point_by_job(parent, store):
 @pytest.mark.parametrize("status", ["declined", "capped"])
 def test_declined_and_capped_pass_through(parent, store, status):
     runner = Scripted(store, {}, text="not doing that", status=status)
-    with Sessions(parent, runner) as sessions:
+    with Sessions(parent, runner, inbox=Inbox()) as sessions:
         answer = sessions.ask("do the thing", wait=True)
     assert answer.status == status
     assert answer.text == "not doing that"
@@ -472,7 +474,7 @@ def test_a_raising_runner_yields_failed(parent, store):
         def run(self, session, task, *, budget=None):
             raise TimeoutError("the model never answered")
 
-    with Sessions(parent, Broken()) as sessions:
+    with Sessions(parent, Broken(), inbox=Inbox()) as sessions:
         answer = sessions.ask("go", wait=True)
 
     assert answer.status == "failed"
@@ -486,7 +488,7 @@ def test_the_fork_point_is_a_commit_even_when_the_parent_is_dirty(parent, store)
     assert parent.uncommitted
 
     runner = Scripted(store, {"/workspace/notes.md": "n\n"})
-    with Sessions(parent, runner) as sessions:
+    with Sessions(parent, runner, inbox=Inbox()) as sessions:
         answer = sessions.ask("go", wait=True)
 
     assert not parent.uncommitted  # landed as the fork point
@@ -515,7 +517,7 @@ def test_cancel_discards_the_answer_and_leaves_the_branch(parent, store):
             release.wait(5)
             return "too late"
 
-    with Sessions(parent, Slow()) as sessions:
+    with Sessions(parent, Slow(), inbox=Inbox()) as sessions:
         job = sessions.ask("go")
         started.wait(5)
         cancelled = sessions.cancel(job.name)
@@ -537,14 +539,14 @@ def test_cancel_discards_the_answer_and_leaves_the_branch(parent, store):
 
 
 def test_cancelling_a_finished_job_changes_nothing(parent, store):
-    with Sessions(parent, Scripted(store, {})) as sessions:
+    with Sessions(parent, Scripted(store, {}), inbox=Inbox()) as sessions:
         job = sessions.ask("go", wait=True)
         again = sessions.cancel(job.branch)
     assert again.status == "answered"
 
 
 def test_keep_records_a_flag(parent, store):
-    with Sessions(parent, Scripted(store, {})) as sessions:
+    with Sessions(parent, Scripted(store, {}), inbox=Inbox()) as sessions:
         answer = sessions.ask("go", wait=True)
         assert not sessions.list()[0].kept
         kept = sessions.keep(answer.branch)
@@ -559,7 +561,7 @@ def test_keep_records_a_flag(parent, store):
 
 def test_close_joins_the_workers_and_keeps_the_branches(parent, store):
     runner = Scripted(store, {"/workspace/notes.md": "n\n"})
-    sessions = Sessions(parent, runner)
+    sessions = Sessions(parent, runner, inbox=Inbox())
     job = sessions.ask("go")
     sessions.close()
 
@@ -612,7 +614,7 @@ def test_a_second_close_waits_for_the_one_in_flight(parent, store):
     still joining let the caller close the store under a worker's read,
     which crashed the interpreter."""
     runner = Gate()
-    sessions = Sessions(parent, runner)
+    sessions = Sessions(parent, runner, inbox=Inbox())
     job = sessions.ask("go")
     first = _closing(sessions)
 
@@ -635,7 +637,7 @@ def test_a_second_close_waits_for_the_one_in_flight(parent, store):
 
 def test_aclose_awaits_a_close_in_flight(parent, store):
     runner = Gate()
-    sessions = Sessions(parent, runner)
+    sessions = Sessions(parent, runner, inbox=Inbox())
     job = sessions.ask("go")
     first = _closing(sessions)
 
@@ -657,59 +659,12 @@ def test_a_run_that_closes_its_helper_mid_close_does_not_wait_on_itself(parent, 
     helper too and waited for that close would wait on itself."""
     sessions: Sessions
     runner = Gate(then=lambda: sessions.close())
-    sessions = Sessions(parent, runner)
+    sessions = Sessions(parent, runner, inbox=Inbox())
     job = sessions.ask("go")
     first = _closing(sessions)
     runner.gate.set()
     assert _joined(sessions, first), "the run waited on the close joining it"
     assert sessions.result(job.name).status == "answered"
-
-
-@pytest.mark.parametrize("asynchronous", [False, True])
-def test_an_on_answer_that_closes_mid_close_does_not_wait_on_itself(
-    parent, store, asynchronous
-):
-    """``on_answer`` runs on the thread that landed the answer, which a
-    close in flight joins: a close from the callback must not wait on it."""
-    sessions: Sessions
-    called = threading.Event()
-
-    def on_answer(name, answer):
-        sessions.close()
-        called.set()
-
-    if asynchronous:
-
-        class Runner:
-            def __init__(self):
-                self.gate = threading.Event()
-
-            async def run(self, session, task, *, budget=None):
-                await asyncio.to_thread(self.gate.wait, 10)
-                return f"done: {task}"
-
-    else:
-        Runner = Gate  # noqa: N806 - the runner class for this case
-
-    runner = Runner()
-    loop = asyncio.new_event_loop() if asynchronous else None
-    ticking = None
-    if loop is not None:
-        ticking = threading.Thread(target=loop.run_forever, daemon=True)
-        ticking.start()
-    try:
-        sessions = Sessions(parent, runner, on_answer=on_answer, loop=loop)
-        job = sessions.ask("go")
-        first = _closing(sessions)
-        runner.gate.set()
-        assert _joined(sessions, first), "on_answer waited on the close joining it"
-        assert called.is_set()
-        assert sessions.result(job.name).status == "answered"
-    finally:
-        if loop is not None:
-            loop.call_soon_threadsafe(loop.stop)
-            ticking.join(10)
-            loop.close()
 
 
 def test_several_delegates_run_at_once(parent, store):
@@ -722,7 +677,7 @@ def test_several_delegates_run_at_once(parent, store):
             inside.wait()
             return f"done: {task}"
 
-    with Sessions(parent, Concurrent(), max_workers=3) as sessions:
+    with Sessions(parent, Concurrent(), max_workers=3, inbox=Inbox()) as sessions:
         jobs = [sessions.ask(f"task {i}") for i in range(3)]
         sessions.close()
     texts = {sessions.result(j.name).text for j in jobs}
@@ -742,7 +697,7 @@ def test_a_job_never_dies_with_its_thread(parent, store):
         def run(self, session, task, *, budget=None):
             raise NotAnException("not even an Exception")
 
-    with Sessions(parent, Vandal()) as sessions:
+    with Sessions(parent, Vandal(), inbox=Inbox()) as sessions:
         answer = sessions.ask("go", wait=True)
     assert answer.status == "failed"
     assert "not even an Exception" in answer.text
@@ -766,7 +721,7 @@ def test_cancel_before_landing_leaves_the_branch_untouched(parent, store):
             release.wait(5)
             return "too late"
 
-    with Sessions(parent, Slow()) as sessions:
+    with Sessions(parent, Slow(), inbox=Inbox()) as sessions:
         job = sessions.ask("go")
         started.wait(5)
         assert sessions.cancel(job.name).status == "cancelled"
@@ -801,7 +756,7 @@ def test_what_a_delegate_left_uncommitted_is_committed_for_it(parent, store):
                 child.close()
             return "polished the report; the notes are still rough"
 
-    with Sessions(parent, HalfDone()) as sessions:
+    with Sessions(parent, HalfDone(), inbox=Inbox()) as sessions:
         answer = sessions.ask("polish the report", wait=True)
 
     assert answer.uncommitted is False
@@ -851,7 +806,7 @@ def test_a_delegate_answering_mid_merge_is_not_committed_for(parent, store):
                 child.close()
             return "two figures for north; not settled"
 
-    with Sessions(parent, MidMerge()) as sessions:
+    with Sessions(parent, MidMerge(), inbox=Inbox()) as sessions:
         answer = sessions.ask("settle the north figure", wait=True)
 
     assert answer.uncommitted is True
@@ -893,7 +848,7 @@ def test_a_delegate_left_mid_merge_is_refused_rather_than_merged(parent, store):
                 child.close()
             return "two figures for north; not settled"
 
-    with Sessions(parent, LeftMidMerge()) as sessions:
+    with Sessions(parent, LeftMidMerge(), inbox=Inbox()) as sessions:
         answer = sessions.ask("settle the north figure", wait=True)
 
     assert answer.uncommitted is False
@@ -988,7 +943,7 @@ def test_a_remainder_that_cannot_be_committed_is_still_reported(
                 child.close()
             return "polished the report; the notes are still rough"
 
-    with Sessions(parent, HalfDone()) as sessions:
+    with Sessions(parent, HalfDone(), inbox=Inbox()) as sessions:
         answer = sessions.ask("polish the report", wait=True)
 
     assert answer.uncommitted is True
@@ -1054,7 +1009,7 @@ def test_ask_from_a_store_tag_forks_that_state(parent, store, fork_point):
     """fork_from moves the fork point: the child holds the named state and
     nothing of the asker's."""
     runner = Scripted(store, {}, text="north is 4")
-    with Sessions(parent, runner) as sessions:
+    with Sessions(parent, runner, inbox=Inbox()) as sessions:
         answer = sessions.ask("what is north?", fork_from="rates-2026", wait=True)
 
         job = sessions.list()[0]
@@ -1077,7 +1032,7 @@ def test_ask_from_a_session_ref_a_short_id_and_a_ref(parent, store, fork_point):
     from nontainer import Ref
 
     runner = Scripted(store, {}, text="answered")
-    with Sessions(parent, runner) as sessions:
+    with Sessions(parent, runner, inbox=Inbox()) as sessions:
         sessions.ask("whole id", fork_from=f"sage@{fork_point}", wait=True)
         sessions.ask("short id", fork_from=f"sage@{fork_point[:7]}", wait=True)
         sessions.ask("a Ref", fork_from=Ref("sage", fork_point), wait=True)
@@ -1089,14 +1044,14 @@ def test_ask_from_a_session_ref_a_short_id_and_a_ref(parent, store, fork_point):
         (f"sage@{fork_point}", fork_point),
     ]
     # a ref-spelled fork point is a ref in the chain, short id expanded
-    with Sessions(parent, runner) as sessions:
+    with Sessions(parent, runner, inbox=Inbox()) as sessions:
         answer = sessions.ask("go", fork_from=f"sage@{fork_point[:7]}", wait=True)
     assert answer.provenance["chain"][0] == f"sage@{fork_point}"
     assert answer.provenance["from"] == f"sage@{fork_point[:7]}"
 
 
 def test_ask_from_refuses_a_fork_point_nothing_names(parent, store, fork_point):
-    with Sessions(parent, Scripted(store, {})) as sessions:
+    with Sessions(parent, Scripted(store, {}), inbox=Inbox()) as sessions:
         with pytest.raises(SessionsError, match="rates-2026"):
             sessions.ask("q", fork_from="rates-2025")
         with pytest.raises(ValueError, match="unknown session"):
@@ -1112,7 +1067,7 @@ def test_ask_from_elsewhere_continues_that_conversation_by_default(
     another session's files are already in reach through ws-git, and
     its memory is what only a fork brings. So the conversation comes
     along unless the ask says otherwise."""
-    with Sessions(parent, Scripted(store, {})) as sessions:
+    with Sessions(parent, Scripted(store, {}), inbox=Inbox()) as sessions:
         answer = sessions.ask("what is north?", fork_from="rates-2026", wait=True)
 
     assert _conversation(store, answer.branch) == {
@@ -1121,7 +1076,7 @@ def test_ask_from_elsewhere_continues_that_conversation_by_default(
 
 
 def test_ask_from_elsewhere_with_fresh_takes_only_the_files(parent, store, fork_point):
-    with Sessions(parent, Scripted(store, {})) as sessions:
+    with Sessions(parent, Scripted(store, {}), inbox=Inbox()) as sessions:
         answer = sessions.ask(
             "what is north?", fork_from="rates-2026", inherit="fresh", wait=True
         )
@@ -1136,7 +1091,7 @@ def test_an_ask_of_your_own_still_starts_fresh(parent, store):
     kv[f"{CONVERSATION_PREFIX}session"] = {"session_id": "analyst", "run_ids": ["1"]}
     kv[f"{CONVERSATION_PREFIX}runs/1"] = b"something private"
     parent.commit(info={"tool": "test"})
-    with Sessions(parent, Scripted(store, {})) as sessions:
+    with Sessions(parent, Scripted(store, {}), inbox=Inbox()) as sessions:
         answer = sessions.ask("polish it", wait=True)
     assert f"{CONVERSATION_PREFIX}runs/1" not in _conversation(store, answer.branch)
 
@@ -1154,7 +1109,7 @@ def test_ask_from_a_bare_session_name_forks_it_as_it_is_now(parent, store, fork_
     later.close()
 
     runner = Scripted(store, {}, text="north went to 9")
-    with Sessions(parent, runner) as sessions:
+    with Sessions(parent, runner, inbox=Inbox()) as sessions:
         answer = sessions.ask("what changed?", fork_from="sage", wait=True)
         assert sessions.list()[0].origin == ("sage", head)
 
@@ -1180,7 +1135,7 @@ def test_a_store_tag_wins_over_a_session_of_the_same_name(parent, store, fork_po
     sage.close()
     parent.files.write("/workspace/later.md", "moved on\n")
     parent.commit(info={"tool": "test"})
-    with Sessions(parent, Scripted(store, {})) as sessions:
+    with Sessions(parent, Scripted(store, {}), inbox=Inbox()) as sessions:
         sessions.ask("q", fork_from="analyst", wait=True)
         assert sessions.list()[0].origin == ("analyst", tagged)
 
@@ -1202,7 +1157,7 @@ def test_provenance_keeps_what_the_fork_point_resolved_to(parent, store, fork_po
                 other.close()
             return super().run(session, task, budget=budget)
 
-    with Sessions(parent, TagsMidRun(store, {})) as sessions:
+    with Sessions(parent, TagsMidRun(store, {}), inbox=Inbox()) as sessions:
         answer = sessions.ask("what changed?", fork_from="sage", wait=True)
     assert answer.provenance["chain"][0] == f"sage@{head}"
 
@@ -1216,7 +1171,7 @@ def test_a_diff_of_a_delegate_forked_elsewhere_shows_its_own_work(
     work. It is measured from where the delegate began, and says what a
     merge would bring besides."""
     runner = Scripted(store, {"/workspace/status.py": "def status():\n    return []\n"})
-    with Sessions(parent, runner) as sessions:
+    with Sessions(parent, runner, inbox=Inbox()) as sessions:
         answer = sessions.ask("add status", fork_from="sage", wait=True)
     assert answer.changed["seed"] == ("/workspace/status.py",)
 
@@ -1240,7 +1195,7 @@ def test_a_path_the_delegate_changed_is_not_counted_as_brought_besides(
     """sage's rates.md is the delegate's edit here, so it is in the diff
     shown, not among what a merge would bring besides."""
     runner = Scripted(store, {"/workspace/rates.md": "# Rates\n\nnorth 9\n"})
-    with Sessions(parent, runner) as sessions:
+    with Sessions(parent, runner, inbox=Inbox()) as sessions:
         answer = sessions.ask("update", fork_from="sage", wait=True)
     out = parent.terminal(f"ws-git diff {answer.branch} --stat").stdout
     assert "brings these and nothing else" in out
@@ -1254,7 +1209,7 @@ def test_a_path_the_asker_also_holds_is_flagged_before_a_checkout(
     it replaces the asker's, so the diff says so, as it says a merge
     combines the two."""
     runner = Scripted(store, {"/workspace/main.py": "print('theirs')\n"})
-    with Sessions(parent, runner) as sessions:
+    with Sessions(parent, runner, inbox=Inbox()) as sessions:
         answer = sessions.ask("write main", fork_from="sage", wait=True)
     out = parent.terminal(f"ws-git diff {answer.branch} --stat").stdout
     flagged = [line for line in out.splitlines() if line.startswith("# also")]
@@ -1266,7 +1221,9 @@ def test_a_fork_point_in_the_askers_history_is_not_outside(parent, store):
     """A store tag of the asker's own commit is an ordinary ancestor: the
     child merges back as any fork does."""
     store.tags.add(parent, "mine")
-    with Sessions(parent, Scripted(store, {"/workspace/x.md": "x\n"})) as sessions:
+    with Sessions(
+        parent, Scripted(store, {"/workspace/x.md": "x\n"}), inbox=Inbox()
+    ) as sessions:
         answer = sessions.ask("x", fork_from="mine", wait=True)
     assert answer.provenance["from"] == "mine"
     assert "outside" not in answer.provenance
@@ -1274,7 +1231,7 @@ def test_a_fork_point_in_the_askers_history_is_not_outside(parent, store):
 
 def test_a_diff_of_a_delegate_forked_here_reads_as_before(parent, store):
     runner = Scripted(store, {"/workspace/main.py": "print('rates!')\n"})
-    with Sessions(parent, runner) as sessions:
+    with Sessions(parent, runner, inbox=Inbox()) as sessions:
         answer = sessions.ask("tweak", wait=True)
     out = parent.terminal(f"ws-git diff {answer.branch} --stat").stdout
     assert out.startswith(f"# what {answer.branch} changed since ")
@@ -1286,7 +1243,7 @@ def test_a_diff_of_a_delegate_forked_here_reads_as_before(parent, store):
 def test_an_unknown_fork_point_names_the_sessions_and_tags_there_are(
     parent, store, fork_point
 ):
-    with Sessions(parent, Scripted(store, {})) as sessions:
+    with Sessions(parent, Scripted(store, {}), inbox=Inbox()) as sessions:
         with pytest.raises(SessionsError) as e:
             sessions.ask("q", fork_from="nobody")
     assert "sessions: analyst, sage" in str(e.value)
@@ -1298,7 +1255,7 @@ def test_ask_from_elsewhere_can_continue_that_conversation(parent, store, fork_p
     that was there as of that commit: the conversation the fork point
     holds comes with the branch, and the task is its next turn."""
     runner = Scripted(store, {}, text="south is 7")
-    with Sessions(parent, runner) as sessions:
+    with Sessions(parent, runner, inbox=Inbox()) as sessions:
         answer = sessions.ask(
             "and south?", fork_from="rates-2026", inherit="full", wait=True
         )
@@ -1318,7 +1275,7 @@ def test_a_full_inherit_makes_the_conversation_the_childs_own(parent, store):
     kv[f"{CONVERSATION_PREFIX}runs/1"] = b"what are the rates?"
     parent.commit(info={"tool": "test"})
 
-    with Sessions(parent, Scripted(store, {})) as sessions:
+    with Sessions(parent, Scripted(store, {}), inbox=Inbox()) as sessions:
         answer = sessions.ask("and south?", inherit="full", wait=True)
 
     index = _index(store, answer.branch)
@@ -1339,7 +1296,7 @@ def test_a_full_inherit_from_elsewhere_names_the_session_it_came_from(parent, st
     store.tags.add(sage, "rates-2027")
     sage.close()
 
-    with Sessions(parent, Scripted(store, {})) as sessions:
+    with Sessions(parent, Scripted(store, {}), inbox=Inbox()) as sessions:
         answer = sessions.ask(
             "and south?", fork_from="rates-2027", inherit="full", wait=True
         )
@@ -1360,7 +1317,7 @@ def test_a_full_inherit_from_a_session_ref_carries_that_commit(
     later.index.commit("kept talking")
     later.close()
 
-    with Sessions(parent, Scripted(store, {})) as sessions:
+    with Sessions(parent, Scripted(store, {}), inbox=Inbox()) as sessions:
         answer = sessions.ask(
             "and south?", fork_from=f"sage@{fork_point}", inherit="full", wait=True
         )
@@ -1379,7 +1336,7 @@ def test_a_full_inherit_reads_a_fork_point_whose_session_is_gone(
     store.delete("sage")
     assert "sage" not in store.sessions()
 
-    with Sessions(parent, Scripted(store, {})) as sessions:
+    with Sessions(parent, Scripted(store, {}), inbox=Inbox()) as sessions:
         answer = sessions.ask(
             "and south?", fork_from="rates-2026", inherit="full", wait=True
         )
@@ -1397,7 +1354,7 @@ def test_a_full_inherit_reads_a_fork_point_whose_session_is_gone(
 def test_resume_refuses_a_conversation_it_would_replace(parent, store):
     """A resumed child keeps the conversation it has: there is no
     second fork to seed, so the refusal names resume."""
-    with Sessions(parent, Scripted(store, {})) as sessions:
+    with Sessions(parent, Scripted(store, {}), inbox=Inbox()) as sessions:
         answer = sessions.ask("one", wait=True)
         with pytest.raises(SessionsError, match="when resuming"):
             sessions.ask("two", resume=answer.branch, inherit="full")
@@ -1405,7 +1362,9 @@ def test_resume_refuses_a_conversation_it_would_replace(parent, store):
 
 def test_the_tool_asks_from_elsewhere_with_the_conversation(parent, store, fork_point):
     """The tool path takes the pair the host verb takes."""
-    with Sessions(parent, Scripted(store, {}, text="south is 7")) as sessions:
+    with Sessions(
+        parent, Scripted(store, {}, text="south is 7"), inbox=Inbox()
+    ) as sessions:
         out = run_action(
             sessions,
             "ask",
@@ -1433,7 +1392,7 @@ def test_the_source_branch_is_untouched_by_an_ask_from_it(parent, store, fork_po
         before.close()
 
     runner = Scripted(store, {"/workspace/rates.md": "north 40\n"}, text="rewritten")
-    with Sessions(parent, runner) as sessions:
+    with Sessions(parent, runner, inbox=Inbox()) as sessions:
         answer = sessions.ask("rewrite it", fork_from="rates-2026", wait=True)
 
     after = store.open("sage")
@@ -1458,7 +1417,7 @@ def test_the_runner_is_told_the_fork_point_it_was_given(parent, store, fork_poin
             return super().run(session, task, budget=budget)
 
     runner = Aware(store, {}, text="ok")
-    with Sessions(parent, runner) as sessions:
+    with Sessions(parent, runner, inbox=Inbox()) as sessions:
         answer = sessions.ask("what is north?", fork_from="rates-2026", wait=True)
         assert sessions.base(answer.branch) == fork_point
 
@@ -1472,7 +1431,7 @@ def test_a_capped_run_from_elsewhere_resolves(parent, store, fork_point):
     """Running out of budget is a status the caller reads, never an
     exception, wherever the child was forked from."""
     runner = Scripted(store, {}, text="I ran out of room", status="capped")
-    with Sessions(parent, runner) as sessions:
+    with Sessions(parent, runner, inbox=Inbox()) as sessions:
         answer = sessions.ask("explain everything", fork_from="rates-2026", wait=True)
         assert sessions.list()[0].status == "capped"
     assert answer.status == "capped"
@@ -1488,7 +1447,7 @@ def test_a_branch_forked_from_elsewhere_is_read_and_taken_like_any_other(
     runner = Scripted(
         store, {"/workspace/answer.md": "north is 4\n"}, text="see answer.md"
     )
-    with Sessions(parent, runner) as sessions:
+    with Sessions(parent, runner, inbox=Inbox()) as sessions:
         answer = sessions.ask("write it down", fork_from="rates-2026", wait=True)
 
     parent.files.attach(answer.branch, "/workspace/theirs")
@@ -1546,7 +1505,7 @@ def test_resume_continues_the_child(parent, store):
             return super().run(session, task, budget=budget)
 
     runner = Chatty()
-    with Sessions(parent, runner) as sessions:
+    with Sessions(parent, runner, inbox=Inbox()) as sessions:
         first = sessions.ask("polish the report", wait=True)
         branches = set(store.sessions())
         second = sessions.ask("now the summary", resume=first.branch, wait=True)
@@ -1576,7 +1535,7 @@ def test_the_name_you_asked_with_addresses_the_child(parent, store):
     """``name="backend"`` makes ``<session>.backend``; the name the agent
     gave works wherever a job is named, so it is not refused for
     leaving off the prefix it never typed."""
-    with Sessions(parent, Echo()) as sessions:
+    with Sessions(parent, Echo(), inbox=Inbox()) as sessions:
         first = sessions.ask("build it", name="backend", wait=True)
         assert first.branch == f"{parent.session}.backend"
         assert sessions.result("backend").branch == first.branch
@@ -1599,7 +1558,7 @@ def test_action_resume_is_the_ask_that_continues_a_delegate(parent, store):
     `action` to fill in writes `action="resume"`. That was refused as an
     unknown action, and an agent sent work back by forking a second
     delegate from the first one's commit instead."""
-    with Sessions(parent, Echo()) as sessions:
+    with Sessions(parent, Echo(), inbox=Inbox()) as sessions:
         first = sessions.ask("build it", name="data", wait=True)
         said = run_action(
             sessions, "resume", name=first.branch, task="add a year filter", wait=True
@@ -1615,7 +1574,7 @@ def test_action_resume_is_the_ask_that_continues_a_delegate(parent, store):
 
 
 def test_resume_refuses_a_branch_this_session_has_no_job_for(parent, store):
-    with Sessions(parent, Echo()) as sessions:
+    with Sessions(parent, Echo(), inbox=Inbox()) as sessions:
         with pytest.raises(SessionsError, match="no job named"):
             sessions.ask("q", resume="analyst.nobody")
 
@@ -1623,7 +1582,7 @@ def test_resume_refuses_a_branch_this_session_has_no_job_for(parent, store):
 def test_resume_refuses_to_carry_your_conversation(parent, store):
     """A delegate resumed keeps the conversation it has; nothing here
     can hand it yours instead."""
-    with Sessions(parent, Echo()) as sessions:
+    with Sessions(parent, Echo(), inbox=Inbox()) as sessions:
         first = sessions.ask("polish it", wait=True)
         with pytest.raises(SessionsError, match="fresh"):
             sessions.ask("more", resume=first.branch, inherit="full")
@@ -1635,7 +1594,7 @@ def test_resume_refuses_a_fork_point_the_child_did_not_come_from(
     """A child carries the conversation of the state it was forked
     from, so naming a different fork point is refused rather than
     quietly answered by the child at hand."""
-    with Sessions(parent, Echo()) as sessions:
+    with Sessions(parent, Echo(), inbox=Inbox()) as sessions:
         theirs = sessions.ask("read it", fork_from="rates-2026", wait=True)
         with pytest.raises(SessionsError, match="rates-2026"):
             sessions.ask("more", fork_from=f"sage@{fork_point}", resume=theirs.branch)
@@ -1656,7 +1615,7 @@ def test_a_resume_while_the_run_is_in_flight_goes_to_that_run(parent, store):
     the answer the job ends with covers both."""
     release = threading.Event()
     runner = Echo(release, hold=("polish the report",))
-    with Sessions(parent, runner) as sessions:
+    with Sessions(parent, runner, inbox=Inbox()) as sessions:
         first = sessions.ask("polish the report")
         while not runner.seen:
             time.sleep(0.01)
@@ -1684,7 +1643,7 @@ def test_a_cancelled_run_still_holds_its_child_until_the_runner_is_done(parent, 
     run it was cancelled from is over."""
     release = threading.Event()
     runner = Echo(release)
-    with Sessions(parent, runner) as sessions:
+    with Sessions(parent, runner, inbox=Inbox()) as sessions:
         first = sessions.ask("polish the report")
         while not runner.seen:
             time.sleep(0.01)
@@ -1703,7 +1662,7 @@ def test_two_resumes_of_one_child_yield_one_run(parent, store):
     release = threading.Event()
     runner = Echo(release, hold=("a", "b"))
     out: list[tuple[str, object]] = []
-    with Sessions(parent, runner, max_workers=3) as sessions:
+    with Sessions(parent, runner, max_workers=3, inbox=Inbox()) as sessions:
         first = sessions.ask("polish the report", wait=True)
         gate = threading.Barrier(2, timeout=10)
 
@@ -1737,7 +1696,7 @@ def test_a_job_cancelled_before_it_ran_frees_its_child(parent, store):
     cancel releases it."""
     release = threading.Event()
     runner = Echo(release, hold=("hold the worker",))
-    with Sessions(parent, runner, max_workers=1) as sessions:
+    with Sessions(parent, runner, max_workers=1, inbox=Inbox()) as sessions:
         sessions.ask("hold the worker")
         while not runner.seen:
             time.sleep(0.01)
@@ -1755,7 +1714,7 @@ def test_a_resumed_job_keeps_what_belongs_to_the_child(parent, store, fork_point
     not to one run of it: a child the caller kept is still kept after
     it answers again, and it still names the fork point it was made
     from."""
-    with Sessions(parent, Echo()) as sessions:
+    with Sessions(parent, Echo(), inbox=Inbox()) as sessions:
         first = sessions.ask("read it", fork_from="rates-2026", wait=True)
         assert sessions.keep(first.branch).kept
         sessions.ask("read it again", resume=first.branch, wait=True)
@@ -1774,7 +1733,7 @@ def test_the_tool_keeps_a_job(parent, store):
     """``sessions keep <name>`` promotes the job: what the tool says
     and what the table records are the same fact."""
     runner = Echo()
-    with Sessions(parent, runner) as sessions:
+    with Sessions(parent, runner, inbox=Inbox()) as sessions:
         sessions.ask("hold this", wait=True)
         name = sessions.list()[0].name
         said = run_action(sessions, "keep", name=name)
@@ -1788,7 +1747,7 @@ def test_the_tool_keeps_a_job(parent, store):
 
 def test_the_tool_asks_from_a_fork_point_and_resumes(parent, store, fork_point):
     runner = Echo()
-    with Sessions(parent, runner) as sessions:
+    with Sessions(parent, runner, inbox=Inbox()) as sessions:
         sent = run_action(
             sessions, "ask", task="what is north?", fork_from="rates-2026", wait=True
         )
@@ -1813,7 +1772,7 @@ def test_the_tool_asks_from_a_fork_point_and_resumes(parent, store, fork_point):
 
 def test_a_job_sent_off_from_a_fork_point_names_it(parent, store, fork_point):
     runner = Echo()
-    with Sessions(parent, runner) as sessions:
+    with Sessions(parent, runner, inbox=Inbox()) as sessions:
         sent = run_action(sessions, "ask", task="read it", fork_from="rates-2026")
         sessions.close()  # joins the worker
     name = sessions.list()[0].name
@@ -1822,7 +1781,7 @@ def test_a_job_sent_off_from_a_fork_point_names_it(parent, store, fork_point):
 
 
 def test_the_tool_says_what_an_ask_cannot_do(parent, store, fork_point):
-    with Sessions(parent, Echo()) as sessions:
+    with Sessions(parent, Echo(), inbox=Inbox()) as sessions:
         assert "needs a task" in run_action(sessions, "ask", fork_from="rates-2026")
         assert "nothing named" in run_action(
             sessions, "ask", task="q", fork_from="nobody"
@@ -1839,7 +1798,7 @@ def test_every_answer_ends_with_the_same_next_step(parent, store, fork_point):
     """An ask always leaves a branch, and what the parent does with it
     is the same choice wherever the child was forked from."""
     runner = Scripted(store, {"/workspace/answer.md": "north is 4\n"}, text="done")
-    with Sessions(parent, runner) as sessions:
+    with Sessions(parent, runner, inbox=Inbox()) as sessions:
         theirs = sessions.ask("read it", fork_from="rates-2026", wait=True)
         mine = sessions.ask("polish it", wait=True)
         elsewhere = run_action(sessions, "result", name=theirs.branch)
@@ -1861,7 +1820,7 @@ def test_a_child_forked_from_elsewhere_merges_that_whole_tree(
     runner = Scripted(
         store, {"/workspace/answer.md": "north is 4\n"}, text="see answer.md"
     )
-    with Sessions(parent, runner) as sessions:
+    with Sessions(parent, runner, inbox=Inbox()) as sessions:
         answer = sessions.ask("write it down", fork_from="rates-2026", wait=True)
 
     # what the child changed is measured from ITS fork point
@@ -1892,7 +1851,7 @@ def test_a_finished_run_releases_only_its_own_hold_on_the_child(parent, store):
     second_ran = threading.Event()
     runner = Echo()
 
-    with Sessions(parent, runner, max_workers=3) as sessions:
+    with Sessions(parent, runner, max_workers=3, inbox=Inbox()) as sessions:
         runner.release, runner.hold = first_ran, ("first",)
         first = sessions.ask("first")
         future = sessions._futures[first.name]
@@ -1942,7 +1901,7 @@ def test_a_keep_while_a_resume_is_being_set_up_survives_it(parent, store):
             kept.wait(5)  # and a keep lands before it is installed
             return out
 
-    with Hooked(parent, Echo()) as sessions:
+    with Hooked(parent, Echo(), inbox=Inbox()) as sessions:
         first = sessions.ask("first", wait=True)
 
         def resume():
@@ -1961,26 +1920,27 @@ def test_a_keep_while_a_resume_is_being_set_up_survives_it(parent, store):
     assert row.task == "second"
 
 
-# -- take: the push half of delivery -------------------------------------------
+# -- hearing back: an answer comes back as a note ------------------------------
 
 
 def age(sessions, name, seconds):
-    """Rewind when the caller last dealt with a job, in its ledger."""
+    """Rewind when a job was last in use, in its ledger."""
     then = time.time() - seconds
 
     def rewind(rows, read):
         row = rows[name]
-        rows[name] = replace(row, job=replace(row.job, touched=then))
+        finished = then if row.job.finished is not None else None
+        rows[name] = replace(row, job=replace(row.job, touched=then, finished=finished))
         return None, {}, set()
 
     sessions.ledger.change(rewind)
 
 
 def landed(sessions, name, timeout=10):
-    """Wait for a job's answer to land without collecting it.
+    """Wait for a job's answer to land without hearing it.
 
-    ``ask(wait=True)`` reads the answer, which marks it collected —
-    exactly what these tests need NOT to happen — so they wait on the
+    ``ask(wait=True)`` hands the answer over and takes its note back,
+    exactly what these tests need NOT to happen, so they wait on the
     job's status instead.
     """
     deadline = time.time() + timeout
@@ -1992,66 +1952,81 @@ def landed(sessions, name, timeout=10):
     raise AssertionError(f"job {name} never landed")
 
 
-def test_take_hands_over_an_answer_once(parent, store):
+def test_an_answer_comes_back_as_one_note(parent, store):
     runner = Scripted(store, {"/workspace/report.md": "polished\n"}, text="polished")
-    with Sessions(parent, runner) as sessions:
+    with Sessions(parent, runner, inbox=Inbox()) as sessions:
         job = sessions.ask("polish it")
-        landed(sessions, job.name)
-
-        taken = sessions.take()
+        assert heard(sessions) == [job.name]
+        # the job has settled by then: answered, its branch free
+        assert sessions.list()[0].status == "answered"
+        [note] = sessions.inbox.pending()
+        assert note.kind == "mechanism" and note.label == f"delegate {job.name}"
+        taken = answers(sessions)
         assert [(name, str(answer)) for name, answer in taken] == [
             (job.name, "polished")
         ]
         assert isinstance(taken[0][1], Answer)
-        assert sessions.take() == []
+        assert answers(sessions) == []
 
 
-def test_take_and_result_share_one_collected_mark(parent, store):
-    """An embedder that reads between turns and takes mid-turn never
-    gets the same answer twice."""
+def test_a_failure_comes_back_as_a_note_too(parent, store):
+    class Broken:
+        def run(self, session, task, *, budget=None):
+            raise RuntimeError("the model went away")
+
+    with Sessions(parent, Broken(), inbox=Inbox()) as sessions:
+        sessions.ask("try")
+        heard(sessions)
+        assert [a.status for _, a in answers(sessions)] == ["failed"]
+
+
+def test_result_reads_and_the_result_verb_takes_the_note_back(parent, store):
+    """``result`` changes nothing; the agent's ``sessions result`` hands
+    the answer over, so the pending note would only say it again."""
     runner = Scripted(store, {}, text="here")
-    with Sessions(parent, runner) as sessions:
+    with Sessions(parent, runner, inbox=Inbox()) as sessions:
         first = sessions.ask("one")
         landed(sessions, first.name)
         assert sessions.result(first.name).text == "here"
-        assert sessions.take() == []  # result collected it
+        assert answered(sessions) == [first.name]
+        assert "here" in run_action(sessions, "result", name=first.name)
+        assert answered(sessions) == []
 
         second = sessions.ask("two")
         landed(sessions, second.name)
-        assert [name for name, _ in sessions.take()] == [second.name]
-        # taking is not consuming: the answer is still readable
+        assert [name for name, _ in answers(sessions)] == [second.name]
+        # hearing it is not consuming it: the answer is still readable
         assert sessions.result(second.name).text == "here"
-        assert sessions.take() == []
 
 
-def test_a_resume_carries_the_unread_answer_into_the_next(parent, store):
-    """A resume of a job whose answer was not collected does not lose
-    that answer: nothing to take until the job's next answer lands, and
-    then one answer carrying both."""
+def test_a_resume_carries_the_unheard_answer_into_the_next(parent, store):
+    """A resume of a job whose answer was not heard does not lose that
+    answer: its note is taken back, and the job's next answer carries
+    both."""
     runner = Scripted(store, {}, text="first")
-    with Sessions(parent, runner) as sessions:
+    with Sessions(parent, runner, inbox=Inbox()) as sessions:
         job = sessions.ask("one")
         landed(sessions, job.name)
         runner.text = "second"
         sessions.ask("two", resume=job.name)
-        assert sessions.take() == []
+        assert answers(sessions) == []
         landed(sessions, job.name)
-        assert [(n, str(a)) for n, a in sessions.take()] == [
+        assert [(n, str(a)) for n, a in answers(sessions)] == [
             (
                 job.name,
                 "first"
                 + "\n\n[and then, asked again before that answer was read:]\n\nsecond",
             )
         ]
-        assert sessions.take() == []
+        assert answers(sessions) == []
 
 
-def test_a_resume_after_the_answer_was_read_starts_a_new_job(parent, store):
+def test_a_resume_after_the_answer_was_heard_starts_a_new_job(parent, store):
     runner = Scripted(store, {}, text="first")
-    with Sessions(parent, runner) as sessions:
+    with Sessions(parent, runner, inbox=Inbox()) as sessions:
         job = sessions.ask("one")
         landed(sessions, job.name)
-        sessions.result(job.name)
+        answers(sessions)
         runner.text = "second"
         answer = sessions.ask("two", resume=job.name, wait=True)
         assert str(answer) == "second"
@@ -2059,30 +2034,17 @@ def test_a_resume_after_the_answer_was_read_starts_a_new_job(parent, store):
         assert again.task == "two" and again.asks == ()
 
 
-def test_take_touches_the_job_the_way_result_does(parent, store):
-    """Retention is an idle TTL, and taking an answer is the caller
-    dealing with the job."""
+def test_answers_come_back_in_landing_order(parent, store):
     runner = Scripted(store, {}, text="here")
-    with Sessions(parent, runner) as sessions:
-        job = sessions.ask("go")
-        landed(sessions, job.name)
-        age(sessions, job.name, 120)
-
-        sessions.take()
-        assert sessions.list()[0].touched > time.time() - 5
-
-
-def test_take_returns_answers_in_landing_order(parent, store):
-    runner = Scripted(store, {}, text="here")
-    with Sessions(parent, runner, max_workers=1) as sessions:
+    with Sessions(parent, runner, max_workers=1, inbox=Inbox()) as sessions:
         first = sessions.ask("one")
         landed(sessions, first.name)
         second = sessions.ask("two")
         landed(sessions, second.name)
-        assert [name for name, _ in sessions.take()] == [first.name, second.name]
+        assert [name for name, _ in answers(sessions)] == [first.name, second.name]
 
 
-def test_a_cancelled_job_is_never_taken(parent, store):
+def test_a_cancelled_job_puts_no_note(parent, store):
     """Its answer was discarded, so there is nothing to hand over."""
     release = threading.Event()
 
@@ -2092,32 +2054,32 @@ def test_a_cancelled_job_is_never_taken(parent, store):
             return super().run(session, task, budget=budget)
 
     runner = Slow(store, {}, text="too late")
-    with Sessions(parent, runner) as sessions:
+    with Sessions(parent, runner, inbox=Inbox()) as sessions:
         job = sessions.ask("go")
         sessions.cancel(job.name)
         release.set()
         sessions.close()  # joins the worker
-        assert sessions.take() == []
+        assert answers(sessions) == []
 
 
-def test_an_expired_job_is_never_taken(parent, store):
+def test_an_expired_jobs_note_is_taken_back(parent, store):
     """The branch the answer describes is gone with the sweep."""
     runner = Scripted(store, {}, text="here")
-    with Sessions(parent, runner) as sessions:
+    with Sessions(parent, runner, inbox=Inbox()) as sessions:
         job = sessions.ask("go")
         landed(sessions, job.name)
         age(sessions, job.name, 120)
         assert sessions.sweep(idle=60, min_age=0) == [job.name]
-        assert sessions.take() == []
+        assert answers(sessions) == []
 
 
-def test_a_resumed_delegate_is_taken_again(parent, store):
+def test_a_resumed_delegate_comes_back_again(parent, store):
     """A new answer landed, so there is something new to hand over."""
     runner = Scripted(store, {}, text="first pass")
-    with Sessions(parent, runner) as sessions:
+    with Sessions(parent, runner, inbox=Inbox()) as sessions:
         job = sessions.ask("go")
         landed(sessions, job.name)
-        assert len(sessions.take()) == 1
+        assert len(answers(sessions)) == 1
 
         runner.text = "second pass"
         sessions.ask("again", resume=job.name)
@@ -2128,59 +2090,17 @@ def test_a_resumed_delegate_is_taken_again(parent, store):
             assert time.time() < deadline
             time.sleep(0.01)
 
-        taken = sessions.take()
+        taken = answers(sessions)
         assert [(name, str(a)) for name, a in taken] == [(job.name, "second pass")]
 
 
-# -- hearing back: on_answer, wait, outstanding ----------------------------------
-
-
-def test_on_answer_is_called_once_the_job_has_settled(parent, store):
-    """The hook is how an embedder hears an answer landed without
-    polling, so when it runs the answer must already be collectable and
-    the branch free for a resume."""
-    heard = []
-    done = threading.Event()
-
-    def on_answer(name, answer):
-        job = next(j for j in sessions.list() if j.name == name)
-        heard.append((name, str(answer), job.status, sessions.outstanding()))
-        done.set()
-
-    runner = Scripted(store, {"/workspace/report.md": "polished\n"}, text="polished")
-    with Sessions(parent, runner, on_answer=on_answer) as sessions:
-        job = sessions.ask("polish it")
-        assert done.wait(10)
-        assert heard == [(job.name, "polished", "answered", [job.name])]
-        # and it is still there for whoever collects it
-        assert [n for n, _ in sessions.take()] == [job.name]
-
-
-def test_on_answer_may_be_set_later_and_hears_a_failure_too(parent, store):
-    class Broken:
-        def run(self, session, task, *, budget=None):
-            raise RuntimeError("the model went away")
-
-    heard = []
-    with Sessions(parent, Broken()) as sessions:
-        sessions.on_answer = lambda name, answer: heard.append(answer.status)
-        sessions.ask("try", wait=True)
-    assert heard == ["failed"]
-
-
-def test_ask_with_wait_returns_once_on_answer_has_returned(parent, store, monkeypatch):
-    """The answer is recorded before ``on_answer`` hears it, and a wait
-    that polls the ledger sees it then; the wait still ends only with
-    the run, so the hook has run by the time ``ask`` returns."""
+def test_ask_with_wait_returns_once_the_run_has_ended(parent, store, monkeypatch):
+    """The answer is recorded before the run ends, and a wait that polls
+    the ledger sees it then; the wait still ends only with the run."""
     monkeypatch.setattr("nontainer.sessions.POLL", 0.01)
-    entered, release = threading.Event(), threading.Event()
-
-    def on_answer(name, answer):
-        entered.set()
-        release.wait(10)
-
+    entered, release = hold_after_recording(monkeypatch)
     got = []
-    with Sessions(parent, Echo(), on_answer=on_answer) as sessions:
+    with Sessions(parent, Echo(), inbox=Inbox()) as sessions:
         asker = threading.Thread(
             target=lambda: got.append(sessions.ask("go", wait=True)), daemon=True
         )
@@ -2193,7 +2113,7 @@ def test_ask_with_wait_returns_once_on_answer_has_returned(parent, store, monkey
             release.set()
         asker.join(10)
         assert [str(a) for a in got] == ["answering go"]
-        assert held, "ask returned while on_answer was still running"
+        assert held, "ask returned while the run was still ending"
 
 
 def test_a_wait_seeing_a_run_end_follows_a_resume_and_a_cancel(
@@ -2202,16 +2122,10 @@ def test_a_wait_seeing_a_run_end_follows_a_resume_and_a_cancel(
     """A run's branch is free once its answer is recorded, while the run
     is still ending: a resume can start the next run there and a cancel
     stop it. A wait that was seeing the first run out ends with that
-    cancel, not with the first run's ``on_answer``."""
+    cancel, not with the end of the first run."""
     monkeypatch.setattr("nontainer.sessions.POLL", 0.01)
-    entered, hook, release = threading.Event(), threading.Event(), threading.Event()
-    heard = []
-
-    def on_answer(name, answer):
-        heard.append(name)
-        if len(heard) == 1:
-            entered.set()
-            hook.wait(10)
+    entered, hook = hold_after_recording(monkeypatch)
+    release = threading.Event()
 
     # Resume only once the wait has taken up the first run's ending.
     ending, seeing_out = Sessions._ending, threading.Event()
@@ -2232,106 +2146,49 @@ def test_a_wait_seeing_a_run_end_follows_a_resume_and_a_cancel(
             got.append(exc)
 
     runner = Echo(release=release, hold=("again",))
-    with Sessions(parent, runner, on_answer=on_answer) as sessions:
+    with Sessions(parent, runner, inbox=Inbox()) as sessions:
         asker = threading.Thread(target=wait_for_it, daemon=True)
         asker.start()
         try:
             assert entered.wait(10) and seeing_out.wait(10)
-            sessions.ask("again", resume=heard[0])
-            sessions.cancel(heard[0])
+            [job] = sessions.list()
+            sessions.ask("again", resume=job.name)
+            sessions.cancel(job.name)
             asker.join(5)
             ended = not asker.is_alive()
         finally:
             hook.set()
             release.set()
         asker.join(10)
-        assert ended, "the wait outlived the cancel, held by the first on_answer"
+        assert ended, "the wait outlived the cancel, held by the first run's end"
         # the cancel kept the answer nobody had read yet
         assert isinstance(got[0], Answer) and str(got[0]).startswith("answering go")
 
 
-def test_on_answer_is_not_called_for_a_cancelled_job(parent, store):
-    """A cancelled job's answer is discarded, so it is not news."""
-    release = threading.Event()
-    heard = []
-    runner = Echo(release=release)
-    with Sessions(parent, runner, on_answer=lambda *a: heard.append(a)) as sessions:
-        job = sessions.ask("go")
-        sessions.cancel(job.name)
-        release.set()
-        sessions.close()  # joins the worker
-    assert heard == []
-
-
-def test_a_hook_that_raises_leaves_the_job_alone(parent, store, caplog):
-    def broken(name, answer):
-        raise ValueError("embedder bug")
-
-    runner = Scripted(store, {}, text="fine")
-    with caplog.at_level("WARNING", logger="nontainer.sessions"):
-        with Sessions(parent, runner, on_answer=broken) as sessions:
-            job = sessions.ask("go")
-            landed(sessions, job.name)
-            sessions.close()
-            assert str(sessions.result(job.name)) == "fine"
-    assert "on_answer raised" in caplog.text
-
-
-def test_wait_returns_when_an_answer_lands_and_collects_nothing(parent, store):
+def test_outstanding_runs_from_asked_to_heard(parent, store):
     release = threading.Event()
     runner = Echo(release=release)
-    with Sessions(parent, runner) as sessions:
+    with Sessions(parent, runner, inbox=Inbox()) as sessions:
+        assert sessions._outstanding() == []
         job = sessions.ask("go")
-        threading.Timer(0.2, release.set).start()
-        assert sessions.wait(timeout=10) == [job.name]
-        # still waiting to be collected, so a second wait returns at once
-        assert sessions.wait(timeout=10) == [job.name]
-        assert [n for n, _ in sessions.take()] == [job.name]
-        # collected, and nothing runs: nothing to wait for
-        assert sessions.wait(timeout=10) == []
-
-
-def test_wait_ends_on_a_timeout_or_a_cancel(parent, store):
-    release = threading.Event()
-    runner = Echo(release=release)
-    with Sessions(parent, runner) as sessions:
-        job = sessions.ask("go")
-        started = time.monotonic()
-        assert sessions.wait(timeout=0.2) == []
-        assert time.monotonic() - started >= 0.2
-
-        threading.Timer(0.2, sessions.cancel, args=(job.name,)).start()
-        started = time.monotonic()
-        assert sessions.wait(timeout=10) == []
-        assert time.monotonic() - started < 5
-        release.set()
-
-
-def test_outstanding_runs_from_asked_to_collected(parent, store):
-    release = threading.Event()
-    runner = Echo(release=release)
-    with Sessions(parent, runner) as sessions:
-        assert sessions.outstanding() == []
-        job = sessions.ask("go")
-        assert sessions.outstanding() == [job.name]  # running
+        assert sessions._outstanding() == [job.name]  # running
         release.set()
         landed(sessions, job.name)
-        assert sessions.outstanding() == [job.name]  # answered, not collected
-        sessions.take()
-        assert sessions.outstanding() == []
+        assert sessions._outstanding() == [job.name]  # answered, not heard
+        answers(sessions)
+        assert sessions._outstanding() == []
 
 
-def test_a_resume_between_landing_and_the_hook_does_not_silence_it(
+def test_a_resume_between_landing_and_the_runs_end_carries_the_answer(
     parent, store, monkeypatch
 ):
     """``_record`` frees the branch before the run is done, so a resume
     can start in between and replace the job's current answer. The first
-    answer was recorded all the same, so the hook still hears it: once
-    per recorded answer, the second one included."""
-    heard = []
-    two = threading.Event()
+    answer's note was not heard when the resume came, so it is taken
+    back and the second carries it."""
     original = Sessions._land
     resumed = []
+    asked = threading.Event()
 
     def land_then_resume(self, name, task, answer, token):
         out = original(self, name, task, answer, token)
@@ -2340,22 +2197,15 @@ def test_a_resume_between_landing_and_the_hook_does_not_silence_it(
         if not resumed:
             resumed.append(name)
             self.ask("again", resume=name)
+            asked.set()
         return out
 
-    def on_answer(name, answer):
-        heard.append(str(answer))
-        if len(heard) == 2:
-            two.set()
-
     monkeypatch.setattr(Sessions, "_land", land_then_resume)
-    with Sessions(parent, Echo(), max_workers=2, on_answer=on_answer) as sessions:
-        sessions.ask("first")
-        assert two.wait(10)
-    # The first was not heard when the resume came, so the second carries
-    # it. The hooks may fire in either order: the resumed run can land and
-    # announce before the first run's hook is called.
-    assert sorted(heard) == [
-        "answering first",
-        "answering first"
-        + "\n\n[and then, asked again before that answer was read:]\n\nanswering again",
-    ]
+    with Sessions(parent, Echo(), max_workers=2, inbox=Inbox()) as sessions:
+        job = sessions.ask("first")
+        assert asked.wait(10)
+        landed(sessions, job.name)
+        assert [str(a) for _, a in answers(sessions)] == [
+            "answering first"
+            + "\n\n[and then, asked again before that answer was read:]\n\nanswering again",
+        ]

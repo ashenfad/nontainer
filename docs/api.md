@@ -29,7 +29,7 @@ to import it from:
 | `nontainer.turns` | `Turn`, `RunStatus`, the `TurnEvent` classes ([Conversation and turns](api/conversation.md#nontainerturns--the-turn-and-what-it-streams)) |
 | `nontainer.conversation` | the stored conversation's index ([Conversation and turns](api/conversation.md#nontainerconversation--the-stored-conversation)) |
 | `nontainer.traces` | a stored conversation rendered as files: the neutral run shape, `TraceSource`, `Trace` ([Conversation and turns](api/conversation.md#nontainertraces--a-conversation-rendered-as-files)) |
-| `nontainer.sessions` | `Sessions`, `until_settled`, `auntil_settled`, `Settled`, `answer_notes` ([Delegation](api/delegation.md#delegation-nontainersessions)) |
+| `nontainer.sessions` | `Sessions`, `until_settled`, `auntil_settled`, `Settled` ([Delegation](api/delegation.md#delegation-nontainersessions)) |
 | `nontainer.inbox` | `Inbox`, `Note`, `render`, `split`, `default_frame`, `MARK`; `InboxStore`, `InboxRow` and the two stores, `MemoryInboxStore` and `KvInboxStore`; `SETTLED_TTL`, `MAX_HOLD` ([Inbox and wake](api/inbox.md)) |
 | `nontainer.wake` | `Wake`, the wake policy for what a session does once a turn ends, and its decisions `Idle`, `Message`, `Woken`, `Spent`; `WAKE_BUDGET` ([the wake policy](api/inbox.md#the-wake-policy)) |
 | `nontainer.ledger` | `LedgerStore`, where `Sessions` keeps its jobs, and its two stores, `MemoryLedgerStore` and `KvLedgerStore`; `JobRow`, `BEAT_EVERY`, `ORPHAN_AFTER` ([the job ledger](sessions.md#the-job-table-a-ledger)) |
@@ -48,7 +48,7 @@ to import it from:
 | [Versioning](api/versioning.md) | `ws.index`, checkout, fork, take, merge, log, tags, diff |
 | [Runtime and executors](api/runtime.md) | `ws.runtime`, executors, `PythonConfig`, skills, presets, providers |
 | [Conversation and turns](api/conversation.md) | `nontainer.conversation`, `nontainer.traces`, `nontainer.values`, `nontainer.turns` |
-| [Delegation](api/delegation.md) | `nontainer.sessions`: `Sessions`, `until_settled`, `answer_notes` |
+| [Delegation](api/delegation.md) | `nontainer.sessions`: `Sessions`, `until_settled` |
 | [Inbox and wake](api/inbox.md) | `nontainer.inbox` (attempts, ids, the shared inbox, leases) and `nontainer.wake` |
 | [Adapters](api/adapters.md) | the shared toolset, agno (toolkit, sessions, traces, compaction), MCP |
 | [Apps and unit tests](api/apps.md) | `nontainer.apps`, `ws-pytest` and `ws-vitest` |
