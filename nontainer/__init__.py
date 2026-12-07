@@ -28,7 +28,8 @@ Public surface:
             CommitNotFoundError, BookkeepingLost, SessionsError,
             JobRunning, BranchExpired, CacheError, HarvestLost,
             LegacyLayoutError, LegacyDiskStoreError, WorkerSetupError,
-            HeadMoved, LandConflict, ChangesTooLarge, TurnInProgress
+            HeadMoved, LandConflict, ChangesTooLarge, TurnInProgress,
+            ScopeClosed
 
 Extension surfaces (built by the embedder, never assumed present):
 
@@ -64,6 +65,7 @@ from .errors import (
     LegacyDiskStoreError,
     LegacyLayoutError,
     NotSupportedError,
+    ScopeClosed,
     SessionIdError,
     SessionsError,
     TurnInProgress,
@@ -188,6 +190,7 @@ __all__ = [
     "LegacyLayoutError",
     "LegacyDiskStoreError",
     "TurnInProgress",
+    "ScopeClosed",
     "HeadMoved",
     "LandConflict",
     "ChangesTooLarge",

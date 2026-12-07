@@ -208,6 +208,24 @@ ws-ps out ID                 the result read for a call
   A kill is too late once the landing is claimed.
   Each change is a compare-and-swap on one key: about 1 ms a call in
   place on a disk store, 2 to 4 ms forked.
+- **Stopping a turn's calls** (`table.cancel`). Each call the toolset
+  runs in a turn records the turn's scope and run (`Call.scope`,
+  `Call.run`; `ws.turns.for_call()`). `cancel(scopes=)` kills the
+  running calls started in those turn attempts and closes the scopes: a
+  `start` in a closed one raises `ScopeClosed`, and the tool returns
+  `NOT_RUN` without running anything, so a tool call on its way when
+  the stop came is caught whichever comes first, with no polling. A
+  closed scope is forgotten after `orphan_after`. A turn that ends
+  cancelled or interrupted does this for its own scope, so a host stops
+  a turn by stopping its loop. `cancel(runs=)` selects by run, every
+  attempt of it, for an edit that cuts turns from the conversation.
+- **Unsaying** (`quiet=True`). The agent is never told of a call a
+  quiet cancel selects: a running one is killed and puts no note when
+  it ends, a finished one's note is withdrawn if still pending (from
+  the table's inbox; the toolset hands its own to the table it makes),
+  and the row is marked `quiet`, which no reconcile tells of. A cancel
+  that isn't quiet leaves a detached call's end note to say it was
+  stopped.
 - The newest `keep` (100) finished calls are kept, and every call whose
   work is on a scratch session (`kept`, `lost`) until `sweep` deletes
   that session.
@@ -333,10 +351,14 @@ table.output(id) -> str | None          # the result the agent read, once it end
 table.reconcile()                       # mark lapsed calls lost; tell the agent of
                                         # those, and of detached calls not yet told
 table.kill(id) -> bool                  # stop it (a request, for another table's call)
+table.cancel(*, scopes=(), runs=(), quiet=False) -> list[str]
+                                        # stop turn attempts' or runs' calls, refuse
+                                        # later starts in them; quiet: unsay them
 table.wait(id, timeout=None) -> Call    # still .running if it did not end in time
 table.sweep(*, older_than=3600.0) -> list[str]   # delete kept and lost calls' sessions
 table.attach(ws)                        # the table ws's ws-ps reads (the toolset does this)
-table.start(tool, command, *, fork=None) -> LiveCall   # record a call your own
+table.start(tool, command, *, fork=None, scope=None, run=None) -> LiveCall
+                                        # record a call your own
                                         # loop runs: live.bind(runtime), live.finish(state, ...)
 
 @dataclass(frozen=True)
@@ -356,6 +378,9 @@ class Call:
     detached: bool                      # the agent got a stand-in for it
     noted: bool                         # a note told the agent how it ended
                                         # (detached) or that it was lost
+    scope: str | None                   # the turn attempt it started in
+    run: str | None                     # that turn's run
+    quiet: bool                         # unsaid: the agent never hears of it
 
 note_id(call_id, owner) -> str          # call-t4.<owner>: the id of that note
 ```

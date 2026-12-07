@@ -52,6 +52,7 @@ from dataclasses import asdict, dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
 
 from ._kvdoc import KvDocument, MemoryDocument, compact_json, drop_prefixes
+from .errors import ScopeClosed
 
 if TYPE_CHECKING:
     from .inbox import Inbox
@@ -183,6 +184,22 @@ class Call:
     """Whether the session's agent was told how the call ended in a
     note: a ``detached`` call's end, or a ``lost`` call's loss."""
 
+    scope: str | None = None
+    """The turn attempt it started in
+    (:attr:`Turn.scope <nontainer.turns.Turn.scope>`), which
+    :meth:`CallTable.cancel` selects by; ``None`` for a call started
+    outside any turn."""
+
+    run: str | None = None
+    """The run of the turn it started in, which :meth:`CallTable.cancel`
+    also selects by; ``None`` outside a turn, or until the turn's loop
+    names its run."""
+
+    quiet: bool = False
+    """Whether the agent is never to be told of it: a cancel that unsaid
+    its turn (``quiet=True``) withdrew any note about it, and no note
+    about it is put afterwards."""
+
     @property
     def running(self) -> bool:
         return self.state == "running"
@@ -202,6 +219,8 @@ class CallRows:
 
     next: int = 1
     calls: dict[str, Call] = field(default_factory=dict)
+    closed: dict[str, float] = field(default_factory=dict)
+    """The scopes :meth:`CallTable.cancel` closed, with when."""
 
 
 @runtime_checkable
@@ -225,7 +244,7 @@ class CallStore(Protocol):
 
 
 def _copy_rows(rows: CallRows) -> CallRows:
-    return CallRows(rows.next, dict(rows.calls))
+    return CallRows(rows.next, dict(rows.calls), dict(rows.closed))
 
 
 class MemoryCallStore:
@@ -289,13 +308,13 @@ class KvCallStore:
 
 def _encode_rows(rows: CallRows) -> bytes:
     calls = [c.encode() for c in rows.calls.values()]
-    return compact_json({"next": rows.next, "calls": calls})
+    return compact_json({"next": rows.next, "calls": calls, "closed": rows.closed})
 
 
 def _decode_rows(raw: bytes) -> CallRows:
     data = json.loads(raw)
     calls = (Call.decode(c) for c in data["calls"])
-    return CallRows(data["next"], {c.id: c for c in calls})
+    return CallRows(data["next"], {c.id: c for c in calls}, data.get("closed", {}))
 
 
 def drop_shared(kv: Any, sessions: Iterable[str]) -> None:
@@ -525,15 +544,32 @@ class CallTable:
     # recording calls
     # ------------------------------------------------------------------
 
-    def start(self, tool: str, command: str, *, fork: str | None = None) -> LiveCall:
+    def start(
+        self,
+        tool: str,
+        command: str,
+        *,
+        fork: str | None = None,
+        scope: str | None = None,
+        run: str | None = None,
+    ) -> LiveCall:
         """Record a call starting: ``tool`` runs ``command`` (summarized
         with :func:`summarize`), on scratch session ``fork`` when it runs
-        on one. Returns the live handle the loop running it binds,
-        finishes, and (for a forked call) asks whether its change lands."""
+        on one, in turn attempt ``scope`` of run ``run`` when a turn
+        started it. Returns the live handle the loop running it binds,
+        finishes, and (for a forked call) asks whether its change lands.
+
+        Refused with :class:`~nontainer.ScopeClosed` when :meth:`cancel`
+        closed ``scope``: the turn was stopped, and the call runs
+        nothing."""
         now = time.time()
 
         def add(rows: CallRows, read: Any) -> Any:
             owed = self._mark_lapsed(rows, now)
+            if scope is not None and scope in rows.closed:
+                raise ScopeClosed(
+                    f"turn attempt {scope!r} was stopped: {tool} did not start"
+                )
             call_id = f"t{rows.next}"
             rows.next += 1
             rows.calls[call_id] = Call(
@@ -545,6 +581,8 @@ class CallTable:
                 fork=fork,
                 owner=self._owner,
                 beat=now,
+                scope=scope,
+                run=run,
             )
             return (call_id, owed), {}, self._trim(rows)
 
@@ -713,6 +751,97 @@ class CallTable:
 
         return self._records.change(request)
 
+    def cancel(
+        self,
+        *,
+        scopes: Iterable[str] = (),
+        runs: Iterable[str] = (),
+        quiet: bool = False,
+    ) -> list[str]:
+        """Stop the calls started in turn attempts ``scopes``
+        (:attr:`Turn.scope <nontainer.turns.Turn.scope>`) and in runs
+        ``runs``; the ids of the running ones it stopped, or asked
+        another table to stop.
+
+        Each running call selected is killed as :meth:`kill` kills it.
+        The scopes named, and those of the calls selected, are closed: a
+        :meth:`start` in one raises :class:`~nontainer.ScopeClosed`, so a
+        tool call already on its way when the stop came runs nothing,
+        whichever of the two comes first. A closed scope is forgotten
+        after ``orphan_after``. A turn that ends cancelled or interrupted
+        closes its own scope this way, so a host stops a turn by stopping
+        its loop; calls of earlier turns, left running in the background,
+        are in other scopes and go on.
+
+        ``quiet=True`` is for unsaying turns, as an edit that cuts them
+        from the conversation does: the agent is never told of a call
+        selected. A running one is killed and puts no note when it ends,
+        and a finished one's note, if still pending in the table's inbox,
+        is withdrawn.
+        """
+        scopes, runs = set(scopes), set(runs)
+        now = time.time()
+
+        def close(rows: CallRows, read: Any) -> Any:
+            picked = [
+                c
+                for c in rows.calls.values()
+                if (c.scope is not None and c.scope in scopes)
+                or (c.run is not None and c.run in runs)
+            ]
+            for scope in scopes | {c.scope for c in picked if c.scope is not None}:
+                rows.closed[scope] = now
+            stopping: list[str] = []
+            for call in picked:
+                row = replace(call, quiet=True) if quiet else call
+                if call.running and not call.landing:
+                    stopping.append(call.id)
+                    row = replace(row, kill_requested=True)
+                rows.calls[call.id] = row
+            return (picked, stopping), {}, set()
+
+        picked, stopping = self._records.change(close)
+        stopped: list[str] = []
+        for call_id in stopping:
+            with self._lock:
+                live = self._live.get(call_id)
+            # Another table's call: the request in the row is its stop.
+            if live is None or live.kill():
+                stopped.append(call_id)
+        if quiet:
+            self._withdraw(picked)
+        return stopped
+
+    def _withdraw(self, calls: Iterable[Call]) -> None:
+        """Take back the notes about ``calls`` still pending."""
+        if self._inbox is None:
+            return
+        for call in calls:
+            try:
+                self._inbox.withdraw(note_id(call.id, call.owner))
+            except Exception:  # noqa: BLE001 - one note left is no reason to stop
+                _logger.warning(
+                    "calltable: withdrawing call %s's note failed",
+                    call.id,
+                    exc_info=True,
+                )
+
+    def _bind_run(self, scope: str, run: str) -> None:
+        """Name run ``run`` on the calls of turn attempt ``scope`` that
+        started before the turn's loop named it."""
+
+        def name(rows: CallRows, read: Any) -> Any:
+            for call_id, call in rows.calls.items():
+                if call.scope == scope and call.run is None:
+                    rows.calls[call_id] = replace(call, run=run)
+            return None, {}, set()
+
+        if any(
+            c.scope == scope and c.run is None
+            for c in self._records.rows().calls.values()
+        ):
+            self._records.change(name)
+
     def wait(self, call_id: str, timeout: float | None = None) -> Call:
         """Wait up to ``timeout`` seconds (``None``: for as long as it
         takes) for call ``call_id`` to end; the call as it is then,
@@ -793,8 +922,12 @@ class CallTable:
         )
 
     def _mark_lapsed(self, rows: CallRows, now: float) -> bool:
-        """Mark lost every call whose lease lapsed, on a shared table;
+        """Mark lost every call whose lease lapsed, on a shared table,
+        and forget scopes closed longer ago than ``orphan_after``;
         whether the agent is owed a note about a call it has not had."""
+        for scope, at in list(rows.closed.items()):
+            if now - at >= self._orphan_after:
+                del rows.closed[scope]
         if self.shared:
             for call_id, call in rows.calls.items():
                 if self._lapsed(call, now):
@@ -806,8 +939,9 @@ class CallTable:
     def reconcile(self) -> None:
         """On a shared table, mark lost the calls whose lease lapsed; on
         any table, tell the agent about every call it is owed a note
-        about: a lost call, or a detached call whose own note telling of
-        its end did not go in.
+        about (a lost call, or a detached call whose own note telling of
+        its end did not go in), and forget scopes closed longer ago than
+        ``orphan_after``.
 
         The one way rows change without a call running here. The table
         does it when it starts a call, kills or waits for one, sweeps,
@@ -816,8 +950,10 @@ class CallTable:
         would otherwise look at (on opening a session after a restart,
         say)."""
         now = time.time()
-        rows = self._records.rows().calls
-        if not any(self._lapsed(c, now) or _owed(c) for c in rows.values()):
+        rows = self._records.rows()
+        if not any(
+            self._lapsed(c, now) or _owed(c) for c in rows.calls.values()
+        ) and not any(now - at >= self._orphan_after for at in rows.closed.values()):
             return
 
         def mark(rows: CallRows, read: Any) -> Any:
@@ -856,14 +992,19 @@ class CallTable:
             told.append(call)
 
         def noted(rows: CallRows, read: Any) -> Any:
+            unsaid: list[Call] = []
             for call in told:
                 row = rows.calls.get(call.id)
-                if row is not None and row.state == call.state and _owed(row):
+                if row is not None and row.quiet:
+                    unsaid.append(row)
+                elif row is not None and row.state == call.state and _owed(row):
                     rows.calls[call.id] = replace(row, noted=True)
-            return None, {}, set()
+            return unsaid, {}, set()
 
         if told:
-            self._records.change(noted)
+            # A cancel that unsaid a call while its note went in may have
+            # looked for the note before it was there: take it back here.
+            self._withdraw(self._records.change(noted))
 
     def _renew(self, now: float) -> None:
         with self._lock:
@@ -944,8 +1085,10 @@ def _unknown(call_id: str) -> str:
 def _owed(call: Call) -> bool:
     """Whether the agent is owed a note about ``call`` it has not had: a
     lost call, or a detached call that ended without telling of it."""
-    return not call.noted and (
-        call.state == "lost" or (call.detached and not call.running)
+    return (
+        not call.noted
+        and not call.quiet
+        and (call.state == "lost" or (call.detached and not call.running))
     )
 
 

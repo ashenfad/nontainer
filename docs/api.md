@@ -66,6 +66,7 @@ and arguments that don't fit a constructor (`HostObject`,
 `SessionIdError` · `CommitNotFoundError` · `BookkeepingLost` ·
 `SessionsError` (no such job, or an ask refused) · `JobRunning` (not yet) ·
 `TurnInProgress` (a turn is already open on this workspace) ·
+`ScopeClosed` (a call started in a turn attempt that was stopped) ·
 `BranchExpired` (the job's branch was swept) · `LegacyLayoutError` (a
 head written before monkeyfs 0.1.10, which `store.migrate_layout`
 converts) · `LegacyDiskStoreError` (a disk store written by 0.16 or

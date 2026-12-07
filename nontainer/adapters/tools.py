@@ -111,6 +111,10 @@ WAIT_LIMIT = 600.0
 #: carries, in characters; ``ws-ps out`` prints all of it.
 END_INLINE = 2000
 
+#: What a call reads when its turn was stopped before it started
+#: (:class:`~nontainer.ScopeClosed`): it ran nothing.
+NOT_RUN = "[not run: this turn was stopped before the call started]"
+
 #: How often, in seconds, a detachable call looks for a note from the
 #: person the agent works for while it runs. On a shared inbox each look
 #: is one read of the inbox's state.
@@ -323,6 +327,15 @@ def _fail(
         _logger.warning(
             "tools: recording call %s's failure failed", live.id, exc_info=True
         )
+
+
+def _unsaid(table: "CallTable", call_id: str) -> bool:
+    """Whether a quiet cancel unsaid call ``call_id`` (:attr:`Call.quiet
+    <nontainer.calltable.Call.quiet>`)."""
+    try:
+        return table.get(call_id).quiet
+    except KeyError:
+        return False
 
 
 def _grace(detach: Any) -> float | None:
@@ -803,15 +816,26 @@ class Toolset:
         """Record a call of ``tool`` running ``command`` in the call table;
         its row, and whether it runs on a fork: with ``calls="fork"``,
         unless the workspace can't fork or ``in_place`` says this call
-        can't."""
+        can't. :class:`~nontainer.ScopeClosed` when its turn was stopped."""
         from ..calls import scratch_name, unforkable
 
         ws = self.workspace
         fork = self.calls == "fork" and not in_place and unforkable(ws) is None
-        live = self.call_table.start(
-            tool, command, fork=scratch_name(ws) if fork else None
-        )
+        live = self._record(tool, command, fork=scratch_name(ws) if fork else None)
         return live, fork
+
+    def _record(
+        self, tool: str, command: str, *, fork: str | None = None
+    ) -> "LiveCall":
+        """Start a row for a call, under the turn it belongs to."""
+        turn = self.workspace.turns.for_call()
+        return self.call_table.start(
+            tool,
+            command,
+            fork=fork,
+            scope=turn.scope if turn is not None else None,
+            run=turn.run_id if turn is not None else None,
+        )
 
     def _run(
         self, live: "LiveCall", fork: bool, tool: str, work: Callable[[Workspace], T]
@@ -844,9 +868,13 @@ class Toolset:
         closing the workspace waits until it has. The fence is let go
         either way when this returns."""
         from ..calls import hold_close, let_close
+        from ..errors import ScopeClosed
 
         with self.lock:
-            live, fork = self._start(tool, command, in_place=in_place)
+            try:
+                live, fork = self._start(tool, command, in_place=in_place)
+            except ScopeClosed:
+                return ToolOutput(NOT_RUN, is_error=True)
             if fork and self.detach is not None:
                 race = _Race()
                 # Taken here, not on the thread: a close that comes before
@@ -947,19 +975,28 @@ class Toolset:
         from ..calltable import note_id
         from ..inbox import CALLS_LABEL
 
+        table = self.call_table
+        if _unsaid(table, live.id):
+            return False  # the agent never hears of it
         text = _end_text(
             live, tool, command, time.monotonic() - race.started, out, error, self._wsps
         )
+        note = note_id(live.id, table.owner)
         try:
             self.inbox.put(
                 text,
-                id=note_id(live.id, self.call_table.owner),
+                id=note,
                 kind="mechanism",
                 label=CALLS_LABEL,
                 call=live.id,
                 images=_note_images(out),
                 if_absent=True,
             )
+            # A cancel that unsaid the call while the note went in may
+            # have looked for it before it was there: take it back here.
+            if _unsaid(table, live.id):
+                self.inbox.withdraw(note)
+                return False
         except Exception:  # noqa: BLE001 - the row is noted later instead
             _logger.warning(
                 "tools: noting detached call %s's end failed", live.id, exc_info=True
@@ -1258,7 +1295,12 @@ class Toolset:
             )
         target = resume or (name if action == "resume" else "")
         command = f"resume {target}: {task}" if target else f"ask: {task}"
-        live = self.call_table.start("sessions", command)
+        from ..errors import ScopeClosed
+
+        try:
+            live = self._record("sessions", command)
+        except ScopeClosed:
+            return ToolOutput(NOT_RUN, is_error=True)
         stop = self._wait_stop(live, cancelled)
         try:
             text = run_action(

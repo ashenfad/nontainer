@@ -206,12 +206,15 @@ pydantic never is.
 ws.turn(run_id=None, *, resume=False, inbox=None, harness=None, sources=()) -> Turn
 ws.turns.begin(...) -> Turn          # the same, spelled for hook-based loops
 ws.turns.current -> Turn | None      # the turn open now
+ws.turns.for_call() -> Turn | None   # the turn a call starting now belongs to
 
 with ws.turn(run_id, inbox=inbox, harness="mine") as turn:   # or async with
     ...                                  # the loop: model calls, tool calls
     turn.complete(body=run, record=...)  # or leave the block normally
 turn.bind(run_id)                        # once, for a loop that mints the id
 turn.run_id, turn.open                   # the run it names; whether it is still open
+turn.scope                               # this attempt's scope ("turn-5c1e…"), which
+                                         # its calls carry; closed on a stopped end
 turn.deliver_apart(*, vision=True) -> (text, notes)   # the queued notes, for a
                                          # message of their own after the round
 await turn.adeliver_apart()              # the same, awaiting on_delivered
@@ -239,6 +242,17 @@ session, and a workspace has one open at a time (another refuses with
 3. lands **one** commit with everything the turn left staged, stamped
    `{"tool": "turn", "runs": {run_id: status}}`, plus `"message"` when
    one is given. Nothing commits when nothing changed.
+
+A turn that ends `cancelled` or `interrupted` first closes its scope
+(`turn.scope`, fresh for every attempt, a resume of the run included)
+in the call table attached to the workspace (`Toolset` attaches its
+own): the calls the attempt started are killed, and a tool call still
+on its way when the stop came runs nothing (`ScopeClosed`), whichever
+reaches the table first. So a host stops a turn by stopping its loop.
+An earlier turn's detached calls are in other scopes and run on, and a
+turn that completes closes nothing. With no turn open, a call belongs to
+the last turn if it was stopped, and to none otherwise
+(`ws.turns.for_call()`).
 
 When storing the run raises, the stored conversation is left as it
 was and the attempt's notes go back to the front of the queue rather
