@@ -3284,11 +3284,18 @@ def run_action(
                         "nothing to stop."
                     )
                 unanswered = [a for a in job.asks if a.state == "unanswered"]
+                # An async runner's run is a task, which the cancel
+                # stops; a synchronous one is the embedder's loop, which
+                # nothing here can interrupt.
+                how = (
+                    "it is stopped"
+                    if _is_async(sessions._runner)
+                    else "its runner can't be interrupted, so it runs on"
+                )
                 return (
-                    f"{job.name} cancelled: its answer will be discarded. A "
-                    "delegate already working cannot be interrupted, and its "
-                    f"branch is left as it is (ws-git diff {job.name})."
-                    + unanswered_text(unanswered)
+                    f"{job.name} cancelled: {how}, and its answer will be "
+                    "discarded. Its branch is left as it is (ws-git diff "
+                    f"{job.name})." + unanswered_text(unanswered)
                 )
             job = sessions.pin(name)
             return (
