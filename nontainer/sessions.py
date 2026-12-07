@@ -70,6 +70,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Any, Literal
 
 from .answers import (
+    killed_answer,
     leave_unanswered,
     orphan_answer,
     render_answer,
@@ -83,6 +84,7 @@ from .calltable import (
     decode_answer,
     encode_answer,
     note_id,
+    note_parts,
     summarize,
 )
 from .errors import (
@@ -90,6 +92,7 @@ from .errors import (
     CommitNotFoundError,
     JobRunning,
     NotSupportedError,
+    ScopeClosed,
     SessionsError,
     WorkspaceError,
 )
@@ -676,10 +679,16 @@ class Sessions:
 
     def list(self) -> list[Job]:
         """Every job this session has asked for, oldest first: each
-        child as its latest run left it."""
+        child as its latest run left it. A child an edit unsaid
+        (:attr:`Child.unsaid <nontainer.calltable.Child.unsaid>`) is left
+        out: as far as the agent knows, it never asked for it."""
         self._reconcile()
         rows = self._rows()
-        jobs = [_job(child, rows.latest(name)) for name, child in rows.children.items()]
+        jobs = [
+            _job(child, rows.latest(name))
+            for name, child in rows.children.items()
+            if not child.unsaid
+        ]
         return sorted(jobs, key=lambda j: (j.started, j.name))
 
     def result(self, name: str) -> Answer:
@@ -690,8 +699,10 @@ class Sessions:
         than blocking it —
         :class:`~nontainer.BranchExpired` for a job whose branch
         :meth:`sweep` has taken, and
-        :class:`~nontainer.SessionsError` for a name no job has, or a
-        job whose answer was discarded by :meth:`cancel`.
+        :class:`~nontainer.SessionsError` for a name no job has. A run
+        that was lost, or stopped before it answered (:meth:`cancel`, a
+        kill, a stop of the turn that asked), reads as a failed answer
+        saying so.
 
         A read: it changes nothing, and the answer's note stays as it
         is. The agent's ``sessions result`` takes the note back when it
@@ -729,11 +740,8 @@ class Sessions:
             else None
         )
         if output is None:
-            raise SessionsError(
-                f"job {key!r} was cancelled, so its answer was discarded. "
-                f"The branch is still there as the delegate left it: "
-                f"ws-git diff {key} shows what it had done."
-            )
+            # Stopped (or being stopped) before it answered.
+            return key, row, killed_answer(row)
         return key, row, decode_answer(output)
 
     def _collect(self, name: str) -> Answer:
@@ -746,11 +754,39 @@ class Sessions:
         The note is the one for the run whose answer is returned, which
         a resume landing meanwhile doesn't change. It is put first, in
         case the run's own put hasn't come yet or failed: a put of the
-        same id later finds it here, withdrawn, and adds nothing."""
+        same id later finds it here, withdrawn, and adds nothing. So is
+        the note of a run being stopped whose runner has yet to return:
+        the caller hands the model the stop now."""
         _, row, answer = self._answer(name)
-        self._post(row.id)
+        if row.running:
+            self._put_stopped(row)
+        else:
+            self._post(row.id)
         self._withdraw(row)
         return answer
+
+    def _put_stopped(self, row: Call) -> None:
+        """Put the note that tells run ``row`` was stopped, before the
+        run has ended: under the row's note id, only if absent. Never
+        raises: the run's end puts it later."""
+        inbox = self._table.inbox
+        if inbox is None:
+            return
+        try:
+            text, label, extra = note_parts(row, None)
+            inbox.put(
+                text,
+                id=note_id(row.id, row.owner),
+                kind="mechanism",
+                label=label,
+                call=row.id,
+                if_absent=True,
+                **extra,
+            )
+        except Exception:  # noqa: BLE001 - the run's end puts it
+            _logger.warning(
+                "sessions: could not note run %s's stop", row.id, exc_info=True
+            )
 
     def _outstanding(self) -> list[str]:
         """The jobs this session has not heard the end of: a run still
@@ -910,9 +946,13 @@ class Sessions:
 
             def mark(rows: CallRows, read: Any) -> Any:
                 row = _run_row(rows, name, run)
-                if row is None or not row.running or row.kill_requested:
+                if row is None or not row.running:
                     return [], {}, set()
+                # A kill that came through the table (a cancel of the
+                # turn, another process's request) marked the row first.
                 asks, unanswered = leave_unanswered(row.asks, run)
+                if row.kill_requested and not unanswered:
+                    return [], {}, set()
                 rows.calls[row.id] = replace(row, kill_requested=True, asks=asks)
                 return unanswered, {}, set()
 
@@ -1494,11 +1534,14 @@ class Sessions:
         breath. The loser is refused rather than sharing the child.
 
         The run is a new row in the call table, and the child's record
-        is written in the same change. A resumed child keeps its record
-        — where it was forked from, its base, whether a caller has kept
-        it — READ HERE, in the change that adds the run, so a ``keep``
-        that lands while the resume is being prepared is not overwritten
-        by a copy taken a moment earlier. An answer an earlier run gave
+        is written in the same change. The row records the turn attempt
+        the ask came in (``ws.turns.for_call()``), so a stop of that turn
+        stops the run, and an ask in an attempt already stopped is
+        refused with :class:`~nontainer.ScopeClosed`. A resumed child
+        keeps its record — where it was forked from, its base, whether a
+        caller has kept it — READ HERE, in the change that adds the run,
+        so a ``keep`` that lands while the resume is being prepared is
+        not overwritten by a copy taken a moment earlier. An answer an earlier run gave
         stays that run's, with its note. On a shared table the same
         change refuses a child whose run another helper holds.
 
@@ -1521,8 +1564,12 @@ class Sessions:
             token = self._token + 1
             run = self._run_id(token)
             now = time.time()
+            turn = self._ws.turns.for_call()
+            scope = None if turn is None else turn.scope
+            turn_run = None if turn is None else turn.run_id
 
             def install(rows: CallRows, read: Any) -> Any:
+                asked_in = self._table.admit(rows, scope, turn_run, "sessions ask")
                 current = rows.children.get(name)
                 latest = rows.latest(name)
                 if self._held(latest, now):
@@ -1540,12 +1587,29 @@ class Sessions:
                     record = replace(
                         current, touched=now, origin=job.origin or current.origin
                     )
+                    if record.unsaid:
+                        # Asked for again: said, by this turn's run.
+                        record = replace(record, unsaid=False, run=asked_in)
                 else:
                     record = Child(
-                        name, base=base, source=source, origin=job.origin, touched=now
+                        name,
+                        base=base,
+                        source=source,
+                        origin=job.origin,
+                        touched=now,
+                        run=asked_in,
                     )
                 rows.children[name] = record
-                row = _run_call(rows, name, run, job.task, self._table.owner, now)
+                row = _run_call(
+                    rows,
+                    name,
+                    run,
+                    job.task,
+                    self._table.owner,
+                    now,
+                    scope=scope,
+                    turn_run=asked_in,
+                )
                 return (
                     (_job(record, row), record.base, row.id, current),
                     {},
@@ -1948,21 +2012,23 @@ class Sessions:
 
         def end(rows: CallRows, read: Any) -> Any:
             row = _run_row(rows, name, run)
-            if row is not None and row.running:
-                asks, _ = leave_unanswered(row.asks, run)
-                rows.calls[row.id] = replace(
-                    row, state="killed", finished=now, asks=asks
-                )
-            return None, {}, set()
+            if row is None or not row.running:
+                return None, {}, set()
+            asks, _ = leave_unanswered(row.asks, run)
+            rows.calls[row.id] = replace(row, state="killed", finished=now, asks=asks)
+            return row.id, {}, set()
 
+        ended: str | None = None
         try:
-            self._table.records.change(end)
+            ended = self._table.records.change(end)
         except Exception:  # noqa: BLE001 - the lease lapses on its own
             _logger.warning("sessions: could not end %s's run", name, exc_info=True)
         with self._lock:
             live = self._lives.pop(token, None)
         if live is not None:
             live.forget()
+        if ended is not None:
+            self._post(ended)
 
     def _release_locked(self, name: str, token: int) -> None:
         """:meth:`_release` for a caller already under the lock.
@@ -2542,7 +2608,7 @@ class Sessions:
                 rows.calls[row.id] = replace(
                     row, state="killed", finished=now, asks=asks
                 )
-                return ("cancelled", answer, None, []), {}, set()
+                return ("cancelled", answer, row.id, []), {}, set()
             if not row.running:
                 return ("fenced", answer, None, []), {}, set()
             asks, carried, unanswered = _mark_asks(
@@ -2574,6 +2640,8 @@ class Sessions:
                     self._table.owner,
                     now,
                     tuple(carried),
+                    scope=row.scope,
+                    turn_run=row.run,
                 )
             return (
                 ("recorded", said, row.id, carried),
@@ -2611,6 +2679,10 @@ class Sessions:
                 self._post(row_id)
                 self._notify_locked()
             elif outcome == "cancelled":
+                # Stopped before it answered: told so, unless the stop
+                # was quiet.
+                assert row_id is not None
+                self._post(row_id)
                 self._notify_locked()
         if outcome in ("fenced", "superseded"):
             _logger.warning(
@@ -2778,6 +2850,7 @@ def _job(child: Child, row: Call | None) -> Job:
         uncommitted=row.uncommitted,
         origin=child.origin,
         asks=asks,
+        call=row.id,
     )
 
 
@@ -2798,11 +2871,15 @@ def _run_call(
     owner: str,
     now: float,
     asks: "tuple[Ask, ...]" = (),
+    *,
+    scope: str | None = None,
+    turn_run: str | None = None,
 ) -> Call:
     """Add a row for run ``run`` of child ``name``, asked ``task``,
-    running under the table ``owner`` names; returns it. A run started
-    by asks the last run never read holds them (``asks``, carried into
-    it), so a cancel or a failed start leaves them unanswered."""
+    running under the table ``owner`` names, in turn attempt ``scope`` of
+    the parent's run ``turn_run``; returns it. A run started by asks the
+    last run never read holds them (``asks``, carried into it), so a
+    cancel or a failed start leaves them unanswered."""
     row_id = f"t{rows.next}"
     rows.next += 1
     row = Call(
@@ -2817,6 +2894,8 @@ def _run_call(
         child_run=run,
         task=task,
         asks=asks,
+        scope=scope,
+        run=turn_run,
     )
     rows.calls[row_id] = row
     return row
@@ -2826,9 +2905,9 @@ def _unheard(
     call: Call, child: Child, states: "dict[str, str]", *, pending_only: bool
 ) -> bool:
     """Whether the end of run ``call`` is still to reach its caller:
-    answered or lost, and not yet told in a note, or its note pending
-    (or, unless ``pending_only``, delivered and not yet settled)."""
-    if call.quiet or child.expired or call.state not in ("done", "lost"):
+    over, and not yet told in a note, or its note pending (or, unless
+    ``pending_only``, delivered and not yet settled)."""
+    if call.quiet or child.expired or call.running:
         return False
     if not call.noted:
         return True
@@ -3157,6 +3236,11 @@ def _wake(wakes: bool) -> str:
     return f" {WAKE_HINT}" if wakes else ""
 
 
+def _as_call(job: Job) -> str:
+    """The run's row id, as the ask names it."""
+    return f" (call {job.call})" if job.call else ""
+
+
 def render_sent(job: Job, task: str, *, wakes: bool = False) -> str:
     """What a caller reads once an ask has gone to a delegate it already
     has: the same either way, since which run answers is the helper's
@@ -3164,7 +3248,7 @@ def render_sent(job: Job, task: str, *, wakes: bool = False) -> str:
     the answer's note, so the caller is told to end its turn rather than
     wait (:data:`~nontainer.inbox.WAKE_HINT`)."""
     return (
-        f"sent to {job.name}: {_summary(task)}\n"
+        f"sent to {job.name}{_as_call(job)}: {_summary(task)}\n"
         "a delegate still working reads it at its next tool result; otherwise "
         "it starts the next run. Either way its answer covers it, and "
         f"`sessions result {job.name}` collects that once it lands." + _wake(wakes)
@@ -3176,7 +3260,7 @@ def render_job(job: Job, *, wakes: bool = False) -> str:
     for :func:`render_sent`."""
     where = f", forked from {job.origin[0]}" if job.origin else ""
     return (
-        f"delegated to {job.name}{where}: {_summary(job.task)}\n"
+        f"delegated to {job.name}{where}{_as_call(job)}: {_summary(job.task)}\n"
         "the answer arrives on a later turn; `sessions list` shows progress "
         f"and `sessions result {job.name}` collects it." + _wake(wakes)
     )
@@ -3191,10 +3275,11 @@ def render_unwaited(
     delegate goes on working either way. ``wakes`` as for
     :func:`render_sent`."""
     head = (render_sent(job, task) if sent else render_job(job)).splitlines()[0]
+    stop = f" (ws-ps kill {job.call} stops it)" if job.call else ""
     return (
-        f"{head}\n[stopped waiting for it {why}. {job.name} goes on working, "
-        "and its answer arrives as a note when it lands: don't assume what "
-        f"it says.{_wake(wakes)}]"
+        f"{head}\n[stopped waiting for it {why}. {job.name} goes on "
+        f"working{stop}, and its answer arrives as a note when it lands: "
+        f"don't assume what it says.{_wake(wakes)}]"
     )
 
 
@@ -3260,6 +3345,10 @@ def run_action(
     (words that go on from "stopped waiting for it", such as "after
     41 s: the run was cancelled") ends the wait. The delegate goes on,
     and its answer comes back as a note, as if the ask had not waited.
+    A kill of the delegate's row ends the wait with its run.
+
+    :class:`~nontainer.ScopeClosed` is raised, not rendered: the turn
+    that asked was stopped, and nothing was asked.
 
     ``wakes`` tells the caller to end its turn rather than wait for a
     delegate's answer that comes as a note, for a harness that starts a
@@ -3336,6 +3425,9 @@ def run_action(
         )
     except JobRunning as e:
         return str(e)
+    except ScopeClosed:
+        # The turn that asked was stopped: the caller says so its way.
+        raise
     except (SessionsError, ValueError, WorkspaceError) as e:
         return f"sessions {action} failed: {e}"
 

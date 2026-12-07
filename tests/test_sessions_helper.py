@@ -524,8 +524,10 @@ def test_cancel_discards_the_answer_and_leaves_the_branch(parent, store):
         release.set()
         sessions.close()
 
-        with pytest.raises(SessionsError, match="cancelled"):
-            sessions.result(job.name)
+        answer = sessions.result(job.name)
+        assert answer.status == "failed" and answer.provenance["killed"]
+        assert "too late" not in answer.text
+        assert "stopped before it answered" in answer.text
         assert sessions.list()[0].status == "cancelled"
 
     # the branch is left exactly as the delegate left it
@@ -2021,8 +2023,8 @@ def test_answers_come_back_in_landing_order(parent, store):
         assert [name for name, _ in answers(sessions)] == [first.name, second.name]
 
 
-def test_a_cancelled_job_puts_no_note(parent, store):
-    """Its answer was discarded, so there is nothing to hand over."""
+def test_a_cancelled_job_is_told_as_stopped(parent, store):
+    """Its answer was discarded: the note says it was stopped."""
     release = threading.Event()
 
     class Slow(Scripted):
@@ -2036,7 +2038,9 @@ def test_a_cancelled_job_puts_no_note(parent, store):
         sessions.cancel(job.name)
         release.set()
         sessions.close()  # joins the worker
-        assert answers(sessions) == []
+        [(name, answer)] = answers(sessions)
+    assert name == job.name and answer.provenance["killed"]
+    assert "too late" not in answer.text
 
 
 def test_an_expired_jobs_note_is_taken_back(parent, store):
@@ -2140,7 +2144,7 @@ def test_a_wait_seeing_a_run_end_follows_a_resume_and_a_cancel(
         assert ended, "the wait outlived the cancel, held by the first run's end"
         # the wait was for the job's latest run, which the cancel ended;
         # the first run's answer is its own note
-        assert isinstance(got[0], SessionsError) and "cancelled" in str(got[0])
+        assert got[0].provenance["killed"]
         assert [str(a) for _, a in answers(sessions)] == ["answering go"]
 
 

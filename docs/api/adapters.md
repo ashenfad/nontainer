@@ -160,10 +160,9 @@ Landing(commit, kept, reason, conflicts, killed)
 ```
 
 **The call table and `ws-ps`** (`nontainer.calltable`). Every
-`terminal`, `run_python` and `test_app` call the toolset runs, every
-`sessions` ask that waits for its answer (below), and every run of a
-delegate ([sessions](../sessions.md#the-call-table)) is a row in its
-`call_table`: `t1`, `t2` and on, the tool, the first line of the
+`terminal`, `run_python` and `test_app` call the toolset runs, and
+every run of a delegate ([sessions](../sessions.md#the-call-table)), is
+a row in its `call_table`: `t1`, `t2` and on, the tool, the first line of the
 command (a `test_app` run's is a line naming its actions, `click #add,
 screenshot`), when it started and ended, what became of it, and the result
 the agent read. The workspace's `ws-ps` verb reads it, and a host's stop
@@ -308,12 +307,17 @@ so the agent answers the person at once instead of after the call.
   wait and a wait that ended early: don't sleep or poll, go on with
   other work or end the turn, and the note wakes the agent.
 
-**Waiting for a delegate.** A `sessions` ask with `wait=true` is a row
-in the call table while it waits (`ws-ps` lists it as `sessions`,
-`ask: <task>` or `resume <name>: <task>`). The wait gives the turn back
-before the answer when:
+**A delegate's run is a call.** Each run is a `sessions` row (`ws-ps`
+lists it as `<child>: <task>`), recorded in the turn that asked for it:
+a stop of that turn stops the run, as it stops the turn's other calls,
+and an ask in a turn already stopped returns `NOT_RUN`. `ws-ps kill`
+stops it too. A stopped run's answer is discarded, and the agent is
+told it was stopped in a note, unless the stop was quiet.
 
-- the row is killed (`ws-ps kill`, `table.kill`);
+**Waiting for a delegate.** A `sessions` ask with `wait=true` waits on
+the run's row. A kill or a stop of the turn ends the wait with the run.
+The wait alone ends before the answer, giving the turn back, when:
+
 - the harness's `cancelled` answers true (the agno toolkit passes its
   run's cancel check, the MCP server a cancelled request's, which is
   how a client's tool-call timeout ends it), or the workspace's runtime
@@ -328,15 +332,16 @@ The result then reads as the ask would without a wait, and says why the
 wait ended:
 
 ```
-delegated to lead.sleepy-otter: survey the repo
+delegated to lead.sleepy-otter (call t4): survey the repo
 [stopped waiting for it after 3.1 s, as a note for you came in.
-lead.sleepy-otter goes on working, and its answer arrives as a note when it
-lands: don't assume what it says.]
+lead.sleepy-otter goes on working (ws-ps kill t4 stops it), and its answer
+arrives as a note when it lands: don't assume what it says.]
 ```
 
-The delegate goes on either way, and its answer arrives as it would
-have without the wait: a note where the helper has an inbox, else
-through `sessions result`. An answer already there when the wait is
+The delegate goes on, unless the turn then ends stopped (a cancelled or
+interrupted turn stops what it asked for), and its answer arrives as it
+would have without the wait: a note in the helper's inbox, which
+`sessions result` also reads. An answer already there when the wait is
 told to stop is returned, and its note withdrawn. `Sessions.ask(wait=)`
 on the host API is unchanged.
 
@@ -374,8 +379,7 @@ table.tell(ids=None) -> int             # put the notes owed, as reconcile does
 class Call:
     id: str                             # t1, t2 and on
     tool: str                           # terminal, run_python, test_app,
-                                        # sessions (an ask waiting for its
-                                        # answer, or a delegate's run)
+                                        # sessions (a delegate's run)
     summary: str                        # the command's first line, cut short
     state: "running" | "done" | "kept" | "killed" | "failed" | "lost"
     started: float

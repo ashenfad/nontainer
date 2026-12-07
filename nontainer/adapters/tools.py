@@ -620,9 +620,10 @@ class Toolset:
     descriptions then tell the agent that a call can come back still
     running, and how ``ws-ps`` reads and stops one.
 
-    A ``sessions`` ask with ``wait=true`` is recorded in ``call_table``
-    while it waits, and stops waiting, the delegate working on, when
-    the row is killed, when the harness's ``cancelled`` says so or the
+    A delegate's run is a row in ``call_table``, so a kill of the row
+    or a stop of the turn that asked stops it, and a ``sessions`` ask
+    with ``wait=true`` ends with it. The wait alone ends, the delegate
+    working on, when the harness's ``cancelled`` says so or the
     workspace's runtime is interrupted, when a ``principal`` note has
     waited in ``inbox`` for the grace window (``detach``'s, or
     :data:`DETACH_GRACE`), or after ``wait_limit`` seconds (``None``:
@@ -1289,12 +1290,15 @@ class Toolset:
     ) -> ToolOutput:
         """Delegate to a fork of this session, and read it back.
 
-        An ask with ``wait`` is a call in the call table while it waits
-        (``ws-ps`` lists it as ``sessions``), and gives the turn back
-        before the answer when the row is killed, when ``cancelled``
-        answers true or the workspace's runtime is interrupted, when a
+        Each run of a delegate is a row in the call table (``ws-ps``
+        lists it as ``sessions``), in the turn that asked for it: a stop
+        of that turn stops the run, and a kill of the row (``ws-ps
+        kill``) does too. An ask in a turn already stopped runs nothing
+        (:data:`NOT_RUN`). An ask with ``wait`` waits on that row, and
+        gives the turn back before the answer when ``cancelled`` answers
+        true or the workspace's runtime is interrupted, when a
         ``principal`` note has waited the grace window, or after
-        :attr:`wait_limit`. The delegate goes on working, and the result
+        :attr:`wait_limit`: the delegate goes on working, and the result
         says so. ``cancelled`` is the harness's, never the model's."""
         from ..sessions import run_action
 
@@ -1310,40 +1314,28 @@ class Toolset:
             fork_from=fork_from,
             resume=resume,
         )
-        if not wait or action not in ("ask", "resume"):
-            return ToolOutput(
-                run_action(
-                    self.sessions, action, wait=wait, wakes=self.wakes, **arguments
-                )
-            )
-        target = resume or (name if action == "resume" else "")
-        command = f"resume {target}: {task}" if target else f"ask: {task}"
         from ..errors import ScopeClosed
 
+        waits = wait and action in ("ask", "resume")
         try:
-            live = self._record("sessions", command)
+            return ToolOutput(
+                run_action(
+                    self.sessions,
+                    action,
+                    wait=wait,
+                    stop=self._wait_stop(cancelled) if waits else None,
+                    wakes=self.wakes,
+                    **arguments,
+                )
+            )
         except ScopeClosed:
             return ToolOutput(NOT_RUN, is_error=True)
-        stop = self._wait_stop(live, cancelled)
-        try:
-            text = run_action(
-                self.sessions,
-                action,
-                wait=True,
-                stop=stop,
-                wakes=self.wakes,
-                **arguments,
-            )
-        except BaseException as e:
-            _fail(live, e)
-            raise
-        return _finish(live, None, ToolOutput(text))
 
     def _wait_stop(
-        self, live: "LiveCall", cancelled: Callable[[], bool] | None
+        self, cancelled: Callable[[], bool] | None
     ) -> Callable[[], str | None]:
-        """Why a ``sessions`` ask recorded as ``live`` should stop
-        waiting now, or ``None`` while it should wait on."""
+        """Why a ``sessions`` ask should stop waiting now, or ``None``
+        while it should wait on."""
         stopped = _stopped_by_interrupt(self.workspace, cancelled)
         grace = self.detach if self.detach is not None else DETACH_GRACE
         inbox, limit = self.inbox, self.wait_limit
@@ -1368,8 +1360,6 @@ class Toolset:
             nonlocal heard
             now = time.monotonic()
             took = _seconds(now - started)
-            if live.killed:
-                return f"after {took}: call {live.id} was stopped (ws-ps kill)"
             if stopped is not None and stopped():
                 return f"after {took}: the run was cancelled"
             if inbox is not None:

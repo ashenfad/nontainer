@@ -1495,11 +1495,13 @@ class Job:
     starts unless it is told otherwise."""
 
     asks: tuple[Ask, ...] = ()
-    """The follow-ups asked of the job after :attr:`task`, in the order
-    they were recorded, each with what became of it. One sent to a
-    delegate still working reaches it at its next tool result; one asked
-    once it has answered, before that answer was heard, continues the
-    job. Either way the answer the job ends with covers it."""
+    """The follow-ups sent to the latest run while it ran, and those the
+    run before it never read that it was started to answer, in the order
+    they were recorded, each with what became of it."""
+
+    call: str | None = None
+    """The latest run's row in the session's call table (``t4``): what
+    ``ws-ps`` lists, and what ``ws-ps kill`` stops."""
 
 
 @dataclass(frozen=True)

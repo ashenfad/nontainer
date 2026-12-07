@@ -27,8 +27,8 @@ helper.ask(task, *, name=None, paths=None, inherit=None, fork_from=None,
 await helper.aask(task, ...) -> Job | Answer
 helper.list() -> list[Job]; helper.result(name) -> Answer   # a read; JobRunning
                                                             # while it runs
-helper.cancel(name) -> Job   # the run's answer discarded; an async run is
-                             # stopped too
+helper.cancel(name) -> Job   # stops the run (an async one at once): its
+                             # answer discarded, a note says so
 helper.keep(name, *, kept=True); helper.base(name)   # kept=False takes a keep back
 helper.sweep(idle, *, min_age=3600, spare=())   # spare: names this sweep leaves alone
 helper.calls -> CallTable    # where its jobs' runs are kept
@@ -43,6 +43,7 @@ await auntil_settled(...)                   # run_turn awaited
 Settled(reply, wakes=0, unread=(), notes=0) # .text names the unread delegates
 Job.asks -> tuple[Ask, ...]  # the latest run's follow-ups, sent to it or
                              # carried into it, in record order
+Job.call -> str | None       # the latest run's row in helper.calls
 Ask(id, task, state="sent", asked=0.0, run="")  # state: sent | read | carried | unanswered;
                                                 # run: the run that answers it
 ```
@@ -56,6 +57,12 @@ helper whose runner is another ([sessions.md](../sessions.md#the-helper-nontaine
 A call table or an inbox that belongs to another session is refused
 with `SessionsError`, and so is a table that tells another inbox than
 the helper's, or none: a delegate's answer is its run's note.
+
+A run is a row in the call table, and the stops that reach a call
+reach it: `ws-ps kill`, the stop of the turn that asked, and a quiet
+cancel of that turn's run, which also unsays the child it asked for
+([sessions.md](../sessions.md#stopping-a-run)). A stopped run's
+answer reads as `failed` with provenance `{"killed": True, ...}`.
 
 `ask(resume=)` on a child whose run is in flight puts the task into the
 child's shared inbox and records it on the run, and each run's answer

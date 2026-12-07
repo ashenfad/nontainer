@@ -25,27 +25,27 @@ def answered(helper: Any) -> list[str]:
     return [n.job for n in helper.inbox.pending() if n.job is not None]
 
 
-def heard(helper: Any, timeout: float = 10.0) -> list[str]:
-    """Wait up to ``timeout`` seconds for an answer to be pending in
-    ``helper``'s inbox; the jobs whose answers are (``[]`` on a
-    timeout)."""
+def heard(helper: Any, timeout: float = 10.0, at_least: int = 1) -> list[str]:
+    """Wait up to ``timeout`` seconds for ``at_least`` answers to be
+    pending in ``helper``'s inbox; the jobs whose answers are (fewer on
+    a timeout)."""
     deadline = time.monotonic() + timeout
     while True:
         names = answered(helper)
         left = deadline - time.monotonic()
-        if names or left <= 0:
+        if len(names) >= at_least or left <= 0:
             return names
         helper.inbox.wait(timeout=min(left, 0.05), poll=0.02)
 
 
-async def aheard(helper: Any, timeout: float = 10.0) -> list[str]:
+async def aheard(helper: Any, timeout: float = 10.0, at_least: int = 1) -> list[str]:
     """:func:`heard`, from a coroutine."""
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout
     while True:
         names = answered(helper)
         left = deadline - loop.time()
-        if names or left <= 0:
+        if len(names) >= at_least or left <= 0:
             return names
         await helper.inbox.await_pending(timeout=min(left, 0.05), poll=0.02)
 
