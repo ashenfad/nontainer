@@ -500,8 +500,8 @@ class Sessions:
         with every other unread ask; a store with no shared inbox records
         the ask alone, and the next run takes it. Options that shape a
         new run (``paths``, ``inherit``, ``fork_from``, ``budget``,
-        ``runner``) are refused then, and so is an ask to a cancelled run
-        still stopping, whose answer will be discarded.
+        ``runner``) are refused then, and so is an ask to a run that was
+        stopped and is still stopping, whose answer will be discarded.
 
         A resume of a finished job starts its next run, and an answer
         the parent has not heard yet stays its own note: the parent
@@ -1614,7 +1614,7 @@ class Sessions:
             if row is None or not self._in_flight(name, row):
                 return None
             if row.running and row.kill_requested:
-                raise SessionsError(self._cancelled_in_flight(name))
+                raise SessionsError(self._stopping(name))
             if not row.running:
                 return None
             if shaping:
@@ -1643,11 +1643,11 @@ class Sessions:
                 if row is None or child is None or row.child_run != run:
                     return ("landed", None), {}, set()
                 if row.state == "lost":
-                    return ("orphaned", None), {}, set()
+                    return ("lost", None), {}, set()
                 if not row.running:
                     return ("landed", None), {}, set()
                 if row.kill_requested:
-                    return ("cancelled", None), {}, set()
+                    return ("stopping", None), {}, set()
                 row = replace(
                     row, asks=(*row.asks, Ask(ask_id, task, "sent", now, run))
                 )
@@ -1661,8 +1661,8 @@ class Sessions:
             if outcome == "sent":
                 return self._wait_job(name) if wait else job
             before = self._retire(name, [ask_id]).get(ask_id) if inbox else None
-            if outcome == "cancelled":
-                raise SessionsError(self._cancelled_in_flight(name))
+            if outcome == "stopping":
+                raise SessionsError(self._stopping(name))
             rows = self._rows()
             if outcome == "landed" and before in ("delivered", "settled"):
                 # The run that just landed read it, and its answer covers
@@ -1695,12 +1695,13 @@ class Sessions:
                 "sessions: could not record an ask to %s", name, exc_info=True
             )
 
-    def _cancelled_in_flight(self, name: str) -> str:
-        """Why an ask to a cancelled run that is still stopping is refused."""
+    def _stopping(self, name: str) -> str:
+        """Why an ask to a run that was stopped (a cancel, a kill, a stop
+        of the turn that asked) and is still stopping is refused."""
         return (
-            f"{name} was cancelled, and its run is still stopping: its answer "
-            "will be discarded, so there is nothing to send this to. Ask again "
-            "once it has stopped (sessions list shows when)"
+            f"{name}'s run was stopped and is still stopping: whatever it "
+            "would have answered is discarded, so there is nothing to send "
+            "this to. Ask again once it has stopped (sessions list shows when)"
         )
 
     def _ending(self, name: str, row: Call | None) -> Future | None:
@@ -2491,7 +2492,7 @@ class Sessions:
                 rows.calls[row.id] = replace(
                     row, state="killed", finished=now, asks=asks
                 )
-                return ("cancelled", answer, row.id, []), {}, set()
+                return ("killed", answer, row.id, []), {}, set()
             if not row.running:
                 return ("fenced", answer, None, []), {}, set()
             asks, carried, unanswered = _mark_asks(
@@ -2561,7 +2562,7 @@ class Sessions:
                 assert row_id is not None
                 self._post(row_id)
                 self._notify_locked()
-            elif outcome == "cancelled":
+            elif outcome == "killed":
                 # Stopped before it answered: told so, unless the stop
                 # was quiet.
                 assert row_id is not None

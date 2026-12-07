@@ -154,8 +154,8 @@ def test_a_change_that_no_longer_applies_is_held_not_landed(ws, store):
     held = out.text.rsplit("held on session ", 1)[1].rstrip(".]\n")
     _settled(ws)
     assert held in store.sessions()
-    with store.open(held) as orphan:
-        assert orphan.files.read("/workspace/a.txt") == b"call\n"
+    with store.open(held) as scratch:
+        assert scratch.files.read("/workspace/a.txt") == b"call\n"
 
 
 def test_a_session_that_moved_elsewhere_still_takes_the_change(ws):

@@ -358,7 +358,7 @@ def test_a_cancel_with_nothing_unheard_answers_as_stopped(parent, store):
         assert stopped.status == "failed" and stopped.provenance["killed"]
 
 
-def test_an_orphan_leaves_its_asks_unanswered_and_says_so(store, parent):
+def test_a_lost_run_leaves_its_asks_unanswered_and_says_so(store, parent):
     from nontainer.protocol import Ask
 
     name = "analyst.ghost"
@@ -664,8 +664,8 @@ def test_a_run_that_cannot_start_or_record_still_frees_the_branch(
         assert asks(row) == [("also the date", "unanswered")]
 
 
-def test_a_resume_of_an_orphan_leaves_its_report_to_its_note(store, parent):
-    """An orphan's report is told in its own note; a resume starts a new
+def test_a_resume_of_a_lost_run_leaves_its_report_to_its_note(store, parent):
+    """A lost run's report is told in its own note; a resume starts a new
     run, and cancelling that run discards only its own answer."""
     name = "analyst.ghost"
     parent.fork(name).close()
@@ -682,11 +682,11 @@ def test_a_resume_of_an_orphan_leaves_its_report_to_its_note(store, parent):
         runner.gate.set()
         _idle(helper)
         heard(helper, at_least=2)
-        orphaned, stopped = inbox.pending()
+        lost, stopped = inbox.pending()
     finally:
         helper.close()
     assert "will be discarded" in said
-    assert "stopped without answering" in orphaned.answer.text
+    assert "stopped without answering" in lost.answer.text
     assert "was stopped before it answered" in stopped.answer.text
 
 
@@ -739,9 +739,9 @@ def test_a_waiting_ask_from_the_runners_own_loop_is_refused(parent, store):
     assert "also the date" in str(answer)
 
 
-def test_a_waiting_ask_ends_when_the_run_elsewhere_is_orphaned(store, parent):
+def test_a_waiting_ask_ends_when_the_run_elsewhere_is_lost(store, parent):
     """The run belongs to another process, which dies: its lease lapses,
-    and the wait reports it orphaned instead of waiting forever."""
+    and the wait reports it lost instead of waiting forever."""
     name = "analyst.remote"
     parent.fork(name).close()
     ghost(store.calls("analyst"), name, task="far away", beat_age=0.0)
