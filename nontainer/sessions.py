@@ -526,6 +526,7 @@ class Sessions:
         """
         self._check_open()
         self._reconcile()
+        self._check_turn()
         options = dict(
             name=name,
             paths=paths,
@@ -647,20 +648,49 @@ class Sessions:
                 runner=runner,
                 source=source,
             )
-        except BaseException:
+        except BaseException as exc:
             # The branch was taken by another run between the check and
             # the reservation, the helper closed, or the pool is gone:
             # the handle opened for a run that will not happen is closed
-            # here. The branch stays, as every branch does.
+            # here. The branch stays, as every branch does, unless the
+            # turn that asked was stopped while it was being forked: then
+            # nothing was asked, and the branch goes too.
             if child is not None:
                 try:
                     child.close()
                 except Exception:  # noqa: BLE001 - the refusal wins
                     pass
+                if isinstance(exc, ScopeClosed):
+                    self._discard_fork(child_name)
             raise
         if wait:
             return self._wait_job(child_name)
         return job
+
+    def _check_turn(self) -> None:
+        """Refuse an ask made in a turn attempt that was stopped, before
+        anything is forked or sent: :class:`~nontainer.ScopeClosed`. The
+        change that adds the run checks again, for a stop that comes
+        while the fork is being made."""
+        turn = self._ws.turns.for_call()
+        if turn is not None and self._table.closed(turn.scope):
+            raise ScopeClosed(
+                f"turn attempt {turn.scope!r} was stopped: sessions ask did not start"
+            )
+
+    def _discard_fork(self, name: str) -> None:
+        """Delete the branch forked for an ask that was refused before
+        any run of it started. Never raises: the refusal is what the
+        caller hears."""
+        store = self._ws.store
+        if store is None:
+            return
+        try:
+            store.delete([name])
+        except Exception:  # noqa: BLE001 - a stray branch is the worst of it
+            _logger.warning(
+                "sessions: could not delete %s's branch", name, exc_info=True
+            )
 
     async def aask(
         self, task: str, *, wait: bool = False, **options: Any
@@ -1589,7 +1619,9 @@ class Sessions:
                     )
                     if record.unsaid:
                         # Asked for again: said, by this turn's run.
-                        record = replace(record, unsaid=False, run=asked_in)
+                        record = replace(
+                            record, unsaid=False, run=asked_in, scope=scope
+                        )
                 else:
                     record = Child(
                         name,
@@ -1598,6 +1630,7 @@ class Sessions:
                         origin=job.origin,
                         touched=now,
                         run=asked_in,
+                        scope=scope,
                     )
                 rows.children[name] = record
                 row = _run_call(
