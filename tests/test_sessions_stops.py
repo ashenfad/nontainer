@@ -212,6 +212,41 @@ def test_a_resume_in_a_stopped_turn_leaves_the_delegate_as_it_was(ws, made):
     assert _child(toolset, name) == before
 
 
+def test_a_follow_up_whose_turn_stops_as_its_note_goes_in_is_refused(
+    ws, made, store, monkeypatch
+):
+    """The stop lands between the note going into the delegate's inbox
+    and the ask being recorded on its run: the ask is refused, and its
+    note taken back."""
+    runner = Gated()
+    toolset = made(runner)
+    first = ws.turns.begin("r1")
+    name = _ask(toolset, "one", name="editor")
+    first.end("completed")
+    assert runner.started.acquire(timeout=10)
+    second = ws.turns.begin("r2")
+    put = Inbox.put
+
+    def putting(self, *args, **kwargs):
+        note = put(self, *args, **kwargs)
+        if self.name == name:
+            # the follow-up is in the delegate's inbox: the turn asking stops
+            toolset.call_table.cancel(scopes=[second.scope])
+        return note
+
+    monkeypatch.setattr(Inbox, "put", putting)
+    out = toolset.sessions_action("ask", task="two", resume=name)
+    monkeypatch.undo()
+    assert out.is_error and out.text == NOT_RUN
+    (row,) = toolset.call_table.calls()
+    assert row.asks == ()
+    assert store.inbox(name).pending() == []
+    runner.gate.set()
+    _settle(toolset, row.id)
+    second.end("cancelled")
+    assert toolset.sessions.result(name).text == "did one"
+
+
 def test_a_quiet_cancel_unsays_a_running_delegate(ws, made):
     runner = Gated()
     toolset = made(runner)
