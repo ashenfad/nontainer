@@ -61,6 +61,7 @@ inbox.deliver_now(text, *, kind=..., label=..., call=None, answer=None,
                   attempt=None) -> Note    # minted delivered: what a turn source adds
 inbox.pending() -> list[Note]              # queued, in arrival order
 inbox.withdraw(note_id) -> bool            # False once it is on its way, or unknown
+inbox.withdraw_all(ids) -> bool            # all pending ones, or none while one is delivered
 inbox.retire(ids) -> dict[str, RowState]   # end notes whatever their state; states before
 inbox.drain(*, attempt=None) -> list[Note] # pending -> delivered
 inbox.delivered(*, attempt=None) -> list[Note]   # every attempt's unless named
@@ -108,6 +109,10 @@ first. `restore(notes)` is for a delivery that failed after the drain
 cannot be taken back; `False` says it is too late. A note taken back
 ends **withdrawn**, not settled, so a reader can tell "nobody read it"
 from "read and done"; `pending()` and `delivered()` list neither.
+`withdraw_all(ids)` takes back several notes in one step, or none of
+them while one is delivered (`False`), for a producer that must not
+take back half of what it said: the call table's sweep takes back a
+delegate's answers this way before it deletes the branch they describe.
 
 `retire(ids)` ends notes whatever state they are in, and returns each
 one's state before (`pending`, `delivered`, `settled` or `withdrawn`;

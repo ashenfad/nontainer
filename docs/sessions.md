@@ -352,8 +352,11 @@ A delegate leaves a branch behind, and a delegating session accumulates
 them. The call table's sweep, `sessions.calls.sweep(idle=)`, deletes
 the branch of every job that has finished, is held by no run (anywhere
 on a shared table, or here until its runner lets go), is not pinned,
-has been idle for `idle` seconds, and does not have its answer's note
-in a turn's hands (delivered and not yet settled):
+has been idle for `idle` seconds, has been told of in a note, and does
+not have its answer's note in a turn's hands (delivered and not yet
+settled). The answer's notes are taken back in one step before the
+branch goes (`inbox.withdraw_all`), so a turn that begins reading one
+as the sweep runs keeps the branch it reads:
 
 ```python
 sessions.calls.sweep(idle=24 * 3600)   # beside store.clean(), on a timer
@@ -364,7 +367,9 @@ left, once the call has been over for `idle` seconds
 ([adapters.md](api/adapters.md#the-shared-toolset-nontaineradapterstools)):
 calls and delegates share the table, so one sweep retires both. It
 returns the sessions it took, sorted; `min_age` is `store.delete`'s
-grace period for the orphan commits a deleted branch leaves behind.
+grace period for the orphan commits a deleted branch leaves behind. A
+branch already gone counts as swept, and a delete that fails puts back
+only the jobs whose branches are still there.
 
 `spare` names children this sweep leaves alone, by their full names
 (`analyst.backend`, as `store.sessions()` lists them). It is for

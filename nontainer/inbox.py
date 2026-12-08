@@ -924,6 +924,31 @@ class Inbox:
 
         return self._change(decide)
 
+    def withdraw_all(self, ids: "Iterable[str]") -> bool:
+        """Take back these notes together, unless one is on its way to
+        the model: ``True`` when none is, and each pending one ends
+        ``withdrawn``; ``False`` when one is delivered, and nothing
+        changes. Notes already done, and ids the inbox does not hold,
+        don't count. For a producer that must not take back half of
+        what it said: one note read means all of them stay."""
+        wanted = set(ids)
+        if not wanted:
+            return True
+
+        def decide(
+            rows: list[InboxRow], read: Read
+        ) -> tuple[bool, dict[str, Note], set[str]]:
+            mine = [row for row in rows if row.id in wanted]
+            if any(row.state == _DELIVERED for row in mine):
+                return False, {}, set()
+            now = time.time()
+            for row in mine:
+                if row.state == _PENDING:
+                    row.state, row.attempt, row.at = _WITHDRAWN, None, now
+            return True, {}, set()
+
+        return self._change(decide)
+
     def retire(self, ids: "Iterable[str]") -> "dict[str, RowState]":
         """End these notes whatever state they are in; returns each one's
         state before, by id.

@@ -250,6 +250,29 @@ def test_retire_ends_notes_and_says_what_each_was(open_inbox):
     assert [n.id for n in a.pending()] == ["x"]
 
 
+def test_withdraw_all_takes_notes_back_together_or_none_while_one_is_delivered(
+    open_inbox,
+):
+    inbox = open_inbox()
+    inbox.put("a", id="a")
+    inbox.put("b", id="b")
+    inbox.drain()
+    inbox.put("c", id="c")
+    assert inbox.withdraw_all(["b", "c"]) is False
+    assert {row.id: row.state for row in inbox.store.rows()}["c"] == "pending"
+    inbox.settle()
+    inbox.put("d", id="d")
+    assert inbox.withdraw_all(["a", "c", "d", "missing"]) is True
+    states = {row.id: row.state for row in inbox.store.rows()}
+    assert states == {
+        "a": "settled",
+        "b": "settled",
+        "c": "withdrawn",
+        "d": "withdrawn",
+    }
+    assert inbox.withdraw_all([]) is True
+
+
 def test_a_retired_note_is_never_delivered_again(open_inbox):
     """Retired while delivered under an attempt that is then thrown away
     or abandoned: no requeue, recover or begin brings it back."""

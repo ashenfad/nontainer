@@ -7,14 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Added
+- **`Inbox.withdraw_all(ids)` takes back several notes together**, or none while one is delivered.
+
 ### Changed
 - **Storage: call rows gain `heard`**, so 0.21.x can't read a call table this release has written.
 
 ### Fixed
 - **A call table forgets the calls that finished longest ago**, not those that started first, so a long call is no longer dropped as it finishes.
-- **A call table keeps a told call while its note is queued**, so a quiet cancel of its turn can still take the note back; a reconcile marks the row `Call.heard` once the note is settled or withdrawn, and a trim may forget it then.
+- **A call table keeps a told call while its note is queued**, so a quiet cancel can still take the note back; a reconcile marks it `Call.heard` once the note is settled or withdrawn.
 - **A table's own wait on a call ends once another table finds the call lost**, where it waited on the call's live handle alone; it reads the row between waits.
-- **A follow-up to a running delegate is refused when its turn is stopped as the note goes in** (`ScopeClosed`), and the note is taken back out of the delegate's inbox, where it used to be recorded in the stopped turn.
+- **A follow-up to a running delegate is refused when its turn stops as the note goes in** (`ScopeClosed`), and the note is taken back, where it used to be recorded in the stopped turn.
+- **A sweep spares a delegate whose answer a turn began reading as it ran**, and one whose run the agent has yet to hear of; a failed delete puts back only the jobs whose branches are still there.
 
 ## 0.21.1 - 2026-12-07
 
