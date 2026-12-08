@@ -7,7 +7,7 @@ import threading
 
 import pytest
 
-from nontainer import Store
+from nontainer import PythonConfig, Store
 from nontainer.adapters.tools import Toolset
 from nontainer.calls import run_forked
 
@@ -143,6 +143,134 @@ def test_concurrent_forked_calls_that_cd_both_land(ws):
     assert ws.files.read("/workspace/a/out.txt") == b"a\n"
     assert ws.files.read("/workspace/b/out.txt") == b"b\n"
     assert ws.files.fs.getcwd() == "/workspace"
+
+
+# -- calls nested inside a call ------------------------------------------------
+#
+# A host object or a terminal command may call back into the workspace while
+# a call is running. The nested call starts where it says, like any call, and
+# when it ends the enclosing call goes on in the directory it stood in.
+
+
+class _Hook:
+    """A host object that calls back into the workspace it is given to."""
+
+    def __init__(self):
+        self.ws = None
+
+    def shell(self):
+        return self.ws.terminal("pwd && cd / && pwd").stdout
+
+    def python(self):
+        return self.ws.run_python("import os\nos.chdir('/')\nprint(os.getcwd())").stdout
+
+    def remove_app(self):
+        return self.ws.terminal("rm -rf /workspace/app").exit_code
+
+
+def _hooked(store, isolation="none"):
+    hook = _Hook()
+    ws = store.open(
+        "hooked",
+        python=PythonConfig(host_objects={"hook": hook}, isolation=isolation),
+    )
+    hook.ws = ws
+    ws.terminal("mkdir -p app/sub")
+    return ws
+
+
+@pytest.mark.parametrize("isolation", ["none", "process"])
+def test_a_host_object_running_a_nested_terminal_leaves_the_call_where_it_stood(
+    store, isolation
+):
+    ws = _hooked(store, isolation)
+    try:
+        r = ws.run_python(
+            "import os\n"
+            "print(hook.shell())\n"
+            "open('out.txt', 'w').write('x')\n"
+            "print(os.getcwd())",
+            cwd="app",
+        )
+        assert r.error is None, r.error
+        # the nested call starts at the root, like any call naming no cwd
+        assert r.stdout.split() == ["/workspace", "/", "/workspace/app"]
+        assert r.cwd == "/workspace/app"
+        assert ws.files.read("/workspace/app/out.txt") == b"x"
+        assert not ws.files.exists("/workspace/out.txt")
+        assert ws.files.fs.getcwd() == "/workspace"
+        assert ws.terminal("pwd").stdout.strip() == "/workspace"
+    finally:
+        ws.close()
+
+
+def test_a_host_object_running_a_nested_python_leaves_the_call_where_it_stood(store):
+    ws = _hooked(store)
+    try:
+        r = ws.run_python(
+            "import os\n"
+            "os.chdir('sub')\n"
+            "print(hook.python())\n"
+            "open('out.txt', 'w').write('x')\n"
+            "print(os.getcwd())",
+            cwd="app",
+        )
+        assert r.error is None, r.error
+        assert r.stdout.split() == ["/", "/workspace/app/sub"]
+        assert r.cwd == "/workspace/app/sub"
+        assert ws.files.read("/workspace/app/sub/out.txt") == b"x"
+        assert not ws.files.exists("/workspace/out.txt")
+        assert ws.files.fs.getcwd() == "/workspace"
+        r = ws.run_python("import os\nprint(os.getcwd())")
+        assert r.stdout.strip() == "/workspace"
+    finally:
+        ws.close()
+
+
+def test_a_terminal_command_running_nested_calls_leaves_the_call_where_it_stood(
+    store,
+):
+    holder = {}
+
+    def nested(ctx):
+        ws = holder["ws"]
+        ws.terminal("cd / && echo t > t.txt")
+        ws.run_python("import os\nos.chdir('/')\nopen('p.txt', 'w').write('p')")
+
+    ws = store.open("commands", commands={"nested": nested})
+    holder["ws"] = ws
+    try:
+        ws.terminal("mkdir -p app/sub")
+        r = ws.terminal("cd sub && nested && echo x > out.txt && pwd", cwd="app")
+        assert r.exit_code == 0, r.stderr
+        assert r.stdout.strip() == "/workspace/app/sub"
+        assert r.cwd == "/workspace/app/sub"
+        assert ws.files.read("/workspace/app/sub/out.txt") == b"x\n"
+        assert not ws.files.exists("/workspace/out.txt")
+        # the nested calls wrote where they stood: the filesystem root
+        assert ws.files.read("/t.txt") == b"t\n"
+        assert ws.files.read("/p.txt") == b"p"
+        assert ws.files.fs.getcwd() == "/workspace"
+        assert ws.terminal("pwd").stdout.strip() == "/workspace"
+    finally:
+        ws.close()
+
+
+def test_a_nested_call_that_removes_the_enclosing_calls_directory_falls_back_to_the_root(
+    store,
+):
+    ws = _hooked(store)
+    try:
+        r = ws.run_python(
+            "import os\nprint(hook.remove_app())\nprint(os.getcwd())", cwd="app/sub"
+        )
+        assert r.error is None, r.error
+        assert r.stdout.split() == ["0", "/workspace"]
+        assert not ws.files.exists("/workspace/app")
+        assert ws.files.fs.getcwd() == "/workspace"
+        assert ws.terminal("pwd").stdout.strip() == "/workspace"
+    finally:
+        ws.close()
 
 
 # -- the agent's tools ---------------------------------------------------------

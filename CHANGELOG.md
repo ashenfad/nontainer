@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - **`CallTable.cancel(..., stop="forked")` stops only the calls running on a fork**, closing the scopes as usual, so a harness can stop a turn's forked calls at once and leave its delegates' runs to the turn's end.
 
+### Fixed
+- **A call nested inside another leaves the enclosing call where it stood**: a host object or terminal command that calls back into `terminal` or `run_python` used to put the enclosing call back at the root.
+
 ## 0.21.2 - 2026-12-08
 
 ### Added

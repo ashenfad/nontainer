@@ -343,6 +343,12 @@ class Workspace:
         # host_objects, and a host object that calls back into this
         # workspace's public API must serialize, not deadlock.
         self._lock = threading.RLock()
+        # How many terminal / run_python calls are running, all on the
+        # thread that holds the lock: more than one while a host object
+        # or a terminal command calls back into this workspace. Only the
+        # outermost call puts the filesystem back at the root; a nested
+        # one puts it back where the enclosing call stood.
+        self._calls_running = 0
         from ..turns import Turns
 
         self._turns = Turns(self)
@@ -861,7 +867,7 @@ class Workspace:
             self._check_open()
             was_dirty = self._provider.dirty
             try:
-                self._enter_cwd(cwd)
+                back = self._enter_cwd(cwd)
             except NotADirectoryError as e:
                 return TerminalResult(stdout="", exit_code=1, stderr=str(e))
             except PermissionError as e:
@@ -875,7 +881,7 @@ class Workspace:
                     stdout="", exit_code=1, stderr=self._refused_frozen(e)
                 )
             finally:
-                ended = self._leave_cwd()
+                ended = self._leave_cwd(back)
             # An executor whose shell keeps its own cwd (a guest's real
             # cd) says where the call ended; the filesystem says it for
             # one that moves this one.
@@ -970,7 +976,7 @@ class Workspace:
             self._check_open()
             was_dirty = self._provider.dirty
             try:
-                self._enter_cwd(cwd)
+                back = self._enter_cwd(cwd)
             except NotADirectoryError as e:
                 return PythonResult(stdout="", error=str(e))
             except PermissionError as e:
@@ -984,7 +990,7 @@ class Workspace:
             except PermissionError as e:
                 return PythonResult(stdout="", error=self._refused_frozen(e))
             finally:
-                ended = self._leave_cwd()
+                ended = self._leave_cwd(back)
             # An executor whose shell keeps its own cwd (a guest's real
             # cd) says where the call ended; the filesystem says it for
             # one that moves this one.
@@ -3026,28 +3032,51 @@ class Workspace:
                 f"writes, so {op} is not supported"
             )
 
-    def _enter_cwd(self, cwd: str | None) -> None:
+    def _enter_cwd(self, cwd: str | None) -> str | None:
         """Move to where a call starts: ``cwd``, absolute or relative to
-        the workspace root, or the root itself. Callers hold the lock.
+        the workspace root, or the root itself. Callers hold the lock,
+        and pair a call that returns with :meth:`_leave_cwd`, passing it
+        what this returned.
+
+        Returns where :meth:`_leave_cwd` puts the filesystem back for a
+        call nested inside another (a host object or a terminal command
+        calling back into the workspace): the directory the enclosing
+        call stood in. ``None`` for an outermost call, which goes back
+        to the root.
 
         Raises :class:`NotADirectoryError` for a ``cwd`` that is not a
-        directory."""
+        directory, having moved nothing."""
+        here = self._fs.getcwd()
+        back = here if self._calls_running else None
         target = posixpath.normpath(posixpath.join(self._root, cwd or self._root))
-        if self._fs.getcwd() == target:
-            return
-        if not self._fs.isdir(target):
-            raise NotADirectoryError(f"cwd: no such directory: {cwd}")
-        self._fs.chdir(target)
+        if here != target:
+            if not self._fs.isdir(target):
+                raise NotADirectoryError(f"cwd: no such directory: {cwd}")
+            self._fs.chdir(target)
+        self._calls_running += 1
+        return back
 
-    def _leave_cwd(self) -> str:
+    def _leave_cwd(self, back: str | None) -> str:
         """After a call: where it ended, with the filesystem moved back
-        to the root, where the next call starts."""
+        to ``back`` (what :meth:`_enter_cwd` returned): the enclosing
+        call's directory for a nested call, so that call goes on where
+        it stood; the root for an outermost one, where the next call
+        starts."""
+        self._calls_running -= 1
         ended = self._fs.getcwd()
-        if ended != self._root:
+        for target in (back, self._root):
+            if target is None:
+                continue
+            if ended == target:
+                break
             try:
-                self._fs.chdir(self._root)
+                self._fs.chdir(target)
+                break
             except (FileNotFoundError, NotADirectoryError):
-                pass  # the call removed the root; the next call fails on it
+                # The call removed it: an enclosing call's directory
+                # falls back to the root; a removed root stays put, and
+                # the next call fails on it.
+                continue
         return ended
 
     def _claimed(self, value: Any) -> Any:
