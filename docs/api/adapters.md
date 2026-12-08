@@ -219,6 +219,9 @@ ws-ps out ID                 the result read for a call
   cancelled or interrupted does this for its own scope, so a host stops
   a turn by stopping its loop. `cancel(runs=)` selects by run, every
   attempt of it, for an edit that cuts turns from the conversation.
+  `cancel(..., stop="forked")` closes the scopes as usual but stops only
+  the calls running on a fork, for a harness that stops a turn's forked
+  calls at once and leaves its delegates' runs to the turn's end.
 - **Unsaying** (`quiet=True`). The agent is never told of a call a
   quiet cancel selects: a running one is killed and puts no note when
   it ends, a finished one's note is withdrawn if still pending (from
@@ -363,9 +366,10 @@ table.output(id) -> str | None          # the result the agent read, once it end
 table.reconcile()                       # mark lapsed calls lost; tell the agent of
                                         # those, and of detached calls not yet told
 table.kill(id) -> bool                  # stop it (a request, for another table's call)
-table.cancel(*, scopes=(), runs=(), quiet=False) -> list[str]
+table.cancel(*, scopes=(), runs=(), quiet=False, stop="all") -> list[str]
                                         # stop turn attempts' or runs' calls, refuse
-                                        # later starts in them; quiet: unsay them
+                                        # later starts in them; quiet: unsay them;
+                                        # stop="forked": stop only forked calls
 table.wait(id, timeout=None) -> Call    # still .running if it did not end in time
 table.sweep(*, idle, spare=(), min_age=3600) -> list[str]
                                         # delete held and lost calls' sessions and
