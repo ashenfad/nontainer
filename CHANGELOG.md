@@ -7,8 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Changed
+- **Storage: call rows gain `heard`**, so 0.21.x can't read a call table this release has written.
+
 ### Fixed
 - **A call table forgets the calls that finished longest ago**, not those that started first, so a long call is no longer dropped as it finishes.
+- **A call table keeps a told call while its note is queued**, so a quiet cancel of its turn can still take the note back; a reconcile marks the row `Call.heard` once the note is settled or withdrawn, and a trim may forget it then.
 
 ## 0.21.1 - 2026-12-07
 

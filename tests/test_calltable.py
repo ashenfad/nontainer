@@ -789,6 +789,45 @@ def test_a_quiet_cancel_marks_finished_and_running_calls_quiet():
     assert table.get(running.id).state == "killed"
 
 
+def test_a_told_call_is_kept_while_its_note_is_queued_so_an_unsay_takes_it_back():
+    from nontainer.inbox import Inbox
+
+    inbox = Inbox()
+    table = CallTable(inbox=inbox, keep=0)
+    live = table.start("terminal", "slow", scope="turn-a", run="r1")
+    live.finish("done", output="slow done", detached=True)
+    assert table.tell() == 1
+    # later calls finish, and trim: the row stays while its note is queued
+    table.start("terminal", "echo").finish("done")
+    assert not table.reconcile()
+    row = table.get(live.id)
+    assert row.noted and not row.heard
+    table.cancel(runs=["r1"], quiet=True)
+    assert inbox.pending() == []
+    # unsaid, its note taken back: the next trim lets it go
+    table.start("terminal", "echo").finish("done")
+    with pytest.raises(KeyError):
+        table.get(live.id)
+
+
+def test_a_told_call_goes_once_its_note_was_read_in_a_turn_that_ended():
+    from nontainer.inbox import Inbox
+
+    inbox = Inbox()
+    table = CallTable(inbox=inbox, keep=0)
+    live = table.start("terminal", "slow")
+    live.finish("done", detached=True)
+    table.tell()
+    inbox.drain()
+    # delivered, not settled: an attempt thrown away would queue it again
+    assert not table.reconcile()
+    assert not table.get(live.id).heard
+    inbox.settle()
+    assert not table.reconcile()
+    with pytest.raises(KeyError):
+        table.get(live.id)
+
+
 def test_a_cancel_from_another_table_asks_the_owner_to_stop(store):
     owner = store.calls("s", poll_every=0.05)
     live = owner.start("terminal", "sleep 9", scope="turn-a", run="r1")
@@ -871,6 +910,20 @@ def test_scopes_and_quiet_survive_the_shared_encoding(store):
     table.cancel(runs=["r1"], quiet=True)
     again = store.calls("s").get(live.id)
     assert (again.scope, again.run, again.quiet) == ("turn-a", "r1", True)
+
+
+def test_another_table_on_the_store_finds_a_told_call_heard(store, ws):
+    table = store.calls("s")
+    live = table.start("terminal", "slow")
+    live.finish("done", detached=True)
+    assert table.tell() == 1
+    inbox = ws.inbox()
+    inbox.drain()
+    assert not store.calls("s").reconcile()
+    assert not store.calls("s").get(live.id).heard
+    inbox.settle()
+    store.calls("s").reconcile()
+    assert store.calls("s").get(live.id).heard
 
 
 def _delegate_row(row_id, child, *, state="done", finished=2.0, **kw):

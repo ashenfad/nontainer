@@ -204,6 +204,11 @@ def test_a_call_owed_a_note_is_not_trimmed_before_it_is_told(ws, inbox, monkeypa
     table.reconcile()
     assert _end_note(inbox, "t1").call == "t1"
     toolset.terminal("echo after")
+    # told, its note still queued: it stays until the note is read
+    assert [c.id for c in table.calls()] == ["t1"]
+    inbox.drain()
+    inbox.settle()
+    table.reconcile()
     assert table.calls() == []
 
 
