@@ -991,7 +991,12 @@ class Inbox:
         inbox returns ``[]`` and writes nothing, which matters because
         this runs on every tool call the agent makes.
         """
-        to = attempt if attempt is not None else self._attempt
+        return self._take(attempt if attempt is not None else self._attempt, None)
+
+    def _take(self, to: str, ids: "set[str] | None") -> "list[Note]":
+        """Move the pending notes ``ids`` (every pending one for
+        ``None``) to delivered under ``to``; returns those it moved, in
+        queue order."""
         lazy = self.store.shared
 
         def decide(
@@ -1005,7 +1010,11 @@ class Inbox:
             # notes and forget their bodies before a later read, and a
             # note drained but never returned is lost. A pending row
             # whose body cannot be read stays pending.
-            pending = [row for row in rows if row.state == _PENDING]
+            pending = [
+                row
+                for row in rows
+                if row.state == _PENDING and (ids is None or row.id in ids)
+            ]
             bodies = read(row.id for row in pending)
             now = time.time()
             taken: list[Note] = []
@@ -1024,7 +1033,7 @@ class Inbox:
             self._hold(to)
         return taken
 
-    def claim(self) -> "tuple[str, list[Note]]":
+    def claim(self, ids: "Iterable[str] | None" = None) -> "tuple[str, list[Note]]":
         """Take every pending note into a fresh attempt; returns that
         attempt and the notes.
 
@@ -1035,9 +1044,21 @@ class Inbox:
         claimed one current with :meth:`begin` when its turn starts, so
         that turn's end settles them, or hands them back with
         ``requeue(attempt=...)`` if it decides not to start one.
+
+        ``ids`` takes only those notes, for a host that already knows
+        which it will deliver (one note a turn, say): the ones still
+        pending, in queue order, with every other note left pending
+        where it stands. An id missing from the notes returned was not
+        pending: another worker claimed, drained or withdrew it first,
+        or the inbox never held it. ``[]`` takes nothing.
         """
+        if isinstance(ids, str):
+            raise TypeError("claim takes a collection of note ids, not one id")
         attempt = _mint("a")
-        return attempt, self.drain(attempt=attempt)
+        wanted = None if ids is None else {_check_id(i) for i in ids}
+        if wanted is not None and not wanted:
+            return attempt, []
+        return attempt, self._take(attempt, wanted)
 
     def begin(self, attempt: "str | None" = None) -> str:
         """Start a new attempt; returns its id.
