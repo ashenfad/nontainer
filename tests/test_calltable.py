@@ -176,6 +176,19 @@ def test_only_the_newest_finished_calls_are_kept(ws):
     assert toolset.call_table.output("t3").strip() == "2"
 
 
+def test_the_calls_kept_are_those_that_finished_last_not_started_last():
+    """A long call isn't forgotten as it finishes because a shorter one
+    started after it."""
+    table = CallTable(keep=1)
+    long = table.start("terminal", "sleep 9")
+    short = table.start("terminal", "ls")
+    short.finish("done", output="short")
+    time.sleep(0.01)
+    long.finish("done", output="long")
+    assert [c.id for c in table.calls()] == [long.id]
+    assert table.output(long.id) == "long"
+
+
 def test_the_table_refuses_settings_that_cannot_work():
     with pytest.raises(ValueError, match="beat_every"):
         CallTable(beat_every=10, orphan_after=5)
