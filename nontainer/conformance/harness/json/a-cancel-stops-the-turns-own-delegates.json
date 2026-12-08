@@ -30,7 +30,8 @@
           "thinking": "",
           "tool_calls": []
         }
-      ]
+      ],
+      "woken": false
     },
     {
       "kind": "turn",
@@ -67,7 +68,8 @@
           "thinking": "",
           "tool_calls": []
         }
-      ]
+      ],
+      "woken": false
     },
     {
       "kind": "turn",
@@ -108,7 +110,8 @@
           "thinking": "",
           "tool_calls": []
         }
-      ]
+      ],
+      "woken": false
     }
   ],
   "budget": null,
@@ -142,6 +145,7 @@
   },
   "expect": {
     "absent": [],
+    "calls": null,
     "commits": null,
     "delegates": {
       "scout": {

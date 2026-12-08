@@ -17,6 +17,7 @@ import pytest
 
 from nontainer import Store, compaction, conversation
 from nontainer.adapters.corpus_delegates import CorpusDelegates
+from nontainer.adapters.tools import Toolset
 from nontainer.conformance import Clock, RunView, check, event_names, run
 from nontainer.conformance.codec import dump, dumps, json_schema, load
 from nontainer.conformance.corpus import (
@@ -53,6 +54,12 @@ from nontainer.turns import (
 # -- a reference harness ------------------------------------------------------
 
 
+#: How long a note from the person waits, in seconds, before the
+#: reference detaches the call running: short, since a gated call runs
+#: until the script ends it, and nothing else runs long.
+GRACE = 0.05
+
+
 def _sent(messages):
     """A request as the clock takes it: ``(role, text)`` per message, a
     closing note sent as the user's."""
@@ -67,20 +74,27 @@ class ReferenceSession:
     the round's results, and ends by handing the turn its
     body (with a closing note when it was cancelled or failed). The turn
     stores it, settles the inbox and commits once, stamped with the
-    run's status. It asks delegates through ``sessions`` with no
-    toolset, so it attaches the helper's call table to the workspace
-    itself: a turn that ends cancelled stops its calls on that table."""
+    run's status. It asks delegates through ``sessions`` directly, and
+    runs ``terminal`` through a toolset that forks each call and detaches
+    it once a note from the person has waited; the toolset records calls
+    on the helper's table, attached to the workspace, so a turn that
+    ends cancelled stops its calls and delegates on that table."""
 
     def __init__(self, ws, clock, budget=None, sessions=None):
         self.ws = ws
         self.clock = clock
         self.budget = budget
         self.sessions = sessions
-        if sessions is not None:
-            sessions.calls.attach(ws)
         # the session's own shared inbox: where a note put by its name,
         # from this process or another, arrives
         self.inbox = ws.inbox()
+        self.tools = Toolset(
+            ws,
+            calls="fork",
+            detach=GRACE,
+            inbox=self.inbox,
+            call_table=sessions.calls if sessions is not None else None,
+        )
         self._cancelled = False
         self._interrupted = None
         self._run_id = None
@@ -114,6 +128,7 @@ class ReferenceSession:
         calls = 0
         while True:
             request = self._request(messages, events)
+            self.tools.read()  # every note delivered so far goes out now
             step = self.clock.next(_sent(request))
             if self._cancelled:
                 status, message = "cancelled", "stopped"
@@ -147,14 +162,18 @@ class ReferenceSession:
                     output = run_action(self.sessions, **call.args)
                 elif call.name == "terminal":
                     # a failed command is a failed call, though the tool ran
-                    result = self.ws.terminal(call.args["command"])
-                    output, failed = result.stdout, result.exit_code != 0
+                    result = self.tools.terminal(call.args["command"])
+                    output, failed = result.text, result.is_error
                 else:
                     self.ws.files.write(call.args["path"], call.args["content"])
                     self.ws.commit(info={"tool": call.name})
                     output = "ok"
                 text, notes = turn.deliver_apart()
                 if notes:
+                    # still waiting until the model is sent them: a note
+                    # from the person among them detaches the round's
+                    # later calls as a queued one would
+                    self.tools.unread(notes)
                     held.append(text)
                     events.append(
                         Delivered(
@@ -254,7 +273,7 @@ class ReferenceSession:
 class ReferenceHarness:
     name = "reference"
     capabilities = frozenset(
-        {"resume", "keeps-aborted-runs", "compaction", "delegation"}
+        {"resume", "keeps-aborted-runs", "compaction", "delegation", "detach"}
     )
     known_gaps = {}
 
@@ -454,6 +473,51 @@ def test_a_delegate_that_answers_before_its_last_reply_is_caught():
     problems = check(scenario, run(scenario, DrowsyHarness()))
     assert "delegate.scout.script" in problems
     assert "delegate.helper.script" not in problems
+
+
+def test_a_harness_that_never_detaches_is_caught(monkeypatch):
+    """A harness that runs a gated call to its end, however long the
+    person has been waiting, never answers them while it runs: the gate
+    gives up (sooner here), and the call never came back as a stand-in
+    or told its end."""
+    import nontainer.conformance.runner as runner_mod
+
+    monkeypatch.setattr(runner_mod, "CALL_PATIENCE", 0.3)
+
+    class Deaf(ReferenceSession):
+        def __init__(self, ws, clock, budget=None, sessions=None):
+            super().__init__(ws, clock, budget, sessions)
+            self.tools = Toolset(ws, calls="fork", inbox=self.inbox)
+
+    class DeafHarness(ReferenceHarness):
+        def open(self, ws, clock, *, budget=None, sessions=None):
+            return Deaf(ws, clock, budget, sessions)
+
+    scenario = by_name("a-call-spoken-over-runs-on-and-tells-how-it-ended")
+    problems = check(scenario, run(scenario, DeafHarness()))
+    assert {"call.build.detached", "call.build.told"} <= set(problems)
+
+
+def test_an_end_note_in_another_shape_is_caught():
+    """A host parses the note telling of a call's end, so every harness
+    writes it the same way: one that words it otherwise, names another
+    call, or leaves out where a held change is kept fails ``note``."""
+    scenario = by_name("a-call-spoken-over-runs-on-and-tells-how-it-ended")
+    observed = run(scenario, ReferenceHarness())
+    seen = observed.calls["build"]
+    assert check(scenario, observed) == {}
+
+    def noted(**changes):
+        calls = {"build": replace(seen, **changes)}
+        return check(scenario, replace(observed, calls=calls)).get("call.build.note")
+
+    assert "doesn't open" in noted(note="The build is done: build done")
+    assert "names call" in noted(note=seen.note.replace(seen.id, "t99", 1))
+    assert "no note" in noted(note="")
+    held = replace(seen, state="held")
+    observed_held = replace(observed, calls={"build": held})
+    problems = check(scenario, observed_held)
+    assert "doesn't say where" in problems["call.build.note"]
 
 
 def test_a_harness_that_stores_a_summary_is_caught():

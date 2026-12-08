@@ -1,0 +1,120 @@
+{
+  "acts": [
+    {
+      "kind": "turn",
+      "prompt": "build it",
+      "resume": false,
+      "steps": [
+        {
+          "kind": "event",
+          "text": "are you there?",
+          "what": "queue_note"
+        },
+        {
+          "fail": "",
+          "input_tokens": 0,
+          "kind": "model",
+          "text": "",
+          "thinking": "",
+          "tool_calls": [
+            {
+              "args": {
+                "command": "gate build && echo built > /workspace/out.txt"
+              },
+              "name": "terminal"
+            }
+          ]
+        },
+        {
+          "fail": "",
+          "input_tokens": 0,
+          "kind": "model",
+          "text": "it runs on; I'll say when it ends",
+          "thinking": "",
+          "tool_calls": []
+        }
+      ],
+      "woken": false
+    },
+    {
+      "kind": "event",
+      "text": "build",
+      "what": "call_ends"
+    },
+    {
+      "kind": "turn",
+      "prompt": "",
+      "resume": false,
+      "steps": [
+        {
+          "fail": "",
+          "input_tokens": 0,
+          "kind": "model",
+          "text": "the build finished",
+          "thinking": "",
+          "tool_calls": []
+        }
+      ],
+      "woken": true
+    }
+  ],
+  "budget": null,
+  "delegates": {},
+  "expect": {
+    "absent": [],
+    "calls": {
+      "build": {
+        "detached": true,
+        "state": "done",
+        "told": true
+      }
+    },
+    "commits": null,
+    "delegates": null,
+    "files": {
+      "/workspace/out.txt": "built\n"
+    },
+    "folds": null,
+    "inbox": {
+      "delivered": 0,
+      "pending": 0
+    },
+    "runs": null,
+    "turns": [
+      {
+        "events": [
+          "RunStarted",
+          "ToolStarted",
+          "Delivered",
+          "ToolEnded",
+          "TextDelta",
+          "RunEnded:completed"
+        ],
+        "folded": null,
+        "notes_apart": [
+          "are you there?"
+        ],
+        "status": "completed"
+      },
+      {
+        "events": null,
+        "folded": null,
+        "notes_apart": [
+          "(terminal: gate build && echo built > /workspace/out.txt) finished"
+        ],
+        "status": "completed"
+      }
+    ]
+  },
+  "name": "a-background-call-that-ends-after-its-turn-wakes-the-next",
+  "needs": [
+    "detach"
+  ],
+  "summary": "A call still running in the background when its turn ends goes on. When it ends, the note telling of it waits in the inbox, and the woken turn that follows opens with it, in a message of its own; that turn settles it.",
+  "tiers": [
+    6
+  ],
+  "world": {
+    "files": {}
+  }
+}

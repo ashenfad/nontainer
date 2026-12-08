@@ -29,7 +29,8 @@
           "thinking": "",
           "tool_calls": []
         }
-      ]
+      ],
+      "woken": false
     },
     {
       "kind": "turn",
@@ -60,7 +61,8 @@
           "thinking": "",
           "tool_calls": []
         }
-      ]
+      ],
+      "woken": false
     },
     {
       "after_turn": 1,
@@ -79,7 +81,8 @@
           "thinking": "",
           "tool_calls": []
         }
-      ]
+      ],
+      "woken": false
     }
   ],
   "budget": null,
@@ -88,6 +91,7 @@
     "absent": [
       "/workspace/b.txt"
     ],
+    "calls": null,
     "commits": null,
     "delegates": null,
     "files": {

@@ -76,6 +76,11 @@ CLOSING_NOTE = "[turn aborted early:"
 
 STOPPED = "stopped by the user"
 
+#: How long a note from the person waits, in seconds, before a running
+#: call comes back as a stand-in: short, since a scenario's gated call
+#: runs until its script ends it, and nothing else runs long.
+DETACH_GRACE = 0.05
+
 
 def _modern_agno() -> bool:
     """Whether this agno stores a run that errored or was cancelled
@@ -187,7 +192,12 @@ class AgnoSession:
         self.inbox.on_delivered = self._delivered
         self.db = KvgitSessionDb(ws)
         self.tk = WorkspaceTools(
-            ws, session_db=self.db, inbox=self.inbox, sessions=sessions
+            ws,
+            session_db=self.db,
+            inbox=self.inbox,
+            sessions=sessions,
+            calls="fork",
+            detach=DETACH_GRACE,
         )
         compaction: dict[str, Any] = {}
         if budget is not None:
@@ -409,7 +419,7 @@ class AgnoHarness:
             has |= {"resume", "keeps-aborted-runs"}
         if _compacts():
             has.add("compaction")
-        has.add("delegation")
+        has |= {"delegation", "detach"}
         self.capabilities: frozenset[str] = frozenset(has)
         self.known_gaps: dict[str, dict[str, str]] = {}
 

@@ -13,6 +13,9 @@ neutral model steps onto a scripted model of its own.
 from __future__ import annotations
 
 import json
+import re
+import threading
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -44,8 +47,13 @@ from .corpus import (
 )
 
 __all__ = [
+    "CALL_PATIENCE",
+    "END_NOTE",
+    "HELD_LINE",
+    "CallView",
     "Clock",
     "CommitView",
+    "Gates",
     "Harness",
     "HarnessSession",
     "Observed",
@@ -61,6 +69,28 @@ __all__ = [
 #: its role (``"system"``, ``"user"``, ``"assistant"`` or ``"tool"``)
 #: and its text.
 Sent = tuple[str, str]
+
+#: How long the runner waits, in seconds, for a gated call to end once
+#: an event asked it to, and how long a gate stays shut before it gives
+#: up: a harness that runs a gated call in its own turn's way never
+#: reaches the event that would release it.
+CALL_PATIENCE = 30.0
+
+#: How every harness opens the note telling a detached call's end: the
+#: call's id, its tool, its command (cut short as a row's summary is),
+#: how it ended, and how long it took. A host parses it to show the end.
+END_NOTE = re.compile(
+    r"^Call (\S+) \(([^:]+): (.*)\) "
+    r"(finished|ended with an error|was stopped|failed) after (\d+(?:\.\d+)? s)"
+    r"(?:\. Its result:\n| and returned no result: )"
+)
+
+#: The line a held call's note carries: where its change is kept.
+HELD_LINE = re.compile(
+    r"^\[this call's changes were NOT applied to the workspace: .*"
+    r" They are held on session (\S+)\.\]$",
+    re.MULTILINE,
+)
 
 #: What the clock answers once a turn's script has run out: a reply that
 #: ends the turn, so a harness that asks once too often stops rather
@@ -111,6 +141,77 @@ class Clock:
         return self._steps.pop(0)  # type: ignore[return-value]
 
 
+class Gates:
+    """The ``gate <name>`` terminal command, and what opens it.
+
+    ``gate <name>`` blocks until :meth:`release` opens ``name``, then
+    prints ``<name> done``. A stop of the call running it (an interrupt
+    of the runtime it runs in, which is how a kill reaches a call) ends
+    it first, exit code 130; so does :data:`CALL_PATIENCE` going by with
+    the gate still shut, exit code 124. A fork of the workspace gets
+    the command bound to its own runtime, so a call run on a fork is
+    stopped by a kill of that call."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._gates: dict[str, threading.Event] = {}
+
+    def _gate(self, name: str) -> threading.Event:
+        with self._lock:
+            return self._gates.setdefault(name, threading.Event())
+
+    @property
+    def names(self) -> list[str]:
+        """Every gate a call ran or an event opened, in that order."""
+        with self._lock:
+            return list(self._gates)
+
+    def release(self, name: str) -> None:
+        self._gate(name).set()
+
+    def release_all(self) -> None:
+        for name in self.names:
+            self.release(name)
+
+    def install(self, ws: Workspace) -> None:
+        """Give ``ws``'s terminal the ``gate`` command."""
+
+        def gate(ctx: Any) -> Any:
+            from termish import CommandResult
+
+            if len(ctx.args) != 1:
+                return CommandResult(exit_code=2, stderr="usage: gate NAME\n")
+            name = ctx.args[0]
+            opened = self._gate(name)
+            start = ws.runtime.interrupts
+            deadline = time.monotonic() + CALL_PATIENCE
+            while not opened.wait(0.02):
+                if ws.runtime.interrupts != start:
+                    return CommandResult(exit_code=130, stderr=f"{name} stopped\n")
+                if time.monotonic() > deadline:
+                    return CommandResult(
+                        exit_code=124, stderr=f"{name} was never opened\n"
+                    )
+            ctx.stdout.write(f"{name} done\n")
+            return None
+
+        ws.runtime.register_command("gate", gate, rebind=self.install)
+
+
+@dataclass(frozen=True)
+class CallView:
+    """One gated call as the scenario saw it once it ended: its row's id
+    and ``state``, whether the row says it was ``detached`` and that its
+    end was told in a note (``noted``), and that note's text (empty when
+    the inbox held none for it)."""
+
+    id: str
+    state: str
+    detached: bool
+    noted: bool
+    note: str = ""
+
+
 @dataclass(frozen=True)
 class RunView:
     """One stored run, as the harness reads its own format."""
@@ -142,8 +243,9 @@ class HarnessSession(Protocol):
     def wake(self) -> list[TurnEvent]:
         """Run a WOKEN turn: one with no prompt, which opens with what is
         waiting to be delivered (:meth:`~nontainer.turns.Turn.opening`),
-        the answers its ``sessions`` helper has landed among it. Needed
-        with ``delegation``."""
+        the answers its ``sessions`` helper has landed among it and the
+        notes telling of calls that ended. Needed with ``delegation`` and
+        with ``detach``."""
 
     def cancel(self) -> None:
         """Stop the run in flight. Called from inside a model call."""
@@ -180,7 +282,9 @@ class Harness(Protocol):
         ``sessions`` tool asks through and whose answers it delivers,
         passed for a scenario with delegates. That harness also has
         ``delegation(store, scenario)``, which returns the
-        :class:`Delegation` running the scenario's delegates."""
+        :class:`Delegation` running the scenario's delegates. One with
+        ``detach`` runs ``terminal`` calls on forks of ``ws``, recorded
+        on the call table attached to it, and detaches them."""
         ...
 
 
@@ -213,6 +317,9 @@ class Observed:
     or ``None`` when it records none."""
     unused: tuple[int, ...] = ()
     """Per turn, how many steps of its script were left when it ended."""
+    calls: dict[str, CallView] = field(default_factory=dict)
+    """Every gated call that ran on the session's call table, by its
+    gate's name, as it was once it ended."""
 
 
 @dataclass(frozen=True)
@@ -273,7 +380,18 @@ def run(scenario: Scenario, harness: Harness) -> Observed:
         raise ValueError(f"{harness.name}: unknown capabilities {sorted(unknown)}")
     store = Store(memory=True)
     ws = store.open("scenario")
+    gates = Gates()
+    gates.install(ws)
     holder: dict[str, Any] = {}
+    calls: dict[str, CallView] = {}
+
+    def ended(name: str) -> None:
+        """Wait for the call through gate ``name`` to end, and record it."""
+        table = _table(ws, holder.get("helper"))
+        row = _await_end(table, name) if table is not None else None
+        if row is not None and name not in calls:
+            calls[name] = _call_view(row, holder["session"].inbox)
+
     delegates: Delegation | None = (
         harness.delegation(store, scenario)  # type: ignore[attr-defined]
         if "delegation" in scenario.needs
@@ -281,7 +399,16 @@ def run(scenario: Scenario, harness: Harness) -> Observed:
     )
 
     def fire(step: EventStep) -> None:
-        if delegates is not None:
+        if step.what == "call_ends":
+            gates.release(step.text)
+            ended(step.text)
+        elif step.what == "stop_call":
+            table = _table(ws, holder.get("helper"))
+            row = _gated_row(table, step.text) if table is not None else None
+            if row is not None and row.running:
+                table.kill(row.id)  # type: ignore[union-attr]
+            ended(step.text)
+        elif delegates is not None:
             delegates.fire(
                 step, holder["session"], holder.get("helper"), name=ws.session
             )
@@ -326,7 +453,12 @@ def run(scenario: Scenario, harness: Harness) -> Observed:
             session = holder["session"]
             if isinstance(act, Turn):
                 clock.load(act.steps)
-                events = session.resume() if act.resume else session.turn(act.prompt)
+                if act.woken:
+                    events = session.wake()
+                elif act.resume:
+                    events = session.resume()
+                else:
+                    events = session.turn(act.prompt)
                 turns.append(tuple(events))
                 run_ids.append(
                     next((e.run_id for e in events if isinstance(e, RunStarted)), None)
@@ -349,6 +481,13 @@ def run(scenario: Scenario, harness: Harness) -> Observed:
                 parent, ws = ws, child
                 parent.close()
                 holder["session"] = open_session(ws)
+            elif isinstance(act, EventStep):
+                fire(act)
+        # Every gated call still running ends here, so none outlives the
+        # scenario; how each ended is part of what came of it.
+        gates.release_all()
+        for name in gates.names:
+            ended(name)
         session = holder["session"]
         delegated: dict[str, DelegateView] = {}
         delegates_ran_out = False
@@ -382,8 +521,12 @@ def run(scenario: Scenario, harness: Harness) -> Observed:
             summaries=tuple(summaries),
             in_force=tuple(in_force),
             delegates=delegated,
+            calls=dict(calls),
         )
     finally:
+        # A gate left shut would hold a call, and the workspace's close
+        # that waits for it, until it gave up.
+        gates.release_all()
         try:
             if delegates is not None:
                 delegates.finish()  # a scenario that failed: release and join
@@ -392,6 +535,76 @@ def run(scenario: Scenario, harness: Harness) -> Observed:
         finally:
             ws.close()
             store.close()
+
+
+def _table(ws: Workspace, helper: Any) -> Any:
+    """The call table a session's calls are recorded on: its ``sessions``
+    helper's when it has one, else the one attached to its workspace."""
+    return helper.calls if helper is not None else ws._call_table
+
+
+def _gated_row(table: Any, name: str) -> Any:
+    """The latest ``terminal`` call on ``table`` that runs gate ``name``."""
+    head = f"gate {name}"
+    rows = [
+        c
+        for c in table.calls()
+        if c.tool == "terminal"
+        and (c.summary == head or c.summary.startswith(head + " "))
+    ]
+    return rows[-1] if rows else None
+
+
+def _await_end(table: Any, name: str) -> Any:
+    """The row of the call through gate ``name`` once it has ended, or
+    ``None`` for a gate no call on ``table`` ran."""
+    deadline = time.monotonic() + CALL_PATIENCE
+    while True:
+        row = _gated_row(table, name)
+        if row is None or not row.running:
+            return row
+        if time.monotonic() > deadline:
+            raise RuntimeError(
+                f"the call through gate {name!r} did not end in {CALL_PATIENCE}s"
+            )
+        time.sleep(0.02)
+
+
+def _call_view(row: Any, inbox: Inbox) -> CallView:
+    notes = [*inbox.pending(), *inbox.delivered()]
+    note = next((n.text for n in notes if n.call == row.id), "")
+    return CallView(
+        id=row.id,
+        state=row.state,
+        detached=row.detached,
+        noted=row.noted,
+        note=note,
+    )
+
+
+def _end_note(seen: CallView) -> str | None:
+    """What is wrong with the note that told of a gated call's end, or
+    ``None``: it opens as :data:`END_NOTE` says, names the call and its
+    tool, says ``was stopped`` exactly when the call was stopped, and
+    carries :data:`HELD_LINE` exactly when its change was held."""
+    if not seen.note:
+        return "its row says its end was told, but the inbox held no note for it"
+    m = END_NOTE.match(seen.note)
+    if m is None:
+        return f"its note doesn't open as a call's end note does: {seen.note[:100]!r}"
+    if m.group(1) != seen.id:
+        return f"its note names call {m.group(1)!r}, not {seen.id!r}"
+    if m.group(2) != "terminal":
+        return f"its note names tool {m.group(2)!r}, not 'terminal'"
+    if (m.group(4) == "was stopped") != (seen.state == "killed"):
+        return f"its note says it {m.group(4)}, but its row says {seen.state!r}"
+    if (HELD_LINE.search(seen.note) is not None) != (seen.state == "held"):
+        return (
+            f"its note says where its change is held, but its row says {seen.state!r}"
+            if seen.state != "held"
+            else "its note doesn't say where its change is held"
+        )
+    return None
 
 
 def _unsay(
@@ -524,7 +737,8 @@ def check(scenario: Scenario, observed: Observed) -> dict[str, str]:
     ``turn<N>.script`` (the turn left replies unasked for, checked
     always), ``files``, ``runs``, ``commits``, ``inbox``, ``folds``,
     ``delegate.<name>.<part>`` (and ``.uncommitted`` and ``.script``,
-    checked always), ``summary``
+    checked always), ``call.<name>.<part>`` (``.note`` for a call whose
+    end was told, its note against :data:`END_NOTE`), ``summary``
     (a fold's summary in the stored conversation, checked always) and
     ``script`` (the harness asked for more than a script holds). Empty
     when everything holds."""
@@ -618,6 +832,32 @@ def check(scenario: Scenario, observed: Observed) -> dict[str, str]:
                 failures[f"delegate.{name}.unread"] = (
                     f"answered without {list(seen.unread)}, not {list(want.unread)}"
                 )
+    if expect.calls is not None:
+        for name, want in expect.calls.items():
+            seen_call = observed.calls.get(name)
+            if seen_call is None:
+                failures[f"call.{name}"] = "it never ran on the session's call table"
+                continue
+            if seen_call.state != want.state:
+                failures[f"call.{name}.state"] = (
+                    f"{seen_call.state!r}, not {want.state!r}"
+                )
+            if seen_call.detached != want.detached:
+                failures[f"call.{name}.detached"] = (
+                    "it came back as a stand-in"
+                    if seen_call.detached
+                    else "it never came back as a stand-in"
+                )
+            if seen_call.noted != want.told:
+                failures[f"call.{name}.told"] = (
+                    "the agent was told how it ended"
+                    if seen_call.noted
+                    else "the agent was never told how it ended"
+                )
+            if seen_call.noted:
+                problem = _end_note(seen_call)
+                if problem:
+                    failures[f"call.{name}.note"] = problem
     for name, seen in observed.delegates.items():
         if seen.uncommitted:
             failures[f"delegate.{name}.uncommitted"] = (

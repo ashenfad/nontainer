@@ -1,0 +1,135 @@
+{
+  "acts": [
+    {
+      "kind": "turn",
+      "prompt": "build it",
+      "resume": false,
+      "steps": [
+        {
+          "kind": "event",
+          "text": "are you there?",
+          "what": "queue_note"
+        },
+        {
+          "fail": "",
+          "input_tokens": 0,
+          "kind": "model",
+          "text": "",
+          "thinking": "",
+          "tool_calls": [
+            {
+              "args": {
+                "command": "gate build && echo built > /workspace/a.txt"
+              },
+              "name": "terminal"
+            }
+          ]
+        },
+        {
+          "fail": "",
+          "input_tokens": 0,
+          "kind": "model",
+          "text": "",
+          "thinking": "",
+          "tool_calls": [
+            {
+              "args": {
+                "content": "mine",
+                "path": "/workspace/a.txt"
+              },
+              "name": "file_write"
+            }
+          ]
+        },
+        {
+          "kind": "event",
+          "text": "build",
+          "what": "call_ends"
+        },
+        {
+          "fail": "",
+          "input_tokens": 0,
+          "kind": "model",
+          "text": "",
+          "thinking": "",
+          "tool_calls": [
+            {
+              "args": {
+                "content": "b",
+                "path": "/workspace/b.txt"
+              },
+              "name": "file_write"
+            }
+          ]
+        },
+        {
+          "fail": "",
+          "input_tokens": 0,
+          "kind": "model",
+          "text": "kept mine",
+          "thinking": "",
+          "tool_calls": []
+        }
+      ],
+      "woken": false
+    }
+  ],
+  "budget": null,
+  "delegates": {},
+  "expect": {
+    "absent": [],
+    "calls": {
+      "build": {
+        "detached": true,
+        "state": "held",
+        "told": true
+      }
+    },
+    "commits": null,
+    "delegates": null,
+    "files": {
+      "/workspace/a.txt": "mine",
+      "/workspace/b.txt": "b"
+    },
+    "folds": null,
+    "inbox": {
+      "delivered": 0,
+      "pending": 0
+    },
+    "runs": null,
+    "turns": [
+      {
+        "events": [
+          "RunStarted",
+          "ToolStarted",
+          "Delivered",
+          "ToolEnded",
+          "ToolStarted",
+          "ToolEnded",
+          "ToolStarted",
+          "Delivered",
+          "ToolEnded",
+          "TextDelta",
+          "RunEnded:completed"
+        ],
+        "folded": null,
+        "notes_apart": [
+          "are you there?",
+          "They are held on session"
+        ],
+        "status": "completed"
+      }
+    ]
+  },
+  "name": "a-background-change-that-no-longer-applies-is-held",
+  "needs": [
+    "detach"
+  ],
+  "summary": "A call in the background whose change no longer applies when it ends (the agent wrote the same file meanwhile) lands nothing: the change is held on the call's scratch session, the workspace keeps the agent's write, and the note telling of the end says where the change is held.",
+  "tiers": [
+    6
+  ],
+  "world": {
+    "files": {}
+  }
+}

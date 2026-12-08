@@ -13,8 +13,16 @@ because they legitimately differ between harnesses.
 replies (:class:`ModelStep`) with outside events (:class:`EventStep`)
 between them. An event fires when the model is asked for the reply
 after it, before that reply is returned: "cancel after the first tool
-call" is a cancel step after the step that calls the tool. No threads,
-no sleeps, and every harness gets the same timing.
+call" is a cancel step after the step that calls the tool. An event can
+also be an act of its own, fired between turns. No threads, no sleeps,
+and every harness gets the same timing.
+
+**A gated call ends when the script says.** The runner gives every
+session a ``gate <name>`` terminal command that blocks until a
+``call_ends`` event releases it (or the scenario ends), and exits 130
+once the call running it is stopped. A call that runs one is still
+running for as long as the script wants, which is how a scenario puts a
+call in the background and decides when it ends.
 
 Scenarios are written here in Python, with the builders below, and
 exported as JSON (one file per scenario, by
@@ -34,6 +42,7 @@ __all__ = [
     "CAPABILITIES",
     "Checkout",
     "CommitExp",
+    "CallExp",
     "Delegate",
     "DelegateExp",
     "EventStep",
@@ -49,6 +58,7 @@ __all__ = [
     "TurnExp",
     "World",
     "asks",
+    "call_ends",
     "calls",
     "cancel",
     "checkout",
@@ -56,12 +66,15 @@ __all__ = [
     "delegate_answers",
     "fails",
     "fork",
+    "gated",
     "queue_note",
     "resume",
     "says",
+    "stop_call",
     "summarizes",
     "thinks",
     "turn",
+    "wake",
     "writes",
 ]
 
@@ -79,6 +92,12 @@ CAPABILITIES: dict[str, str] = {
         "exposes the sessions tool over a helper the runner builds, delivers "
         "a delegate's answer on the next tool result, and runs a woken turn "
         "that opens with what is waiting"
+    ),
+    "detach": (
+        "runs a terminal call on a fork that comes back as a stand-in once a "
+        "note from the person has waited while it runs, delivers that note "
+        "with the stand-in, tells how the call ended in a note in the inbox, "
+        "and runs a woken turn that opens with what is waiting"
     ),
 }
 """What a scenario may need beyond the base contract, by name. A
@@ -127,10 +146,18 @@ class EventStep:
     in the session's inbox, as a person typing mid-turn does.
     ``delegate_answers`` releases the delegate named ``text`` and waits
     until its answer lands, so the next tool result is where it arrives.
+    ``call_ends`` releases the gate named ``text`` and waits until the
+    call running it has ended on the session's call table, which puts
+    the note telling of a detached call's end in the inbox first.
+    ``stop_call`` kills that call through the call table, as ``ws-ps
+    kill`` or a host's stop button does, and waits the same way.
+
+    As an act of its own, an event fires between turns; ``cancel`` has
+    no run to stop there, and is refused.
     """
 
     kind: Literal["event"] = "event"
-    what: Literal["cancel", "queue_note", "delegate_answers"]
+    what: Literal["cancel", "queue_note", "delegate_answers", "call_ends", "stop_call"]
     text: str = ""
 
 
@@ -159,12 +186,15 @@ class Turn:
     """One turn: ``prompt`` and the model's script for it.
 
     With ``resume``, the turn continues the last turn's interrupted run
-    in place instead of starting a new one, and has no prompt.
+    in place instead of starting a new one, and has no prompt. With
+    ``woken``, it is a woken turn: no prompt, and it opens with what is
+    waiting to be delivered (``HarnessSession.wake``).
     """
 
     kind: Literal["turn"] = "turn"
     prompt: str = ""
     resume: bool = False
+    woken: bool = False
     steps: tuple[Step, ...] = ()
 
 
@@ -195,7 +225,7 @@ class Fork:
     inherit: Literal["full", "fresh"] = "full"
 
 
-Act = Turn | Checkout | Fork
+Act = Turn | Checkout | Fork | EventStep
 
 
 # -- the world --------------------------------------------------------------------
@@ -286,6 +316,31 @@ class DelegateExp:
 
 
 @dataclass(frozen=True, kw_only=True)
+class CallExp:
+    """One gated call, by its gate's name: what became of its row on the
+    session's call table (``state``), whether it came back to the agent
+    as a stand-in while it ran (``detached``), and whether the agent was
+    told how it ended in a note (``told``).
+
+    A note that was told must read as every harness writes it, which is
+    what a host parses to show how a call ended::
+
+        Call <id> (<tool>: <command>) <how> after <took>. Its result:
+        <its result>
+
+    ``<how>`` is ``finished``, ``ended with an error``, ``was stopped``
+    (a stopped call's), or ``failed`` (whose head goes on ``and returned
+    no result: <error>``); ``<took>`` is seconds, as ``1.2 s``. A held
+    call's note carries a line of its own saying where its change is
+    kept: ``[this call's changes were NOT applied to the workspace: …
+    They are held on session <name>.]``."""
+
+    state: Literal["done", "held", "killed", "failed"] = "done"
+    detached: bool = True
+    told: bool = True
+
+
+@dataclass(frozen=True, kw_only=True)
 class FoldExp:
     """One fold recorded in the workspace's ``__compaction__/`` plane:
     how many turns it covers, and whether it is over a range in the
@@ -304,7 +359,8 @@ class Expect:
     oldest first; ``commits`` the commits it made on that session's
     branch, oldest first; ``folds`` the folds its workspace records,
     oldest first; ``delegates`` the delegates asked anywhere in the
-    scenario, by name. ``None`` leaves a part unchecked."""
+    scenario, by name; ``calls`` the gated calls the session ran, by
+    their gates' names. ``None`` leaves a part unchecked."""
 
     turns: tuple[TurnExp, ...]
     files: dict[str, str] = field(default_factory=dict)
@@ -314,6 +370,7 @@ class Expect:
     inbox: InboxExp | None = None
     folds: tuple[FoldExp, ...] | None = None
     delegates: dict[str, DelegateExp] | None = None
+    calls: dict[str, CallExp] | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -344,6 +401,13 @@ class Scenario:
             raise ValueError(f"{self.name}: a budget needs 'compaction'")
         if self.delegates and "delegation" not in self.needs:
             raise ValueError(f"{self.name}: delegates need 'delegation'")
+        if self.expect.calls and "detach" not in self.needs:
+            raise ValueError(f"{self.name}: gated calls need 'detach'")
+        for act in self.acts:
+            if isinstance(act, EventStep) and act.what == "cancel":
+                raise ValueError(f"{self.name}: a cancel between turns stops nothing")
+            if isinstance(act, Turn) and act.woken and (act.prompt or act.resume):
+                raise ValueError(f"{self.name}: a woken turn has no prompt to resume")
         # A script ends on a reply: an event after the last one would
         # never fire, and the runner could not tell a harness that used
         # every reply from one that stopped short. An empty one would
@@ -422,6 +486,24 @@ def delegate_answers(name: str) -> EventStep:
     return EventStep(what="delegate_answers", text=name)
 
 
+def gated(name: str, then: str = "") -> ModelStep:
+    """A reply that calls ``terminal`` on ``gate <name>``, and then on
+    ``then`` once the gate opens: a call that runs until ``call_ends``
+    releases it."""
+    command = f"gate {name}" + (f" && {then}" if then else "")
+    return calls("terminal", command=command)
+
+
+def call_ends(name: str) -> EventStep:
+    """Release the gate ``name`` and wait for its call to end."""
+    return EventStep(what="call_ends", text=name)
+
+
+def stop_call(name: str) -> EventStep:
+    """Stop the call running the gate ``name``, and wait for it to end."""
+    return EventStep(what="stop_call", text=name)
+
+
 def delegate(*steps: Step, wakes: int = 3) -> Delegate:
     """A delegate's script: its replies, across all of its turns."""
     return Delegate(steps=steps, wakes=wakes)
@@ -435,6 +517,11 @@ def turn(prompt: str, *steps: Step) -> Turn:
 def resume(*steps: Step) -> Turn:
     """A turn that continues the last turn's interrupted run."""
     return Turn(resume=True, steps=steps)
+
+
+def wake(*steps: Step) -> Turn:
+    """A woken turn: it opens with what is waiting to be delivered."""
+    return Turn(woken=True, steps=steps)
 
 
 def checkout(after_turn: int) -> Checkout:

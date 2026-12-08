@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+- **The harness corpus covers calls in the background (tier 6)**: a call spoken over comes back as a stand-in, lands or holds its change when it ends, can be stopped, wakes the next turn, and is unsaid by a checkout, each told in a note in the shape a host parses. Harnesses opt in with the `detach` capability.
+- **Scenarios can hold a call open until the script ends it**: the runner's `gate <name>` command, the `call_ends` and `stop_call` events, events between turns, woken turns (`wake`), and `Expect.calls`.
+
 ## 0.21.4 - 2026-12-08
 
 ### Changed
