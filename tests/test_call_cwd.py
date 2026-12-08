@@ -164,8 +164,8 @@ class _Hook:
     def python(self):
         return self.ws.run_python("import os\nos.chdir('/')\nprint(os.getcwd())").stdout
 
-    def remove_app(self):
-        return self.ws.terminal("rm -rf /workspace/app").exit_code
+    def remove_app(self, cwd=None):
+        return self.ws.terminal("rm -rf /workspace/app", cwd=cwd).exit_code
 
 
 def _hooked(store, isolation="none"):
@@ -256,13 +256,22 @@ def test_a_terminal_command_running_nested_calls_leaves_the_call_where_it_stood(
         ws.close()
 
 
+@pytest.mark.parametrize(
+    ("outer", "nested"),
+    [
+        ("app/sub", None),  # the nested call ends elsewhere
+        ("app", "app"),  # it ends in the directory it removed
+    ],
+)
 def test_a_nested_call_that_removes_the_enclosing_calls_directory_falls_back_to_the_root(
-    store,
+    store, outer, nested
 ):
     ws = _hooked(store)
     try:
         r = ws.run_python(
-            "import os\nprint(hook.remove_app())\nprint(os.getcwd())", cwd="app/sub"
+            "import os\nprint(hook.remove_app(nested))\nprint(os.getcwd())",
+            inputs={"nested": nested},
+            cwd=outer,
         )
         assert r.error is None, r.error
         assert r.stdout.split() == ["0", "/workspace"]
