@@ -189,7 +189,8 @@ class Call:
 
     detached: bool = False
     """Whether the call came back to the agent as a stand-in while it
-    ran, so that the agent hears how it ended in a note."""
+    ran, so that the agent hears how it ended in a note. Set as it comes
+    back: a row that is running and detached runs on in the background."""
 
     noted: bool = False
     """Whether the session's agent was told how the call ended in a
@@ -635,6 +636,11 @@ class LiveCall:
         self.fork = fork
         self.table._set_fork(self.id, fork)
 
+    def mark_detached(self) -> None:
+        """The call came back to the agent as a stand-in and runs on: its
+        row says so from now on, not only once it ends."""
+        self.table._set_detached(self.id)
+
     def finish(
         self,
         state: CallState,
@@ -935,6 +941,15 @@ class CallTable:
             return None, {}, set()
 
         self._records.change(move)
+
+    def _set_detached(self, call_id: str) -> None:
+        def mark(rows: CallRows, read: Any) -> Any:
+            row = rows.calls.get(call_id)
+            if row is not None and row.owner == self._owner and row.running:
+                rows.calls[call_id] = replace(row, detached=True)
+            return None, {}, set()
+
+        self._records.change(mark)
 
     def _verdict(self, call_id: str) -> Verdict:
         """Whether a forked call's change lands. On a shared table the

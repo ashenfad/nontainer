@@ -77,7 +77,9 @@ def test_with_nobody_speaking_every_call_returns_its_own_result(ws, inbox):
     assert "slow done" in out.text and not out.is_error
     assert ws.files.read("/workspace/slow.txt") == b"slow"
     assert inbox.pending() == []
-    assert [c.state for c in toolset.call_table.calls()] == ["done"]
+    assert [(c.state, c.detached) for c in toolset.call_table.calls()] == [
+        ("done", False)
+    ]
 
 
 def test_a_note_that_arrives_during_a_quick_call_waits_for_its_result(ws, inbox):
@@ -110,7 +112,9 @@ def test_a_principal_note_detaches_the_running_call(ws, inbox):
     assert "`ws-ps kill t1`" in out.text
     # The toolset delivers nothing itself: the note is the adapter's.
     assert [n.text for n in inbox.pending()] == ["what's in a.txt?"]
-    assert toolset.call_table.get("t1").state == "running"
+    # its row says it runs on in the background, not only once it ends
+    running = toolset.call_table.get("t1")
+    assert (running.state, running.detached) == ("running", True)
     inbox.drain()
 
     note = _end_note(inbox, "t1")
@@ -121,6 +125,25 @@ def test_a_principal_note_detaches_the_running_call(ws, inbox):
     call = toolset.call_table.get("t1")
     assert call.state == "done" and call.commit == ws.head
     assert toolset.call_table.output("t1") == "slow done"
+
+
+def test_a_row_that_cannot_be_marked_detached_still_comes_back(ws, inbox, monkeypatch):
+    """Marking the row is for a host to show; a store that refuses it
+    leaves the agent its stand-in, and the call's end marks the row."""
+    toolset = _toolset(ws, inbox)
+
+    def refuse(call_id):
+        raise OSError("the store is away")
+
+    monkeypatch.setattr(toolset.call_table, "_set_detached", refuse)
+    inbox.put("what's in a.txt?")
+    out = toolset.run_python(SLOW.format(seconds=1.0))
+    assert out.text.startswith("[call t1 (run_python: import time …) is still running")
+    assert not toolset.call_table.get("t1").detached
+    inbox.drain()
+    _end_note(inbox, "t1")
+    _finished(toolset.call_table, "t1")
+    assert toolset.call_table.get("t1").detached
 
 
 def test_a_detached_call_is_told_of_before_its_row_ends(ws, inbox, monkeypatch):
