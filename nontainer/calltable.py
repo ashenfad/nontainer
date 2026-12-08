@@ -1201,13 +1201,27 @@ class CallTable:
         """Wait up to ``timeout`` seconds (``None``: for as long as it
         takes) for call ``call_id`` to end; the call as it is then,
         still ``running`` if it did not. ``KeyError`` for a call not
-        kept."""
+        kept. On a shared table, a wait on a call this table runs also
+        ends once another table marks it lost."""
         with self._lock:
             live = self._live.get(call_id)
-        if live is not None:
+        if live is not None and not self.shared:
             live.wait(timeout)
             return self.get(call_id)
         deadline = None if timeout is None else time.monotonic() + timeout
+        if live is not None:
+            # Another table may find it lost (its lease lapsed while this
+            # process was paused): its row is looked at between waits.
+            while True:
+                left = None if deadline is None else deadline - time.monotonic()
+                nap = self._poll_every if left is None else min(left, self._poll_every)
+                if live.wait(max(nap, 0.0)):
+                    return self.get(call_id)
+                call = self.get(call_id)
+                if not call.running:
+                    return call
+                if deadline is not None and time.monotonic() >= deadline:
+                    return call
         while True:
             # A call whose process died would otherwise be waited on
             # for ever: reconciling ends the wait with it lost.
