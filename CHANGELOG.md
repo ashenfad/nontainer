@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 0.21.4 - 2026-12-08
 
 ### Changed
 - **A call's row says it is detached as the call comes back as a stand-in**, not only once it ends, so a host can show what runs on in the background.
