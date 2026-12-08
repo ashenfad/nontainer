@@ -1627,12 +1627,15 @@ def test_a_resume_while_the_run_is_in_flight_goes_to_that_run(parent, store):
         assert len(runner.seen) == 1  # no second run beside the first
 
         release.set()
+        # the carried tasks' run starts once the first lands, and each
+        # run's note goes in after its row ends
+        heard(sessions, at_least=2)
         job = _settle(sessions, first.name)
-        heard = [str(answer) for _, answer in answers(sessions)]
+        said = [str(answer) for _, answer in answers(sessions)]
 
-    assert heard[0] == "answering polish the report"
-    assert "now the summary" in heard[1] and "and the title" in heard[1]
-    assert len(heard) == 2 and len(runner.seen) == 2
+    assert said[0] == "answering polish the report"
+    assert "now the summary" in said[1] and "and the title" in said[1]
+    assert len(said) == 2 and len(runner.seen) == 2
     assert job.status == "answered" and "now the summary" in job.task
 
 
@@ -1863,7 +1866,7 @@ def test_a_finished_run_releases_only_its_own_hold_on_the_child(parent, store):
         _settle(sessions, first.name)  # the answer is recorded
 
         # a caller that sees the finished status resumes at once
-        second = sessions.ask("second", resume=first.name)
+        sessions.ask("second", resume=first.name)
         closing.set()
         future.result(5)  # the first run is now fully out
 
@@ -1873,10 +1876,12 @@ def test_a_finished_run_releases_only_its_own_hold_on_the_child(parent, store):
         assert sent.asks[-1].task == "third" and sent.asks[-1].state == "sent"
 
         second_ran.set()
-        _settle(sessions, second.name)
-        heard = [str(answer) for _, answer in answers(sessions)]
-        assert heard[:2] == ["answering first", "answering second"]
-        assert len(heard) == 3 and heard[2].endswith("third")
+        # the third task's run starts once the second lands, and each
+        # run's note goes in after its row ends
+        heard(sessions, at_least=3)
+        said = [str(answer) for _, answer in answers(sessions)]
+        assert said[:2] == ["answering first", "answering second"]
+        assert len(said) == 3 and said[2].endswith("third")
 
 
 def test_a_pin_while_a_resume_is_being_set_up_survives_it(parent, store):
@@ -1920,16 +1925,19 @@ def test_a_pin_while_a_resume_is_being_set_up_survives_it(parent, store):
 
 
 def landed(sessions, name, timeout=10):
-    """Wait for a job's answer to land without hearing it.
+    """Wait for a job's answer to land without hearing it: the job has
+    stopped running and each of its runs' notes is in.
 
     ``ask(wait=True)`` hands the answer over and takes its note back,
     exactly what these tests need NOT to happen, so they wait on the
-    job's status instead.
+    job's status and its rows instead. A run's note goes in just after
+    its row ends, so a job that reads finished may not be noted yet.
     """
     deadline = time.time() + timeout
     while time.time() < deadline:
         job = next(j for j in sessions.list() if j.name == name)
-        if job.status != "running":
+        runs = sessions.calls.records.rows().runs(name)
+        if job.status != "running" and all(run.noted for run in runs):
             return job
         time.sleep(0.01)
     raise AssertionError(f"job {name} never landed")
@@ -2070,6 +2078,7 @@ def test_a_resumed_delegate_comes_back_again(parent, store):
         ):
             assert time.time() < deadline
             time.sleep(0.01)
+        heard(sessions)  # the run's note goes in after its row ends
 
         taken = answers(sessions)
         assert [(name, str(a)) for name, a in taken] == [(job.name, "second pass")]

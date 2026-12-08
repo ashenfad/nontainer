@@ -457,6 +457,7 @@ def test_a_failed_sweep_puts_the_jobs_back(helpers, store, monkeypatch):
     first = helpers(Gated(store, "kept"))
     job = first.ask("one")
     landed(first, job.name)
+    heard(first)  # a sweep spares a job whose note isn't in yet
     age(first, job.name, 120)
 
     def refuse(*a, **kw):
