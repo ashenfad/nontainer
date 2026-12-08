@@ -93,7 +93,7 @@ def test_an_answer_lands_as_a_mechanism_note(helper):
 def test_the_notes_state_is_whether_the_answer_reached_the_parent(helper):
     job = helper.ask("polish")
     landed(helper, job.name)
-    assert answered(helper) == [job.name]
+    assert heard(helper) == [job.name]
     assert helper._outstanding() == [job.name]
 
     helper.inbox.drain()  # delivered at a tool result
@@ -133,6 +133,7 @@ def test_a_host_collects_an_answer_and_takes_back_its_note(helper):
 def test_the_result_verb_leaves_a_note_already_delivered(helper):
     job = helper.ask("polish")
     landed(helper, job.name)
+    heard(helper)
     [delivered] = helper.inbox.drain()
     assert "did polish" in run_action(helper, "result", name=job.name)
     assert [n.id for n in helper.inbox.delivered()] == [delivered.id]
@@ -144,6 +145,7 @@ def test_the_result_verb_takes_back_the_note_of_the_answer_it_returns(helper):
     hands over."""
     job = helper.ask("first")
     landed(helper, job.name)
+    heard(helper)
     helper.inbox.drain()
     helper.inbox.settle()
     records = helper.calls.records
@@ -160,6 +162,7 @@ def test_the_result_verb_takes_back_the_note_of_the_answer_it_returns(helper):
 
     records.outputs = reading
     assert "did first" in run_action(helper, "result", name=job.name)
+    heard(helper)  # the resumed run's note goes in after it lands
     [new] = helper.inbox.pending()
     assert str(new.answer) == "did second"
 
@@ -184,6 +187,10 @@ def test_the_result_verb_before_the_note_is_put_keeps_it_from_being_put(
     monkeypatch.setattr(Sessions, "_post", posting)
     job = helper.ask("polish")
     landed(helper, job.name)
+    deadline = time.time() + 10
+    while not collected:  # the run's put comes after its row ends
+        assert time.time() < deadline, "the run never put its note"
+        time.sleep(0.01)
     assert collected == ["did polish"]
     assert helper.inbox.pending() == []
     assert helper._outstanding() == []
@@ -235,6 +242,7 @@ def test_a_resume_leaves_the_earlier_answers_note(helper):
 def test_a_sweep_withdraws_the_answers_it_expires(helper, store):
     job = helper.ask("polish")
     landed(helper, job.name)
+    heard(helper)
     age(helper, job.name, 120)
     assert helper.calls.sweep(idle=60, min_age=0) == [job.name]
     assert helper.inbox.pending() == []
@@ -247,7 +255,7 @@ def test_a_sweep_withdraws_every_runs_answer(helper, store):
     landed(helper, job.name)
     helper.ask("and the docs", resume=job.name)
     landed(helper, job.name)
-    assert answered(helper) == [job.name, job.name]
+    assert heard(helper, at_least=2) == [job.name, job.name]
     runs = helper.calls.records.rows().runs(job.name)
     age(helper, job.name, 120)
     assert helper.calls.sweep(idle=60, min_age=0) == [job.name]
@@ -258,9 +266,11 @@ def test_a_sweep_withdraws_every_runs_answer(helper, store):
 def test_an_earlier_answer_being_read_keeps_its_branch_from_the_sweep(helper, store):
     job = helper.ask("polish")
     landed(helper, job.name)
+    heard(helper)
     helper.inbox.drain()  # a turn is reading the first answer
     helper.ask("and the docs", resume=job.name)
     landed(helper, job.name)
+    heard(helper)
     age(helper, job.name, 120)
     assert helper.calls.sweep(idle=60, min_age=0) == []
     assert answered(helper) == [job.name]  # the later answer stays too
@@ -272,6 +282,7 @@ def test_an_answer_note_being_read_keeps_its_branch_from_the_sweep(helper, store
     (its last ask, keep or run) decides: hearing it changes nothing."""
     job = helper.ask("polish")
     landed(helper, job.name)
+    heard(helper)
     age(helper, job.name, 120)
     helper.inbox.drain()  # a turn is reading it now
     assert helper.calls.sweep(idle=60, min_age=0) == []
@@ -284,6 +295,7 @@ def test_a_child_with_a_long_name_still_gets_its_note(helper):
     long = "x" * 190
     job = helper.ask("polish", name=long)
     landed(helper, job.name)
+    heard(helper)
     [note] = helper.inbox.pending()
     assert len(note.id) <= 200 and note.answer.branch == job.name
     assert "did polish" in run_action(helper, "result", name=job.name)
@@ -303,9 +315,10 @@ def test_an_answer_whose_note_could_not_be_put_is_put_later(store, parent):
     inbox.put = flaky_put
     with Sessions(parent, Echo(store), inbox=inbox) as helper:
         job = helper.ask("polish")
-        # waited for in the table itself: every verb puts what is missing
+        # waited for in the table itself: every verb puts what is missing.
+        # The run's own put, after its row ends, is the one that fails.
         deadline = time.time() + 10
-        while latest(helper, job.name).running:
+        while latest(helper, job.name).running or failures:
             assert time.time() < deadline
             time.sleep(0.01)
         assert inbox.pending() == []  # the put failed when it landed
@@ -341,6 +354,7 @@ def test_settling_waits_out_an_answer_another_turn_is_reading(store, parent):
     with Sessions(parent, Echo(store), inbox=inbox) as helper:
         job = helper.ask("polish")
         landed(helper, job.name)
+        heard(helper)
         elsewhere = Inbox(store=inbox.store)
         elsewhere.drain()  # another turn is reading the answer
         looks = []
