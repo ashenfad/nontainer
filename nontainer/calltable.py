@@ -198,6 +198,12 @@ class Call:
     delegate run's after, so a run that reads finished may not be
     noted yet."""
 
+    heard: bool = False
+    """Whether that note has left the inbox's queue for good: settled by
+    the end of a turn that read it, or taken back. Until a reconcile
+    finds it so, a table with an inbox keeps the row, so a quiet cancel
+    of its turn can still find the note and take it back."""
+
     scope: str | None = None
     """The turn attempt it started in
     (:attr:`Turn.scope <nontainer.turns.Turn.scope>`), which
@@ -958,8 +964,10 @@ class CallTable:
         A call whose work is kept on a scratch session stays until a
         sweep lets that session go, and a delegate's latest run as long
         as its child's record. With an inbox, a call the agent is still
-        owed a note about stays until a reconcile has told it: the note
-        is made from the row."""
+        owed a note about stays until a reconcile has told it (the note
+        is made from the row), and a told call whose note is still
+        queued stays until a reconcile finds the note gone (a quiet
+        cancel finds the note by the row)."""
         latest: dict[str, Call] = {}
         for c in rows.calls.values():
             if c.child is not None:
@@ -973,7 +981,7 @@ class CallTable:
             if not c.running
             and c.fork is None
             and c.id not in kept
-            and not (self._inbox is not None and _owed(c))
+            and not (self._inbox is not None and (_owed(c) or _unheard(c)))
         ]
         # Stable: calls that ended together go in the order they started.
         finished.sort(key=lambda c: c.started if c.finished is None else c.finished)
@@ -1406,11 +1414,13 @@ class CallTable:
         """On a shared table, mark lost the calls whose lease lapsed; on
         any table, tell the agent about every call it is owed a note
         about (a lost call, a delegate's answer, or a detached call
-        whose own note telling of its end did not go in), and forget
-        scopes closed longer ago than ``orphan_after``. Whether it
-        marked a call lost or told of one. A delegate's run found lost
-        leaves the follow-ups sent to it unanswered, and their notes are
-        taken back out of the child's inbox.
+        whose own note telling of its end did not go in), mark heard
+        the told calls whose notes have left the inbox's queue
+        (:attr:`Call.heard`), and forget scopes closed longer ago than
+        ``orphan_after``. Whether it marked a call lost or told of one.
+        A delegate's run found lost leaves the follow-ups sent to it
+        unanswered, and their notes are taken back out of the child's
+        inbox.
 
         The one way rows change without a call running here. The table
         does it when it starts a call, kills or waits for one, sweeps,
@@ -1423,6 +1433,7 @@ class CallTable:
         if not any(
             self.lapsed(c, now) or _owed(c) for c in rows.calls.values()
         ) and not any(now - at >= self._orphan_after for at in rows.closed.values()):
+            self._mark_heard(rows.calls.values())
             return False
         lapsed = any(self.lapsed(c, now) for c in rows.calls.values())
 
@@ -1432,7 +1443,38 @@ class CallTable:
         owed, left = self._records.change(mark)
         self._retire_asks(left)
         told = self.tell() if owed else 0
+        self._mark_heard(self._records.rows().calls.values())
         return lapsed or told > 0
+
+    def _mark_heard(self, calls: Iterable[Call]) -> None:
+        """Mark heard the told calls among ``calls`` whose notes have
+        left the inbox's queue for good, and trim in the same change, so
+        the trim may forget them. A delivered note has not left: an
+        attempt thrown away queues it again. Never raises: the next
+        reconcile looks again."""
+        waiting = [c for c in calls if _unheard(c)]
+        if self._inbox is None or not waiting:
+            return
+        try:
+            queued = {
+                row.id
+                for row in self._inbox.store.rows()
+                if row.state in ("pending", "delivered")
+            }
+            heard = {c.id for c in waiting if note_id(c.id, c.owner) not in queued}
+            if not heard:
+                return
+
+            def mark(rows: CallRows, read: Any) -> Any:
+                for call_id in heard:
+                    row = rows.calls.get(call_id)
+                    if row is not None and _unheard(row):
+                        rows.calls[call_id] = replace(row, heard=True)
+                return None, {}, self.trim(rows)
+
+            self._records.change(mark)
+        except Exception:  # noqa: BLE001 - the next reconcile looks again
+            _logger.warning("calltable: marking told calls heard failed", exc_info=True)
 
     def _tell_owed(self) -> None:
         """Put a note in the inbox for every call the agent is owed one
@@ -1581,6 +1623,12 @@ def _owed(call: Call) -> bool:
     if call.child is not None:
         return not call.running
     return call.detached and not call.running
+
+
+def _unheard(call: Call) -> bool:
+    """Whether ``call``'s note went in and may still be queued, so a
+    quiet cancel of its turn would take it back."""
+    return call.noted and not call.heard and not call.quiet
 
 
 def note_parts(call: Call, output: str | None) -> tuple[str, str, dict[str, Any]]:

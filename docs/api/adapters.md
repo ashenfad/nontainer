@@ -227,9 +227,12 @@ ws-ps out ID                 the result read for a call
   `ws-ps` does not list. A cancel
   that isn't quiet leaves a detached call's end note to say it was
   stopped.
-- The newest `keep` (100) finished calls are kept, and every call whose
-  work is on a scratch session (`held`, `lost`) until `sweep(idle=)`
-  deletes that session, `idle` seconds after the call ended. The same
+- The `keep` (100) calls that finished last are kept, and every call
+  whose work is on a scratch session (`held`, `lost`) until `sweep(idle=)`
+  deletes that session, `idle` seconds after the call ended. With an
+  inbox, a call whose note is still queued is kept too, until a
+  reconcile finds the note settled or withdrawn (`Call.heard`), so a
+  quiet cancel can still take it back. The same
   sweep retires idle delegates' branches
   ([sessions.md](../sessions.md#retention-an-idle-ttl-the-embedder-sweeps)).
 
