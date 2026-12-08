@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - **`Inbox.withdraw_all(ids)` takes back several notes together**, or none while one is delivered.
+- **`Inbox.claim(ids)` claims just those notes**, for a host that delivers one note a turn: the ones still pending come back in a fresh attempt, and every other note stays pending where it stands.
 
 ### Changed
 - **Storage: call rows gain `heard`**, so 0.21.x can't read a call table this release has written.

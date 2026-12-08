@@ -398,6 +398,75 @@ def test_a_claim_not_taken_up_can_be_handed_back(open_inbox):
     assert [n.text for n in host.pending()] == ["wait for the human"]
 
 
+def test_a_claim_by_id_takes_only_that_note(open_inbox):
+    host = open_inbox()
+    a = host.put("a")
+    host.put("b")
+    attempt, notes = host.claim([a.id])
+    assert [n.id for n in notes] == [a.id]
+    assert [n.text for n in host.pending()] == ["b"]
+    assert [n.text for n in host.delivered(attempt=attempt)] == ["a"]
+    host.begin(attempt)
+    host.settle()
+    assert host.delivered() == [] and [n.text for n in host.pending()] == ["b"]
+
+
+def test_a_claim_by_id_returns_what_was_pending_in_queue_order(open_inbox):
+    host = open_inbox()
+    a, b, c = host.put("a"), host.put("b"), host.put("c")
+    _, notes = host.claim([c.id, a.id, "never-here"])
+    assert [n.id for n in notes] == [a.id, c.id]
+    assert [n.id for n in host.pending()] == [b.id]
+
+
+def test_a_claim_by_id_reports_a_note_taken_first(open_inbox):
+    """Another worker took the note: the claim gets nothing, and the
+    note behind it stays pending."""
+    host, other = open_inbox(), open_inbox()
+    a = host.put("a")
+    other.drain()
+    b = host.put("b")
+    attempt, notes = host.claim([a.id])
+    assert notes == []
+    assert [n.id for n in host.pending()] == [b.id]
+    assert host.delivered(attempt=attempt) == []
+    withdrawn = host.put("c")
+    assert host.withdraw(withdrawn.id)
+    assert host.claim([withdrawn.id])[1] == []
+
+
+def test_a_note_claimed_out_of_order_goes_back_behind_the_earlier_one(open_inbox):
+    host = open_inbox()
+    host.put("said first")
+    second = host.put("said second")
+    attempt, _ = host.claim([second.id])
+    host.put("said third")
+    assert host.requeue(attempt=attempt) == 1
+    assert [n.text for n in host.pending()] == [
+        "said first",
+        "said second",
+        "said third",
+    ]
+
+
+def test_a_claim_of_no_ids_takes_nothing(open_inbox):
+    host = open_inbox()
+    host.put("a")
+    attempt, notes = host.claim([])
+    assert notes == [] and host.delivered(attempt=attempt) == []
+    assert [n.text for n in host.pending()] == ["a"]
+
+
+def test_a_claim_wants_note_ids(open_inbox):
+    host = open_inbox()
+    note = host.put("a")
+    with pytest.raises(TypeError, match="collection of note ids"):
+        host.claim(note.id)
+    with pytest.raises(ValueError, match="note id is a string"):
+        host.claim([note])
+    assert [n.id for n in host.pending()] == [note.id]
+
+
 def test_deliver_now_belongs_to_the_attempt(open_inbox):
     inbox = open_inbox()
     note = inbox.deliver_now("an answer", kind="mechanism", label="delegate otter")
@@ -604,6 +673,35 @@ def test_tool_delivery_and_a_claim_never_both_take_a_note(open_inbox):
         for t in threads:
             t.join()
         assert sorted(got["tool"] + got["host"]) == [note.id], i
+
+
+def test_tool_delivery_and_a_claim_by_id_never_both_take_a_note(open_inbox):
+    """The same race for a claim of one note: the note goes to one
+    side, and the note behind it to the tool or to nobody."""
+    tool, host = open_inbox(), open_inbox()
+    for i in range(100):
+        wanted = tool.put(f"wanted {i}")
+        behind = tool.put(f"behind {i}")
+        barrier = threading.Barrier(2)
+        got: dict[str, list[str]] = {}
+
+        def drain() -> None:
+            barrier.wait()
+            got["tool"] = [n.id for n in tool.drain()]
+
+        def claim() -> None:
+            barrier.wait()
+            got["host"] = [n.id for n in host.claim([wanted.id])[1]]
+
+        threads = [threading.Thread(target=drain), threading.Thread(target=claim)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        assert behind.id not in got["host"], i
+        assert sorted(
+            got["tool"] + got["host"] + [n.id for n in tool.pending()]
+        ) == sorted([wanted.id, behind.id]), i
 
 
 # -- the session's inbox on a store ---------------------------------------------

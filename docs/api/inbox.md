@@ -70,7 +70,7 @@ inbox.requeue(*, attempt=None) -> int      # delivered -> pending, where it stoo
 inbox.restore(notes)                       # just-drained notes back to the queue head
 inbox.attempt -> str                       # the current attempt (below)
 inbox.begin(attempt=None) -> str           # requeue the current one, start another
-inbox.claim() -> (attempt, notes)          # pending notes into a fresh attempt
+inbox.claim(ids=None) -> (attempt, notes)  # pending notes (or just ids) into a fresh attempt
 inbox.recover() -> int                     # abandoned deliveries back in the queue
 inbox.wait(timeout=None, *, poll=0.5) -> list[Note]   # until something is pending
 await inbox.await_pending(timeout=None, *, poll=0.5) -> list[Note]
@@ -166,7 +166,13 @@ ends claims it, then makes the claim current with `begin(attempt)`
 when that turn starts, before it delivers anything (so the turn's end
 settles it), or hands it back with `requeue(attempt=...)`. The host
 renders claimed notes itself (`render(notes)`), since a turn's
-`opening()` delivers only what is still pending. A tool result
+`opening()` delivers only what is still pending. `claim(ids)` takes
+only those notes, for a host that already knows which it will deliver
+(one note a turn, say): the ones still pending, in queue order, while
+every other note stays pending where it stands. An id missing from the
+notes returned was not pending, because another worker claimed,
+drained or withdrew it first; `withdraw` is no substitute, since it
+records the note as unread. A tool result
 delivering at the same moment races the claim, and each note goes to
 exactly one of them. A loop that calls `begin()` at the start of every
 run, as `begin_turn` does, settles a woken turn's opening at once
