@@ -1641,7 +1641,15 @@ class Sessions:
         ``retire``, and its state before says what happened to it:
         unread, the ask goes to whatever is current; read, the run that
         landed covers it.
+
+        The same change checks the turn attempt asking
+        (``ws.turns.for_call()``) again: a stop of that turn that came
+        while the note went in refuses the ask with
+        :class:`~nontainer.ScopeClosed`, and the note is taken back.
         """
+        turn = self._ws.turns.for_call()
+        scope = None if turn is None else turn.scope
+        turn_run = None if turn is None else turn.run_id
         rows = self._rows()
         name = self._resolve(resume, rows)
         for _ in range(_MINT_TRIES):
@@ -1673,6 +1681,9 @@ class Sessions:
             now = time.time()
 
             def record(rows: CallRows, read: Any) -> Any:
+                # A stop of the turn asking that came while the note went
+                # in refuses the ask.
+                self._table.admit(rows, scope, turn_run, "sessions ask")
                 row = rows.latest(name)
                 child = rows.children.get(name)
                 if row is None or child is None or row.child_run != run:
@@ -1691,8 +1702,14 @@ class Sessions:
                 rows.children[name] = child
                 return ("sent", _job(child, row)), {}, set()
 
-            with self._lock:
-                outcome, job = self._table.records.change(record)
+            try:
+                with self._lock:
+                    outcome, job = self._table.records.change(record)
+            except BaseException:
+                # Not recorded: the note is taken back, and the ask refused.
+                if inbox is not None:
+                    self._retire(name, [ask_id])
+                raise
             if outcome == "sent":
                 return self._wait_job(name) if wait else job
             before = self._retire(name, [ask_id]).get(ask_id) if inbox else None
