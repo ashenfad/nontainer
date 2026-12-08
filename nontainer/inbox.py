@@ -601,7 +601,7 @@ class Inbox:
     inbox object holds the attempts it delivers under, and on a shared
     store renews them every ``beat_every`` seconds while it does. A
     delivery whose attempt nobody renewed for ``orphan_after`` seconds is
-    abandoned, and :meth:`recover` puts it back at the front of the
+    abandoned, and :meth:`recover` puts it back where it stood in the
     queue; on a shared store :meth:`drain`, :meth:`claim` and
     :meth:`pending` do that themselves. A note is then delivered again
     rather than lost, even if the dead turn's model had read it.
@@ -999,7 +999,7 @@ class Inbox:
             read: Read,
         ) -> tuple[list[Note], dict[str, Note], set[str]]:
             if lazy:
-                _to_front(rows, self._abandoned(rows, time.time()))
+                _put_back(rows, self._abandoned(rows, time.time()))
             # The bodies are read inside the change, not after it: once
             # the rows are written, another caller may settle these
             # notes and forget their bodies before a later read, and a
@@ -1043,7 +1043,7 @@ class Inbox:
         """Start a new attempt; returns its id.
 
         What the current attempt delivered and nothing settled goes
-        back to the front of the queue first: an attempt that is
+        back in the queue first: an attempt that is
         replaced before its turn ended was thrown away, and so were the
         messages carrying its notes. ``attempt`` adopts one from
         :meth:`claim`; otherwise a fresh one is minted.
@@ -1148,14 +1148,15 @@ class Inbox:
         self._change(decide)
 
     def requeue(self, *, attempt: "str | None" = None) -> int:
-        """Put what an attempt delivered and nothing settled back at the
-        FRONT of the queue; returns how many moved.
+        """Put what an attempt delivered and nothing settled back in the
+        queue; returns how many moved.
 
         For an attempt that was thrown away after delivery — the
         messages carrying the notes went with it, so the notes are
-        undelivered again in fact. They go ahead of anything queued
-        since, because they were said first. ``attempt`` is the
-        current one unless named.
+        undelivered again in fact. Each goes back where it stood: ahead
+        of anything queued since, because it was said first, and behind
+        any note still pending from before it, which was said earlier
+        still. ``attempt`` is the current one unless named.
         """
         of = attempt if attempt is not None else self._attempt
 
@@ -1163,7 +1164,7 @@ class Inbox:
             rows: list[InboxRow], read: Read
         ) -> tuple[int, dict[str, Note], set[str]]:
             ids = [r.id for r in rows if r.state == _DELIVERED and r.attempt == of]
-            _to_front(rows, ids)
+            _put_back(rows, ids)
             return len(ids), {}, set()
 
         moved = self._change(decide)
@@ -1171,14 +1172,14 @@ class Inbox:
         return moved
 
     def recover(self) -> int:
-        """Put every abandoned delivery back at the FRONT of the queue;
-        returns how many notes moved.
+        """Put every abandoned delivery back in the queue; returns how
+        many notes moved.
 
         A delivery is abandoned when its attempt is not one this object
         holds and nobody has renewed it for ``orphan_after`` seconds: the
         turn that took it died before settling or requeueing, and no
-        process will. Its notes go back ahead of anything queued since,
-        as a requeue's do, and are delivered again. On a shared store,
+        process will. Its notes go back where they stood, as a requeue's
+        do, and are delivered again. On a shared store,
         :meth:`drain`, :meth:`claim` and :meth:`pending` recover as they
         go; on one in memory, where nothing renews a lease, only a call
         to this does.
@@ -1188,7 +1189,7 @@ class Inbox:
             rows: list[InboxRow], read: Read
         ) -> tuple[int, dict[str, Note], set[str]]:
             ids = self._abandoned(rows, time.time())
-            _to_front(rows, ids)
+            _put_back(rows, ids)
             return len(ids), {}, set()
 
         return self._change(decide)
@@ -1307,6 +1308,18 @@ def _beat_while_alive(ref: "weakref.ref[Inbox]", every: float) -> None:
         except Exception:  # noqa: BLE001 - the next beat tries again
             _logger.warning("inbox: a lease renewal failed", exc_info=True)
         del inbox
+
+
+def _put_back(rows: list[InboxRow], ids: "Iterable[str]") -> None:
+    """Make the delivered notes ``ids`` pending again where they stand.
+
+    Rows keep queue order, and a drain changes a row's state without
+    moving it, so a note put back lands behind whatever was pending
+    before it and ahead of whatever was queued since."""
+    wanted = set(ids)
+    for row in rows:
+        if row.id in wanted and row.state == _DELIVERED:
+            row.state, row.attempt = _PENDING, None
 
 
 def _to_front(rows: list[InboxRow], ids: "list[str]") -> None:

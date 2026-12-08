@@ -175,8 +175,8 @@ class Wake:
 
         ``("", [])`` when nothing is left, when ``inbox`` is ``None``,
         and for ``Idle`` and ``Spent``, which start nothing. Notes that
-        cannot be rendered (a frame that raises)
-        go back to the front of the queue and the error goes on.
+        cannot be rendered (a frame that raises) go back in the queue,
+        where they stood, and the error goes on.
 
         The text names the images the notes carry, which the embedder
         sends with the message (``note.images``); ``vision=False`` is for
