@@ -469,6 +469,20 @@ def test_a_wait_on_a_call_whose_process_stopped_ends_with_it_lost(store, ws):
     assert [n.id for n in ws.inbox().pending()] == [note_id(live.id, owner.owner)]
 
 
+def test_a_tables_own_wait_ends_on_a_call_another_table_found_lost(store, ws):
+    """As a suspended process: its lease lapsed while it slept, and
+    another table marked its call lost. Its own wait ends with that."""
+    owner = store.calls("s", poll_every=0.05)
+    live = owner.start("terminal", "make build")
+    other = store.calls("s", beat_every=0.01, orphan_after=0.02)
+    time.sleep(0.05)
+    assert other.reconcile()
+    started = time.monotonic()
+    assert owner.wait(live.id, timeout=10).state == "lost"
+    assert time.monotonic() - started < 5
+    live.finish("done")
+
+
 def test_a_kill_of_a_call_whose_process_stopped_finds_it_lost(store, ws):
     live = store.calls("s").start("terminal", "make build")
     other = store.calls("s", beat_every=0.01, orphan_after=0.02)
