@@ -1,0 +1,189 @@
+{
+  "acts": [
+    {
+      "kind": "turn",
+      "prompt": "write a",
+      "resume": false,
+      "steps": [
+        {
+          "fail": "",
+          "input_tokens": 0,
+          "kind": "model",
+          "text": "",
+          "thinking": "",
+          "tool_calls": [
+            {
+              "args": {
+                "content": "a",
+                "path": "/workspace/a.txt"
+              },
+              "name": "file_write"
+            }
+          ]
+        },
+        {
+          "fail": "",
+          "input_tokens": 0,
+          "kind": "model",
+          "text": "wrote a",
+          "thinking": "",
+          "tool_calls": []
+        }
+      ],
+      "woken": false
+    },
+    {
+      "kind": "turn",
+      "prompt": "build it",
+      "resume": false,
+      "steps": [
+        {
+          "kind": "event",
+          "text": "are you there?",
+          "what": "queue_note"
+        },
+        {
+          "fail": "",
+          "input_tokens": 0,
+          "kind": "model",
+          "text": "",
+          "thinking": "",
+          "tool_calls": [
+            {
+              "args": {
+                "command": "gate build && echo built > /workspace/out.txt"
+              },
+              "name": "terminal"
+            }
+          ]
+        },
+        {
+          "fail": "",
+          "input_tokens": 0,
+          "kind": "model",
+          "text": "it runs on",
+          "thinking": "",
+          "tool_calls": []
+        }
+      ],
+      "woken": false
+    },
+    {
+      "after_turn": 1,
+      "kind": "checkout"
+    },
+    {
+      "kind": "event",
+      "text": "build",
+      "what": "call_ends"
+    },
+    {
+      "kind": "turn",
+      "prompt": "write b",
+      "resume": false,
+      "steps": [
+        {
+          "fail": "",
+          "input_tokens": 0,
+          "kind": "model",
+          "text": "",
+          "thinking": "",
+          "tool_calls": [
+            {
+              "args": {
+                "content": "b",
+                "path": "/workspace/b.txt"
+              },
+              "name": "file_write"
+            }
+          ]
+        },
+        {
+          "fail": "",
+          "input_tokens": 0,
+          "kind": "model",
+          "text": "wrote b",
+          "thinking": "",
+          "tool_calls": []
+        }
+      ],
+      "woken": false
+    }
+  ],
+  "budget": null,
+  "delegates": {},
+  "expect": {
+    "absent": [
+      "/workspace/out.txt"
+    ],
+    "calls": {
+      "build": {
+        "detached": true,
+        "state": "killed",
+        "told": false
+      }
+    },
+    "commits": null,
+    "delegates": null,
+    "files": {
+      "/workspace/a.txt": "a",
+      "/workspace/b.txt": "b"
+    },
+    "folds": null,
+    "inbox": {
+      "delivered": 0,
+      "pending": 0
+    },
+    "runs": null,
+    "turns": [
+      {
+        "events": [
+          "RunStarted",
+          "ToolStarted",
+          "ToolEnded",
+          "TextDelta",
+          "RunEnded:completed"
+        ],
+        "folded": null,
+        "notes_apart": [],
+        "status": "completed"
+      },
+      {
+        "events": [
+          "RunStarted",
+          "ToolStarted",
+          "Delivered",
+          "ToolEnded",
+          "TextDelta",
+          "RunEnded:completed"
+        ],
+        "folded": null,
+        "notes_apart": [],
+        "status": "completed"
+      },
+      {
+        "events": [
+          "RunStarted",
+          "ToolStarted",
+          "ToolEnded",
+          "TextDelta",
+          "RunEnded:completed"
+        ],
+        "folded": null,
+        "notes_apart": [],
+        "status": "completed"
+      }
+    ]
+  },
+  "name": "a-checkout-that-cuts-a-background-call-tells-nothing",
+  "needs": [
+    "detach"
+  ],
+  "summary": "A checkout back past the turn a call came back in unsays the call: it is stopped, lands nothing, and puts no note when it ends, so the next turn's tool result delivers nothing. A harness passes only if its calls' rows carry the run id its RunStarted named.",
+  "tiers": [
+    6
+  ],
+  "world": {
+    "files": {}
+  }
+}

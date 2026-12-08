@@ -50,13 +50,15 @@
           "thinking": "",
           "tool_calls": []
         }
-      ]
+      ],
+      "woken": false
     }
   ],
   "budget": null,
   "delegates": {},
   "expect": {
     "absent": [],
+    "calls": null,
     "commits": null,
     "delegates": null,
     "files": {

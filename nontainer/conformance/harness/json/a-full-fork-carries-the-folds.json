@@ -13,7 +13,8 @@
           "thinking": "",
           "tool_calls": []
         }
-      ]
+      ],
+      "woken": false
     },
     {
       "kind": "turn",
@@ -36,7 +37,8 @@
           "thinking": "",
           "tool_calls": []
         }
-      ]
+      ],
+      "woken": false
     },
     {
       "inherit": "full",
@@ -56,13 +58,15 @@
           "thinking": "",
           "tool_calls": []
         }
-      ]
+      ],
+      "woken": false
     }
   ],
   "budget": 1000,
   "delegates": {},
   "expect": {
     "absent": [],
+    "calls": null,
     "commits": null,
     "delegates": null,
     "files": {},

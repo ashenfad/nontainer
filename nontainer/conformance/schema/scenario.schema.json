@@ -1,5 +1,27 @@
 {
   "$defs": {
+    "CallExp": {
+      "additionalProperties": false,
+      "description": "One gated call, by its gate's name: what became of its row on the session's call table (``state``), whether it came back to the agent as a stand-in while it ran (``detached``), and whether the agent was told how it ended in a note (``told``). A note that was told must read as every harness writes it, which is what a host parses to show how a call ended:: Call <id> (<tool>: <command>) <how> after <took>. Its result: <its result> ``<how>`` is ``finished``, ``ended with an error``, ``was stopped`` (a stopped call's), or ``failed`` (whose head goes on ``and returned no result: <error>``); ``<took>`` is seconds, as ``1.2 s``. A held call's note carries a line of its own saying where its change is kept: ``[this call's changes were NOT applied to the workspace: \u2026 They are held on session <name>.]``.",
+      "properties": {
+        "detached": {
+          "type": "boolean"
+        },
+        "state": {
+          "enum": [
+            "done",
+            "held",
+            "killed",
+            "failed"
+          ]
+        },
+        "told": {
+          "type": "boolean"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
     "Checkout": {
       "additionalProperties": false,
       "description": "Check out the commit the ``after_turn``-th turn (counting from 1) ended on: the files and the conversation as they stood then. The turns after it are cut, as a host's edit cuts them, and the runner (the host here) first unsays them: a quiet cancel of their runs on the session's call table (``CallTable.cancel(runs=..., quiet=True)``), by the run ids their ``RunStarted`` events named, leaving out any a kept turn also ran under (a resume continues a run in place). A call or delegate they started is stopped without a note, and a note one left pending is withdrawn.",
@@ -107,7 +129,7 @@
     },
     "EventStep": {
       "additionalProperties": false,
-      "description": "Something from outside the loop, fired when the model is asked for the next reply. ``cancel`` stops the run in flight. ``queue_note`` queues ``text`` in the session's inbox, as a person typing mid-turn does. ``delegate_answers`` releases the delegate named ``text`` and waits until its answer lands, so the next tool result is where it arrives.",
+      "description": "Something from outside the loop, fired when the model is asked for the next reply. ``cancel`` stops the run in flight. ``queue_note`` queues ``text`` in the session's inbox, as a person typing mid-turn does. ``delegate_answers`` releases the delegate named ``text`` and waits until its answer lands, so the next tool result is where it arrives. ``call_ends`` releases the gate named ``text`` and waits until the call running it has ended on the session's call table, which puts the note telling of a detached call's end in the inbox first. ``stop_call`` kills that call through the call table, as ``ws-ps kill`` or a host's stop button does, and waits the same way. As an act of its own, an event fires between turns; ``cancel`` has no run to stop there, and is refused.",
       "properties": {
         "kind": {
           "const": "event"
@@ -119,7 +141,9 @@
           "enum": [
             "cancel",
             "queue_note",
-            "delegate_answers"
+            "delegate_answers",
+            "call_ends",
+            "stop_call"
           ]
         }
       },
@@ -131,13 +155,26 @@
     },
     "Expect": {
       "additionalProperties": false,
-      "description": "What must come of a scenario. ``turns`` has one entry per :class:`Turn` act, in order. ``files`` maps a path to its content at the end, and ``absent`` names paths that must not exist. ``runs`` is the stored conversation of the session the scenario ends in, oldest first; ``commits`` the commits it made on that session's branch, oldest first; ``folds`` the folds its workspace records, oldest first; ``delegates`` the delegates asked anywhere in the scenario, by name. ``None`` leaves a part unchecked.",
+      "description": "What must come of a scenario. ``turns`` has one entry per :class:`Turn` act, in order. ``files`` maps a path to its content at the end, and ``absent`` names paths that must not exist. ``runs`` is the stored conversation of the session the scenario ends in, oldest first; ``commits`` the commits it made on that session's branch, oldest first; ``folds`` the folds its workspace records, oldest first; ``delegates`` the delegates asked anywhere in the scenario, by name; ``calls`` the gated calls the session ran, by their gates' names. ``None`` leaves a part unchecked.",
       "properties": {
         "absent": {
           "items": {
             "type": "string"
           },
           "type": "array"
+        },
+        "calls": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/CallExp"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "commits": {
           "anyOf": [
@@ -343,6 +380,9 @@
               },
               {
                 "$ref": "#/$defs/Fork"
+              },
+              {
+                "$ref": "#/$defs/EventStep"
               }
             ]
           },
@@ -417,7 +457,7 @@
     },
     "Turn": {
       "additionalProperties": false,
-      "description": "One turn: ``prompt`` and the model's script for it. With ``resume``, the turn continues the last turn's interrupted run in place instead of starting a new one, and has no prompt.",
+      "description": "One turn: ``prompt`` and the model's script for it. With ``resume``, the turn continues the last turn's interrupted run in place instead of starting a new one, and has no prompt. With ``woken``, it is a woken turn: no prompt, and it opens with what is waiting to be delivered (``HarnessSession.wake``).",
       "properties": {
         "kind": {
           "const": "turn"
@@ -440,6 +480,9 @@
             ]
           },
           "type": "array"
+        },
+        "woken": {
+          "type": "boolean"
         }
       },
       "required": [

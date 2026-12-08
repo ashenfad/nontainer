@@ -665,16 +665,18 @@ note, so the model remembers the work it did before the cut.
 **The harness corpus** (`nontainer.conformance`) is the contract as
 scenarios, grouped in tiers: 0–1 how a turn ends and what each ending
 leaves, 2 the conversation in the branch, 3 notes delivered as tool
-results land, 4 compaction, 5 delegation. Each runs a harness on a memory
+results land, 4 compaction, 5 delegation, 6 calls in the background. Each runs a harness on a memory
 store with a scripted model, and checks how each turn ended, the kinds
 of event it streamed (every stream opening with `RunStarted` and
 closing with `RunEnded`), the files, the stored runs, the commits, the
 inbox, the compaction folds, and how each delegate came back
 (`Expect.delegates`, a `DelegateExp` per delegate: its status, what its
-answer mentions, its wakes and the delegates it never heard from). Exact text, token counts and timing are not checked, and neither
+answer mentions, its wakes and the delegates it never heard from), and
+what became of each gated call (`Expect.calls`). Exact text, token counts and timing are not checked, and neither
 is how a harness decides to fold: only the record and its rules. The scripted model is the clock: an
 outside event (a cancel, a queued note) fires when the model is asked
-for the reply after it, so every harness sees the same timing. Every
+for the reply after it, so every harness sees the same timing. An event
+can also be an act of its own, fired between turns. Every
 script ends on a reply, and a harness must ask for each one, no more
 and no fewer: asking past the end fails `script`, and a turn or a
 delegate that ends with replies left fails `turn<N>.script` or
@@ -699,7 +701,7 @@ note went out in a message of its own rather than inside a tool
 result: `TurnExp.notes_apart`), and reports a step's `input_tokens` as
 the request's usage. It declares the capabilities it
 has (`resume`, `keeps-aborted-runs`, `compaction`, for which `open`
-also takes `budget=`, and `delegation`); a scenario that needs one it
+also takes `budget=`, `delegation` and `detach`); a scenario that needs one it
 lacks does not apply. A harness also lists its `known_gaps`, the checks
 it fails today, and a test expects exactly those to fail.
 
@@ -726,6 +728,24 @@ named, so a harness's rows must carry the run id it streams. A delegate
 the first stopped comes back `killed`, and one the second took back
 `unsaid` (`DelegateExp.status`).
 
+**Calls in the background (tier 6).** A harness with `detach` runs
+`terminal` calls on forks, recorded on the call table attached to the
+workspace, and detaches one once a note from the person has waited
+while it runs: a `Toolset(calls="fork", detach=..., inbox=...)` does
+both. It also runs woken turns (`session.wake()`), as for delegation.
+The runner gives every session a `gate <name>` terminal command that
+blocks until a `call_ends` event opens it (or the scenario ends), so a
+scenario's call runs until its script says; a `queue_note` just before
+the call is the person speaking while it runs. `call_ends` waits until
+the call has ended on the call table, which puts the note telling of a
+detached call's end in the inbox first; `stop_call` kills it there, as
+`ws-ps kill` does, and the gate exits 130 once the call's runtime is
+interrupted. `Expect.calls` names each gated call's row state, whether
+it came back as a stand-in, and whether its end was told; a told note
+must open as every harness writes it (`conformance.runner.END_NOTE`),
+which is what a host parses to show how a call ended, and a held
+call's note must say where its change is kept (`HELD_LINE`).
+
 The agno adapter's harness is
 `nontainer.adapters.agno_conformance.AgnoHarness`. It opens a turn
 around each run and ends it with `nontainer.adapters.agno.finish_turn`,
@@ -736,8 +756,8 @@ apply there; before 2.5 the compaction scenarios do not apply either.
 
 Scenarios are written in Python with builders (`turn`, `writes`,
 `says`, `thinks`, `calls`, `summarizes`, `cancel`, `queue_note`,
-`fails`, `resume`, `checkout`, `fork`, `asks`, `delegate_answers`,
-`delegate`). For harnesses in other languages, each is also committed as
+`fails`, `resume`, `wake`, `checkout`, `fork`, `asks`,
+`delegate_answers`, `delegate`, `gated`, `call_ends`, `stop_call`). For harnesses in other languages, each is also committed as
 JSON under `nontainer/conformance/harness/json/`, with JSON Schemas for
 the format and for `TurnEvent` under `nontainer/conformance/schema/`.
 `python -m nontainer.conformance.export` regenerates them, and

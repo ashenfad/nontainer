@@ -1,0 +1,117 @@
+{
+  "acts": [
+    {
+      "kind": "turn",
+      "prompt": "build it",
+      "resume": false,
+      "steps": [
+        {
+          "kind": "event",
+          "text": "are you there?",
+          "what": "queue_note"
+        },
+        {
+          "fail": "",
+          "input_tokens": 0,
+          "kind": "model",
+          "text": "",
+          "thinking": "",
+          "tool_calls": [
+            {
+              "args": {
+                "command": "gate build && echo built > /workspace/out.txt"
+              },
+              "name": "terminal"
+            }
+          ]
+        },
+        {
+          "kind": "event",
+          "text": "build",
+          "what": "call_ends"
+        },
+        {
+          "fail": "",
+          "input_tokens": 0,
+          "kind": "model",
+          "text": "",
+          "thinking": "",
+          "tool_calls": [
+            {
+              "args": {
+                "content": "a",
+                "path": "/workspace/a.txt"
+              },
+              "name": "file_write"
+            }
+          ]
+        },
+        {
+          "fail": "",
+          "input_tokens": 0,
+          "kind": "model",
+          "text": "built",
+          "thinking": "",
+          "tool_calls": []
+        }
+      ],
+      "woken": false
+    }
+  ],
+  "budget": null,
+  "delegates": {},
+  "expect": {
+    "absent": [],
+    "calls": {
+      "build": {
+        "detached": true,
+        "state": "done",
+        "told": true
+      }
+    },
+    "commits": null,
+    "delegates": null,
+    "files": {
+      "/workspace/a.txt": "a",
+      "/workspace/out.txt": "built\n"
+    },
+    "folds": null,
+    "inbox": {
+      "delivered": 0,
+      "pending": 0
+    },
+    "runs": null,
+    "turns": [
+      {
+        "events": [
+          "RunStarted",
+          "ToolStarted",
+          "Delivered",
+          "ToolEnded",
+          "ToolStarted",
+          "Delivered",
+          "ToolEnded",
+          "TextDelta",
+          "RunEnded:completed"
+        ],
+        "folded": null,
+        "notes_apart": [
+          "are you there?",
+          "(terminal: gate build && echo built > /workspace/out.txt) finished"
+        ],
+        "status": "completed"
+      }
+    ]
+  },
+  "name": "a-call-spoken-over-runs-on-and-tells-how-it-ended",
+  "needs": [
+    "detach"
+  ],
+  "summary": "A terminal call still running when the person speaks comes back as a stand-in once their note has waited, with the note delivered beside it, and runs on in the background. When it ends, its change lands, and the note telling how it ended rides the next tool result, in a message of its own, in the shape a host parses.",
+  "tiers": [
+    6
+  ],
+  "world": {
+    "files": {}
+  }
+}
