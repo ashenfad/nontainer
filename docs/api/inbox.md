@@ -66,12 +66,12 @@ inbox.retire(ids) -> dict[str, RowState]   # end notes whatever their state; sta
 inbox.drain(*, attempt=None) -> list[Note] # pending -> delivered
 inbox.delivered(*, attempt=None) -> list[Note]   # every attempt's unless named
 inbox.settle(*, attempt=None)              # delivered -> settled
-inbox.requeue(*, attempt=None) -> int      # delivered -> the front of the queue
+inbox.requeue(*, attempt=None) -> int      # delivered -> pending, where it stood
 inbox.restore(notes)                       # just-drained notes back to the queue head
 inbox.attempt -> str                       # the current attempt (below)
 inbox.begin(attempt=None) -> str           # requeue the current one, start another
 inbox.claim() -> (attempt, notes)          # pending notes into a fresh attempt
-inbox.recover() -> int                     # abandoned deliveries back to the front
+inbox.recover() -> int                     # abandoned deliveries back in the queue
 inbox.wait(timeout=None, *, poll=0.5) -> list[Note]   # until something is pending
 await inbox.await_pending(timeout=None, *, poll=0.5) -> list[Note]
 inbox.render(notes, *, vision=True, marked=True) -> str  # with this inbox's frame
@@ -102,8 +102,9 @@ turn that carried it ended, and nothing will deliver it again.
 `settle()` and `requeue()` are the two ways out of the middle state,
 and the harness binds them to the run's own boundaries: a turn's end
 settles, and a retry that discards the attempt's messages requeues,
-putting the notes back at the front of the queue because they were said
-first. `restore(notes)` is for a delivery that failed after the drain
+putting each note back where it stood: ahead of anything queued since,
+because it was said first, and behind any note still pending from
+before it. `restore(notes)` is for a delivery that failed after the drain
 (the tool result could not take the text): only those notes go back.
 `withdraw` takes back a pending note and nothing else, since delivery
 cannot be taken back; `False` says it is too late. A note taken back
@@ -178,7 +179,7 @@ So an `Inbox` object holds the attempts it delivers under until it
 settles or requeues them, and on a shared store renews them every
 `beat_every` seconds while it lives (a heartbeat thread that holds the
 object weakly). A delivery nobody renewed for `orphan_after` seconds is
-abandoned, and `recover()` puts its notes back at the front of the
+abandoned, and `recover()` puts its notes back where they stood in the
 queue, as a requeue would; on a shared store `drain`, `claim` and
 `pending` recover as they go, so the next tool result or woken turn in
 any process delivers them. An object never recovers its own attempts.

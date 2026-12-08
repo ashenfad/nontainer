@@ -255,8 +255,8 @@ the last turn if it was stopped, and to none otherwise
 (`ws.turns.for_call()`).
 
 When storing the run raises, the stored conversation is left as it
-was and the attempt's notes go back to the front of the queue rather
-than settling, since no stored run holds them; the error goes on. A
+was and the attempt's notes go back in the queue rather than
+settling, since no stored run holds them; the error goes on. A
 status that is not a `RunStatus` is refused with `ValueError` and the
 turn stays open; a second end raises `RuntimeError`.
 

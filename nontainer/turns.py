@@ -588,8 +588,8 @@ class Turn:
         workspace that takes no commits.
 
         When storing the run raises, the stored conversation is left as
-        it was, and the delivered notes go back to the front of the
-        queue rather than being settled: no stored run holds them, so
+        it was, and the delivered notes go back in the queue rather
+        than being settled: no stored run holds them, so
         the next delivery carries them again. The error is raised as
         before.
 

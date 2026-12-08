@@ -327,6 +327,24 @@ def test_requeue_puts_delivered_notes_ahead_of_newer_ones(open_inbox):
     assert [n.text for n in inbox.pending()] == ["early", "late"]
 
 
+def test_requeue_puts_a_note_back_behind_one_pending_from_before(open_inbox):
+    """Two attempts handed back in either order leave the queue in the
+    order the notes were said."""
+    inbox = open_inbox()
+    inbox.put("said first")
+    inbox.drain()
+    inbox.put("said second")
+    attempt, _ = inbox.claim()
+    inbox.put("said third")
+    assert inbox.requeue() == 1
+    assert inbox.requeue(attempt=attempt) == 1
+    assert [n.text for n in inbox.pending()] == [
+        "said first",
+        "said second",
+        "said third",
+    ]
+
+
 def test_restore_puts_just_these_notes_back_in_the_order_given(open_inbox):
     inbox = open_inbox()
     earlier = inbox.put("delivered earlier")
@@ -674,7 +692,7 @@ def _until_lapsed(open_inbox, ids, timeout=10.0):
         time.sleep(0.05)
 
 
-def test_recover_puts_an_abandoned_delivery_back_in_front(make):
+def test_recover_puts_an_abandoned_delivery_back_where_it_stood(make):
     open_inbox = make(**LEASE)
     ids = _abandon(open_inbox, "first", "second")
     other = open_inbox()
