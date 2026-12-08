@@ -1276,9 +1276,11 @@ class CallTable:
         <nontainer.inbox.Inbox.withdraw_all>`), unless a turn has begun
         reading one, which spares it too. A child whose run the agent
         has yet to be told of waits for the telling. A branch already
-        gone counts as swept. A delete that fails puts back the records
+        gone counts as swept. A delete that fails takes back the expiry
         of the children whose branches are still there (their notes stay
-        taken back; their answers stay readable) and raises."""
+        taken back; their answers stay readable) and raises. Taking an
+        expiry back clears only the flag, so what a quiet cancel or a
+        late run's naming wrote to the record meanwhile stays."""
         store = self._store
         if store is None:
             raise ValueError(
@@ -1347,20 +1349,16 @@ class CallTable:
         if forks:
             self._records.change(let_go)
         if before:
-            swept.extend(self._expire(store, before, min_age))
+            swept.extend(self._expire(store, sorted(before), min_age))
         return sorted(swept)
 
-    def _expire(
-        self, store: Store, before: dict[str, Child], min_age: float
-    ) -> list[str]:
-        """Delete the branches of the children a sweep marked expired,
-        given their records from before the mark; the names whose
-        branches are gone."""
+    def _expire(self, store: Store, names: list[str], min_age: float) -> list[str]:
+        """Delete the branches of children ``names``, which a sweep marked
+        expired; the names whose branches are gone."""
 
         def unexpire(names: Iterable[str]) -> None:
-            self._records.change(partial(_unexpire, {n: before[n] for n in names}))
+            self._records.change(partial(_unexpire, list(names)))
 
-        names = sorted(before)
         rows = self._records.rows()
         # A turn may have begun reading an answer since the sweep looked:
         # each child's notes are taken back in one step, or it stays.
@@ -1726,13 +1724,15 @@ def note_parts(call: Call, output: str | None) -> tuple[str, str, dict[str, Any]
     )
 
 
-def _unexpire(before: dict[str, Child], rows: CallRows, read: Any) -> Any:
-    """Put child records a sweep marked back as they were, for a sweep
-    whose delete failed."""
-    for name, old in before.items():
+def _unexpire(names: Iterable[str], rows: CallRows, read: Any) -> Any:
+    """Take back the expiry a sweep marked on children ``names``, for a
+    sweep that spares them after all. Only the flag: anything written to
+    a record since the mark (a quiet cancel's ``unsaid``, a run named
+    late) stays."""
+    for name in names:
         child = rows.children.get(name)
         if child is not None and child.expired:
-            rows.children[name] = old
+            rows.children[name] = replace(child, expired=False)
     return None, {}, set()
 
 

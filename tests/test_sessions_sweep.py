@@ -425,3 +425,31 @@ def test_a_job_whose_run_the_agent_has_yet_to_hear_of_is_not_swept(
 
         assert sessions.calls.sweep(idle=60, min_age=0) == []
         assert name in store.sessions()
+
+
+def test_putting_a_job_back_keeps_what_a_quiet_cancel_wrote_meanwhile(
+    parent, store, monkeypatch
+):
+    """The sweep marked the job expired, a turn began reading its answer,
+    and the run that asked for it was cut before the sweep put the job
+    back: it stays unsaid."""
+    with Sessions(parent, Scripted(store), inbox=Inbox()) as sessions:
+        turn = parent.turns.begin("r1")
+        job = sessions.ask("polish", name="scout")
+        assert heard(sessions) == [job.name]
+        turn.end("completed")
+        age(sessions, job.name, 120)
+        table = sessions.calls
+        withdraw_all = sessions.inbox.withdraw_all
+
+        def withdrawing(ids):
+            sessions.inbox.drain()  # a turn starts reading after the mark
+            table.cancel(runs=["r1"], quiet=True)  # and its run is cut
+            return withdraw_all(ids)
+
+        monkeypatch.setattr(sessions.inbox, "withdraw_all", withdrawing)
+        assert table.sweep(idle=60, min_age=0) == []
+        monkeypatch.undo()
+        child = table.child(job.name)
+        assert child.unsaid and not child.expired
+        assert sessions.list() == []
