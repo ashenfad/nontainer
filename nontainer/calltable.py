@@ -100,8 +100,9 @@ POLL_EVERY = 0.5
 #: workspace has one turn open at a time.
 BOUND_RUNS = 8
 
-#: How many finished calls a table keeps, newest first. Running calls,
-#: and calls whose work is held on a scratch session, are kept besides.
+#: How many finished calls a table keeps: those that finished last.
+#: Running calls, and calls whose work is held on a scratch session, are
+#: kept besides.
 KEEP = 100
 
 #: The most of a call's output a table keeps, in characters.
@@ -950,13 +951,15 @@ class CallTable:
         return self._records.change(claim)
 
     def trim(self, rows: CallRows) -> set[str]:
-        """Forget the oldest finished calls in ``rows`` past ``keep``,
-        for a change to return as the outputs it removes: the ids
-        whose outputs go with them. A call whose work is kept on a
-        scratch session stays until a sweep lets that session go, and a
-        delegate's latest run as long as its child's record. With an
-        inbox, a call the agent is still owed a note about stays until a
-        reconcile has told it: the note is made from the row."""
+        """Forget the calls in ``rows`` that finished longest ago, past
+        ``keep``, for a change to return as the outputs it removes: the
+        ids whose outputs go with them. Oldest by when each ended, not
+        when it started, so a long call isn't forgotten as it finishes.
+        A call whose work is kept on a scratch session stays until a
+        sweep lets that session go, and a delegate's latest run as long
+        as its child's record. With an inbox, a call the agent is still
+        owed a note about stays until a reconcile has told it: the note
+        is made from the row."""
         latest: dict[str, Call] = {}
         for c in rows.calls.values():
             if c.child is not None:
@@ -972,6 +975,8 @@ class CallTable:
             and c.id not in kept
             and not (self._inbox is not None and _owed(c))
         ]
+        # Stable: calls that ended together go in the order they started.
+        finished.sort(key=lambda c: c.started if c.finished is None else c.finished)
         doomed = finished[: max(0, len(finished) - self._keep)]
         for call in doomed:
             del rows.calls[call.id]
