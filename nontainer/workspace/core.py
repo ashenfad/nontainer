@@ -3061,22 +3061,19 @@ class Workspace:
         to ``back`` (what :meth:`_enter_cwd` returned): the enclosing
         call's directory for a nested call, so that call goes on where
         it stood; the root for an outermost one, where the next call
-        starts."""
+        starts. A nested call that removed the enclosing call's
+        directory leaves that call at the root, wherever it ended."""
         self._calls_running -= 1
         ended = self._fs.getcwd()
-        for target in (back, self._root):
-            if target is None:
-                continue
-            if ended == target:
-                break
+        if back is not None and self._fs.isdir(back):
+            if ended != back:
+                self._fs.chdir(back)
+            return ended
+        if ended != self._root:
             try:
-                self._fs.chdir(target)
-                break
+                self._fs.chdir(self._root)
             except (FileNotFoundError, NotADirectoryError):
-                # The call removed it: an enclosing call's directory
-                # falls back to the root; a removed root stays put, and
-                # the next call fails on it.
-                continue
+                pass  # the call removed the root; the next call fails on it
         return ended
 
     def _claimed(self, value: Any) -> Any:
