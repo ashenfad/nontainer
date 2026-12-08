@@ -12,9 +12,10 @@ same sweep takes the scratch sessions held and lost calls left.
 
 import threading
 import time
+from dataclasses import replace
 
 import pytest
-from delegate_notes import age
+from delegate_notes import age, heard
 
 from nontainer import BranchExpired, Store, Workspace
 from nontainer.calltable import Call
@@ -339,3 +340,88 @@ def test_a_delegate_whose_runner_still_holds_it_is_not_swept(parent, store):
         finally:
             live.forget()
         assert sessions.calls.sweep(idle=60, min_age=0) == [name]
+
+
+def test_a_job_whose_answer_a_turn_began_reading_as_the_sweep_went_is_left(
+    parent, store, monkeypatch
+):
+    """The sweep looked at the answer's note while it was pending, and a
+    turn drained it before the branch went: the branch it is reading
+    stays, until a later sweep finds the note settled."""
+    with Sessions(parent, Scripted(store), inbox=Inbox()) as sessions:
+        job = sessions.ask("polish", name="scout")
+        assert heard(sessions) == [job.name]
+        age(sessions, job.name, 120)
+        table = sessions.calls
+        looked = table._note_states
+
+        def looking():
+            states = looked()
+            sessions.inbox.drain()  # a turn starts reading after the sweep looked
+            return states
+
+        monkeypatch.setattr(table, "_note_states", looking)
+        assert table.sweep(idle=60, min_age=0) == []
+        monkeypatch.undo()
+        assert job.name in store.sessions()
+        assert sessions.list()[0].status == "answered"
+        assert len(sessions.inbox.delivered()) == 1
+        sessions.inbox.settle()
+        assert table.sweep(idle=60, min_age=0) == [job.name]
+
+
+def test_a_branch_already_gone_counts_as_swept(parent, store):
+    with Sessions(parent, Scripted(store), inbox=Inbox()) as sessions:
+        first = sessions.ask("one", name="alpha", wait=True).branch
+        second = sessions.ask("two", name="beta", wait=True).branch
+        for name in (first, second):
+            age(sessions, name, 120)
+        store.delete(first, min_age=0)
+
+        assert sessions.calls.sweep(idle=60, min_age=0) == [first, second]
+        assert [job.status for job in sessions.list()] == ["expired", "expired"]
+        assert sessions.calls.sweep(idle=60, min_age=0) == []
+
+
+def test_a_job_stays_expired_when_the_delete_failed_after_its_branch_went(
+    parent, store, monkeypatch
+):
+    """Put back as it was, the job would read as answered over a branch
+    that is gone, and a resume would open it anew."""
+    with Sessions(parent, Scripted(store), inbox=Inbox()) as sessions:
+        name = sessions.ask("write notes", wait=True).branch
+        age(sessions, name, 120)
+        remove = store.delete
+
+        def failing(names, **kwargs):
+            remove(names, **kwargs)
+            raise RuntimeError("gc failed")
+
+        monkeypatch.setattr(store, "delete", failing)
+        with pytest.raises(RuntimeError, match="gc failed"):
+            sessions.calls.sweep(idle=60, min_age=0)
+        monkeypatch.undo()
+        assert name not in store.sessions()
+        assert sessions.list()[0].status == "expired"
+        assert sessions.calls.sweep(idle=60, min_age=0) == []
+
+
+def test_a_job_whose_run_the_agent_has_yet_to_hear_of_is_not_swept(
+    parent, store, monkeypatch
+):
+    """Its answer's note is made from the run's row and describes the
+    branch: the sweep waits for the telling."""
+    with Sessions(parent, Scripted(store), inbox=Inbox()) as sessions:
+        name = sessions.ask("write notes", wait=True).branch
+
+        def untold(rows, read):
+            run = rows.latest(name)
+            rows.calls[run.id] = replace(run, noted=False)
+            return None, {}, set()
+
+        sessions.calls.records.change(untold)
+        monkeypatch.setattr(sessions.calls, "reconcile", lambda: False)
+        age(sessions, name, 120)
+
+        assert sessions.calls.sweep(idle=60, min_age=0) == []
+        assert name in store.sessions()

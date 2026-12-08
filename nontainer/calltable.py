@@ -1271,8 +1271,14 @@ class CallTable:
 
         A child is marked expired before its branch is deleted, in one
         change, so no run starts on a branch about to go: a run starting
-        meanwhile is found in flight and spares it. A delete that fails
-        puts the records back and raises."""
+        meanwhile is found in flight and spares it. Its answers' notes
+        are then taken back together (:meth:`Inbox.withdraw_all
+        <nontainer.inbox.Inbox.withdraw_all>`), unless a turn has begun
+        reading one, which spares it too. A child whose run the agent
+        has yet to be told of waits for the telling. A branch already
+        gone counts as swept. A delete that fails puts back the records
+        of the children whose branches are still there (their notes stay
+        taken back; their answers stay readable) and raises."""
         store = self._store
         if store is None:
             raise ValueError(
@@ -1307,6 +1313,8 @@ class CallTable:
                     or child.pinned
                     or not runs
                     or any(r.running or r.id in live for r in runs)
+                    # its answer's note, made from the row, is still to go in
+                    or (self._inbox is not None and any(_owed(r) for r in runs))
                     or max(child.touched, runs[-1].finished or 0.0) > cutoff
                     or any(
                         states.get(note_id(r.id, r.owner)) == "delivered" for r in runs
@@ -1339,18 +1347,67 @@ class CallTable:
         if forks:
             self._records.change(let_go)
         if before:
-            names = sorted(before)
-            try:
-                store.delete(names, min_age=min_age)
-            except BaseException:
-                self._records.change(partial(_unexpire, before))
-                raise
-            rows = self._records.rows()
-            gone = [run for name in names for run in rows.runs(name)]
-            self._withdraw(gone)
-            self._records.change(lambda rows, read: (None, {}, {r.id for r in gone}))
-            swept.extend(names)
+            swept.extend(self._expire(store, before, min_age))
         return sorted(swept)
+
+    def _expire(
+        self, store: Store, before: dict[str, Child], min_age: float
+    ) -> list[str]:
+        """Delete the branches of the children a sweep marked expired,
+        given their records from before the mark; the names whose
+        branches are gone."""
+
+        def unexpire(names: Iterable[str]) -> None:
+            self._records.change(partial(_unexpire, {n: before[n] for n in names}))
+
+        names = sorted(before)
+        rows = self._records.rows()
+        # A turn may have begun reading an answer since the sweep looked:
+        # each child's notes are taken back in one step, or it stays.
+        doomed: list[str] = []
+        reading: list[str] = []
+        try:
+            for name in names:
+                ids = [note_id(r.id, r.owner) for r in rows.runs(name)]
+                if self._inbox is None or self._inbox.withdraw_all(ids):
+                    doomed.append(name)
+                else:
+                    reading.append(name)
+        except BaseException:
+            unexpire(names)
+            raise
+        if reading:
+            unexpire(reading)
+        if not doomed:
+            return []
+        failure: BaseException | None = None
+        try:
+            existing = set(store.sessions())
+            present = [name for name in doomed if name in existing]
+            if present:
+                store.delete(present, min_age=min_age)
+        except BaseException as exc:
+            failure = exc
+        # A branch that is gone is swept, however it went (deleted by
+        # hand, or by a delete that failed afterwards); one still there
+        # stays the child it was.
+        gone, left = doomed, []
+        if failure is not None:
+            try:
+                existing = set(store.sessions())
+            except Exception:  # noqa: BLE001 - can't tell: put them all back
+                existing = set(doomed)
+            gone = [name for name in doomed if name not in existing]
+            left = [name for name in doomed if name in existing]
+        if left:
+            unexpire(left)
+        if gone:
+            after = self._records.rows()
+            outputs = {r.id for name in gone for r in after.runs(name)}
+            self._records.change(lambda rows, read: (None, {}, outputs))
+        if failure is not None:
+            raise failure
+        return gone
 
     def _note_states(self) -> dict[str, str]:
         """Every note's state in the table's inbox, by id."""
