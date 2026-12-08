@@ -122,6 +122,34 @@ def test_a_stop_of_the_turn_stops_its_delegates_and_not_earlier_ones(ws, made):
     assert "was stopped before it answered" in told[later].answer.text
 
 
+def test_a_forked_only_stop_leaves_the_turns_delegates_to_its_end(ws, made):
+    """A harness stopping a turn's forked calls at once
+    (``stop="forked"``) closes the turn's scope, so a later ask runs
+    nothing, but leaves the delegate running until the turn ends: its
+    run is stopped then, and the agent is told so."""
+    runner = Gated()
+    toolset = made(runner)
+    turn = ws.turns.begin("r1")
+    name = _ask(toolset, "draft the plan")
+    assert runner.started.acquire(timeout=10)
+    table = toolset.call_table
+    assert table.cancel(scopes=[turn.scope], stop="forked") == []
+    assert not table.get("t1").kill_requested
+    (job,) = toolset.sessions.list()
+    assert job.status == "running"
+    out = toolset.sessions_action("ask", task="and the tests")
+    assert out.is_error and out.text == NOT_RUN
+    turn.end("cancelled")
+    assert table.get("t1").kill_requested
+    runner.gate.set()
+    _settle(toolset, "t1")
+    (job,) = toolset.sessions.list()
+    assert job.name == name and job.status == "killed"
+    heard(toolset.sessions, at_least=1)
+    (note,) = toolset.inbox.pending()
+    assert "was stopped before it answered" in note.answer.text
+
+
 def test_a_waited_ask_ends_with_the_stop_of_its_turn(ws, made):
     runner = Gated()
     toolset = made(runner)

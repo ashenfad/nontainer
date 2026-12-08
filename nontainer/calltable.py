@@ -1098,6 +1098,7 @@ class CallTable:
         scopes: Iterable[str] = (),
         runs: Iterable[str] = (),
         quiet: bool = False,
+        stop: Literal["all", "forked"] = "all",
     ) -> list[str]:
         """Stop the calls started in turn attempts ``scopes``
         (:attr:`Turn.scope <nontainer.turns.Turn.scope>`) and in runs
@@ -1120,7 +1121,17 @@ class CallTable:
         and a finished one's note, if still pending in the table's inbox,
         is withdrawn. A delegate's child asked in one of ``runs``
         (:attr:`Child.run`) is unsaid (:attr:`Child.unsaid`).
+
+        ``stop="forked"`` stops only the selected calls running on a
+        fork (:attr:`Call.fork`); the rest, delegates' runs among them,
+        go on, and the scopes close all the same. A harness stopping a
+        turn uses it to stop the turn's forked calls at once, so none
+        starting meanwhile can run and land unseen, and leaves the rest
+        to the cancel its turn makes as it ends.
         """
+        if stop not in ("all", "forked"):
+            raise ValueError(f"stop must be 'all' or 'forked': {stop!r}")
+        forked_only = stop == "forked"
         scopes, runs = set(scopes), set(runs)
         now = time.time()
 
@@ -1136,7 +1147,8 @@ class CallTable:
             stopping: list[str] = []
             for call in picked:
                 row = replace(call, quiet=True) if quiet else call
-                if call.running and not call.landing:
+                stops = not forked_only or call.fork is not None
+                if call.running and not call.landing and stops:
                     stopping.append(call.id)
                     row = replace(row, kill_requested=True)
                 rows.calls[call.id] = row

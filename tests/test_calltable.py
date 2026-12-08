@@ -768,6 +768,38 @@ def test_cancel_closes_a_scope_before_any_call_starts_in_it():
         table.start("terminal", "echo", scope="turn-a")
 
 
+@pytest.mark.parametrize("shared", [False, True])
+def test_a_forked_only_cancel_closes_the_scope_and_stops_just_its_forked_calls(
+    store, shared
+):
+    table = store.calls("s") if shared else CallTable()
+    in_place = table.start("terminal", "sleep 9", scope="turn-a", run="r1")
+    forked = table.start("run_python", "spin", scope="turn-a", run="r1", fork="s.c1")
+    other = table.start("run_python", "spin", scope="turn-b", run="r2", fork="s.c2")
+    assert table.cancel(scopes=["turn-a"], stop="forked") == [forked.id]
+    assert forked.killed and not in_place.killed and not other.killed
+    assert table.get(forked.id).kill_requested
+    assert not table.get(in_place.id).kill_requested
+    # closed all the same: a call on its way finds it so, forked or not
+    for fork in ("s.c3", None):
+        with pytest.raises(ScopeClosed):
+            table.start("run_python", "late", scope="turn-a", fork=fork)
+    assert [c.id for c in table.calls()] == [in_place.id, forked.id, other.id]
+    # the turn's own cancel, as it ends, stops the rest
+    assert in_place.id in table.cancel(scopes=["turn-a"])
+    assert in_place.killed and not other.killed
+    for live in (in_place, forked, other):
+        live.finish("killed" if live.killed else "done")
+
+
+def test_cancel_refuses_a_stop_it_does_not_know():
+    table = CallTable()
+    with pytest.raises(ValueError, match="'all' or 'forked'"):
+        table.cancel(scopes=["turn-a"], stop="fork")
+    # refused before anything changed
+    table.start("terminal", "echo", scope="turn-a").finish("done")
+
+
 def test_cancel_by_run_reaches_every_attempt_of_it():
     table = CallTable()
     first = table.start("terminal", "sleep 9", scope="turn-a", run="r1")
