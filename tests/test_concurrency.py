@@ -11,10 +11,11 @@ cross-contaminate streams.
 
 import sys
 import threading
+import time
 
 import pytest
 
-from nontainer import ModuleGrant, PythonConfig, Workspace
+from nontainer import ModuleGrant, PythonConfig, Workspace, WorkspaceError
 from nontainer.providers import KvgitProvider
 
 
@@ -204,6 +205,31 @@ def test_close_during_call_is_clean(kv_ws):
         t.join()
 
     assert all(o in ("ok", "closed") for o in outcomes), outcomes
+
+
+def test_close_from_another_thread_waits_out_a_running_call():
+    """A running call holds the lock, and close() waits on that lock:
+    once the call ends, close() goes ahead. A call is not one of the
+    holds close() waits out before taking the lock, which only a
+    forked call's landing releases with a wake-up."""
+    closers: list[threading.Thread] = []
+
+    def close_elsewhere(ctx) -> None:
+        closer = threading.Thread(target=ws.close, daemon=True)
+        closer.start()
+        closers.append(closer)
+        time.sleep(0.2)  # let close() block before this call ends
+
+    ws = Workspace(
+        KvgitProvider.open(None, session="close-mid-call"),
+        commands={"close-elsewhere": close_elsewhere},
+    )
+    r = ws.terminal("close-elsewhere")
+    assert r.exit_code == 0, r.stderr
+    closers[0].join(timeout=10)
+    assert not closers[0].is_alive()
+    with pytest.raises(WorkspaceError):
+        ws.terminal("pwd")
 
 
 # -- stderr isolation ---------------------------------------------------------

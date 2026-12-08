@@ -343,12 +343,13 @@ class Workspace:
         # host_objects, and a host object that calls back into this
         # workspace's public API must serialize, not deadlock.
         self._lock = threading.RLock()
-        # How many terminal / run_python calls are running, all on the
+        # How deep terminal / run_python calls are nested, all on the
         # thread that holds the lock: more than one while a host object
         # or a terminal command calls back into this workspace. Only the
         # outermost call puts the filesystem back at the root; a nested
-        # one puts it back where the enclosing call stood.
-        self._calls_running = 0
+        # one puts it back where the enclosing call stood. Apart from
+        # _calls_running, which counts the holds close() waits out.
+        self._call_depth = 0
         from ..turns import Turns
 
         self._turns = Turns(self)
@@ -3047,13 +3048,13 @@ class Workspace:
         Raises :class:`NotADirectoryError` for a ``cwd`` that is not a
         directory, having moved nothing."""
         here = self._fs.getcwd()
-        back = here if self._calls_running else None
+        back = here if self._call_depth else None
         target = posixpath.normpath(posixpath.join(self._root, cwd or self._root))
         if here != target:
             if not self._fs.isdir(target):
                 raise NotADirectoryError(f"cwd: no such directory: {cwd}")
             self._fs.chdir(target)
-        self._calls_running += 1
+        self._call_depth += 1
         return back
 
     def _leave_cwd(self, back: str | None) -> str:
@@ -3063,7 +3064,7 @@ class Workspace:
         it stood; the root for an outermost one, where the next call
         starts. A nested call that removed the enclosing call's
         directory leaves that call at the root, wherever it ended."""
-        self._calls_running -= 1
+        self._call_depth -= 1
         ended = self._fs.getcwd()
         if back is not None and self._fs.isdir(back):
             if ended != back:
