@@ -940,6 +940,13 @@ class Toolset:
                 if held:
                     let_close(self.workspace)
         if detached:
+            # its row says it runs on in the background, for a host to show
+            try:
+                live.mark_detached()
+            except Exception:  # noqa: BLE001 - its end marks it all the same
+                _logger.warning(
+                    "tools: marking call %s detached failed", live.id, exc_info=True
+                )
             elapsed = time.monotonic() - race.started
             return ToolOutput(
                 _stand_in(live.id, tool, command, elapsed, self._wsps, self.wakes)
