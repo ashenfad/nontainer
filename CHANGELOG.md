@@ -5,14 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 0.21.2 - 2026-12-08
 
 ### Added
 - **`Inbox.withdraw_all(ids)` takes back several notes together**, or none while one is delivered.
 - **`Inbox.claim(ids)` claims just those notes**, for a host that delivers one note a turn: the ones still pending come back in a fresh attempt, and every other note stays pending where it stands.
 
 ### Changed
-- **Storage: call rows gain `heard`**, so 0.21.x can't read a call table this release has written.
+- **Storage: call rows gain `heard`**, so 0.21.1 and earlier can't read a call table this release has written.
 
 ### Fixed
 - **A call table forgets the calls that finished longest ago**, not those that started first, so a long call is no longer dropped as it finishes.
