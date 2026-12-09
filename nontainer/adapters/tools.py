@@ -330,7 +330,7 @@ def _fail(
 
 
 def _unsaid(table: "CallTable", call_id: str) -> bool:
-    """Whether a quiet cancel unsaid call ``call_id`` (:attr:`Call.quiet
+    """Whether an unsay took back call ``call_id`` (:attr:`Call.quiet
     <nontainer.calltable.Call.quiet>`)."""
     try:
         return table.get(call_id).quiet
@@ -640,8 +640,8 @@ class Toolset:
     ends, and an inbox: a workspace with none to default to (one no store
     opened) doesn't detach unless given one. Nor, unless ``detach`` is
     given, does a toolset whose attached table tells another inbox, or
-    none: a detached call's end note goes in the toolset's inbox, and a
-    quiet cancel takes it back from the table's. A note the loop has
+    none: a detached call's end note goes in the toolset's inbox, and
+    an unsay takes it back from the table's. A note the loop has
     delivered still counts as waiting until the model is sent it
     (``Turn.deliver``, ``Turn.sending``). The terminal, python and
     test_app descriptions then tell the agent that a call can come back
@@ -725,9 +725,9 @@ class Toolset:
             # attached table that tells no inbox can't hold its runs.
             attached = None
         if detach is None and attached is not None and attached.inbox is not inbox:
-            # A detached call tells its end in the toolset's inbox, and a
-            # quiet cancel takes the note back from the table's: by
-            # default, calls detach only where the two are one.
+            # A detached call tells its end in the toolset's inbox, and an
+            # unsay takes the note back from the table's: by default,
+            # calls detach only where the two are one.
             grace = None
         if grace is not None and inbox is None:
             raise ValueError(
@@ -1093,7 +1093,7 @@ class Toolset:
                 images=_note_images(out),
                 if_absent=True,
             )
-            # A cancel that unsaid the call while the note went in may
+            # An unsay that reached the call while the note went in may
             # have looked for it before it was there: take it back here.
             if _unsaid(table, live.id):
                 self.inbox.withdraw(note)

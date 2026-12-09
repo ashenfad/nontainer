@@ -823,13 +823,19 @@ def test_cancel_refuses_a_stop_it_does_not_know():
     table.start("terminal", "echo", scope="turn-a").finish("done")
 
 
-def test_cancel_by_run_reaches_every_attempt_of_it():
+def test_unsay_takes_run_ids_not_one_id():
+    table = CallTable()
+    with pytest.raises(TypeError, match="collection of run ids"):
+        table.unsay("r1")
+
+
+def test_unsay_reaches_every_attempt_of_a_run():
     table = CallTable()
     first = table.start("terminal", "sleep 9", scope="turn-a", run="r1")
     first.finish("done")
     second = table.start("terminal", "sleep 9", scope="turn-b", run="r1")
     other = table.start("terminal", "sleep 9", scope="turn-c", run="r2")
-    assert table.cancel(runs=["r1"]) == [second.id]
+    assert table.unsay(["r1"]) == [second.id]
     assert second.killed and not other.killed
     for scope in ("turn-a", "turn-b"):
         with pytest.raises(ScopeClosed):
@@ -847,12 +853,12 @@ def test_a_closed_scope_is_forgotten_after_orphan_after():
     table.start("terminal", "echo", scope="turn-a").finish("done")
 
 
-def test_a_quiet_cancel_marks_finished_and_running_calls_quiet():
+def test_unsay_marks_finished_and_running_calls_quiet():
     table = CallTable()
     done = table.start("terminal", "echo", scope="turn-a", run="r1")
     done.finish("done")
     running = table.start("terminal", "sleep 9", scope="turn-a", run="r1")
-    assert table.cancel(runs=["r1"], quiet=True) == [running.id]
+    assert table.unsay(["r1"]) == [running.id]
     running.finish("killed")
     assert table.get(done.id).quiet and table.get(running.id).quiet
     assert table.get(running.id).state == "killed"
@@ -871,7 +877,7 @@ def test_a_told_call_is_kept_while_its_note_is_queued_so_an_unsay_takes_it_back(
     assert not table.reconcile()
     row = table.get(live.id)
     assert row.noted and not row.heard
-    table.cancel(runs=["r1"], quiet=True)
+    table.unsay(["r1"])
     assert inbox.pending() == []
     # unsaid, its note taken back: the next trim lets it go
     table.start("terminal", "echo").finish("done")
@@ -919,7 +925,7 @@ def test_a_run_named_late_reaches_the_calls_already_started():
     assert table.get(live.id).run is None
     table._bind_run("turn-a", "r1")
     assert table.get(live.id).run == "r1"
-    assert table.cancel(runs=["r1"]) == [live.id]
+    assert table.unsay(["r1"]) == [live.id]
     live.finish("killed")
 
 
@@ -976,7 +982,7 @@ def test_scopes_and_quiet_survive_the_shared_encoding(store):
     table = store.calls("s")
     live = table.start("terminal", "echo", scope="turn-a", run="r1")
     live.finish("done")
-    table.cancel(runs=["r1"], quiet=True)
+    table.unsay(["r1"])
     again = store.calls("s").get(live.id)
     assert (again.scope, again.run, again.quiet) == ("turn-a", "r1", True)
 

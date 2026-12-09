@@ -58,8 +58,8 @@ with `SessionsError`, and so is a table that tells another inbox than
 the helper's, or none: a delegate's answer is its run's note.
 
 A run is a row in the call table, and the stops that reach a call
-reach it: `ws-ps kill`, the stop of the turn that asked, and a quiet
-cancel of that turn's run, which also unsays the child it asked for
+reach it: `ws-ps kill`, the stop of the turn that asked, and unsaying
+that turn's run (`table.unsay`), which also unsays the child it asked for
 ([sessions.md](../sessions.md#stopping-a-run)). A stopped run's
 answer reads as `failed` with provenance `{"killed": True, ...}`.
 

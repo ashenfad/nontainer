@@ -165,7 +165,7 @@ def test_a_stop_leaves_an_earlier_turns_detached_call_running(ws, inbox):
 # -- unsaying a turn -----------------------------------------------------------
 
 
-def test_a_quiet_cancel_unsays_a_cut_turns_detached_calls(ws, inbox):
+def test_unsay_takes_back_a_cut_turns_detached_calls(ws, inbox):
     toolset = _detaching(ws, inbox)
     table = toolset.call_table
     first = ws.turn("r1")
@@ -181,7 +181,7 @@ def test_a_quiet_cancel_unsays_a_cut_turns_detached_calls(ws, inbox):
     second.end("completed")
 
     # an edit cuts both turns from the conversation
-    assert table.cancel(runs=["r1", "r2"], quiet=True) == ["t2"]
+    assert table.unsay(["r1", "r2"]) == ["t2"]
     assert _ended(table, "t2").state == "killed"
     assert not any(n.call for n in inbox.pending())
     assert table.get("t1").quiet and table.get("t2").quiet
@@ -200,7 +200,7 @@ def test_ws_ps_leaves_out_the_calls_a_cut_turn_made(ws, inbox):
     toolset.terminal("echo kept")
     second.end("completed")
     table = toolset.call_table
-    assert table.cancel(runs=["r1"], quiet=True) == []
+    assert table.unsay(["r1"]) == []
     assert table.get("t1").quiet
     listing = toolset.terminal("ws-ps -a").text
     assert "echo kept" in listing and "echo cut" not in listing
@@ -217,7 +217,7 @@ def test_a_call_unsaid_as_its_note_goes_in_takes_the_note_back(ws, inbox, monkey
         if kwargs.get("call"):
             # the cancel looked for the note just before it went in
             monkeypatch.setattr(table, "_withdraw", lambda calls: None)
-            table.cancel(runs=["r1"], quiet=True)
+            table.unsay(["r1"])
         return note
 
     monkeypatch.setattr(inbox, "put", put_then_cut)
@@ -239,6 +239,6 @@ def test_a_kill_that_is_not_quiet_still_tells_of_the_end(ws, inbox):
     assert "still running" in toolset.run_python(SLOW.format(seconds=30)).text
     inbox.drain()
     turn.end("completed")
-    assert table.cancel(runs=["r1"]) == ["t1"]
+    assert table.kill("t1")
     note = _end_note(inbox, "t1")
     assert "was stopped" in note.text

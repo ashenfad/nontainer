@@ -202,8 +202,9 @@ class Call:
     heard: bool = False
     """Whether that note has left the inbox's queue for good: settled by
     the end of a turn that read it, or taken back. Until a reconcile
-    finds it so, a table with an inbox keeps the row, so a quiet cancel
-    of its turn can still find the note and take it back."""
+    finds it so, a table with an inbox keeps the row, so unsaying its
+    turn (:meth:`CallTable.unsay`) can still find the note and take it
+    back."""
 
     scope: str | None = None
     """The turn attempt it started in
@@ -212,13 +213,13 @@ class Call:
     outside any turn."""
 
     run: str | None = None
-    """The run of the turn it started in, which :meth:`CallTable.cancel`
-    also selects by; ``None`` outside a turn, or until the turn's loop
-    names its run."""
+    """The run of the turn it started in, which :meth:`CallTable.unsay`
+    selects by; ``None`` outside a turn, or until the turn's loop names
+    its run."""
 
     quiet: bool = False
-    """Whether the agent is never to be told of it: a cancel that unsaid
-    its turn (``quiet=True``) withdrew any note about it, and no note
+    """Whether the agent is never to be told of it: unsaying its turn
+    (:meth:`CallTable.unsay`) withdrew any note about it, and no note
     about it is put afterwards."""
 
     child: str | None = None
@@ -313,7 +314,7 @@ class Child:
     run: str | None = None
     """The turn's run that asked for the child (:attr:`Call.run`), or
     that resumed it once it was unsaid; ``None`` for one asked outside a
-    turn. A quiet :meth:`CallTable.cancel` of that run unsays it."""
+    turn. :meth:`CallTable.unsay` of that run unsays it."""
 
     scope: str | None = None
     """The turn attempt that asked for the child (:attr:`Call.scope`),
@@ -1093,31 +1094,21 @@ class CallTable:
         self,
         *,
         scopes: Iterable[str] = (),
-        runs: Iterable[str] = (),
-        quiet: bool = False,
         stop: Literal["all", "forked"] = "all",
     ) -> list[str]:
         """Stop the calls started in turn attempts ``scopes``
-        (:attr:`Turn.scope <nontainer.turns.Turn.scope>`) and in runs
-        ``runs``; the ids of the running ones it stopped, or asked
-        another table to stop.
+        (:attr:`Turn.scope <nontainer.turns.Turn.scope>`); the ids of the
+        running ones it stopped, or asked another table to stop.
 
         Each running call selected is killed as :meth:`kill` kills it.
-        The scopes named, and those of the calls selected, are closed: a
-        :meth:`start` in one raises :class:`~nontainer.ScopeClosed`, so a
-        tool call already on its way when the stop came runs nothing,
-        whichever of the two comes first. A closed scope is forgotten
-        after ``orphan_after``. A turn that ends cancelled or interrupted
-        closes its own scope this way, so a host stops a turn by stopping
-        its loop; calls of earlier turns, left running in the background,
-        are in other scopes and go on.
-
-        ``quiet=True`` is for unsaying turns, as an edit that cuts them
-        from the conversation does: the agent is never told of a call
-        selected. A running one is killed and puts no note when it ends,
-        and a finished one's note, if still pending in the table's inbox,
-        is withdrawn. A delegate's child asked in one of ``runs``
-        (:attr:`Child.run`) is unsaid (:attr:`Child.unsaid`).
+        The scopes are closed: a :meth:`start` in one raises
+        :class:`~nontainer.ScopeClosed`, so a tool call already on its
+        way when the stop came runs nothing, whichever of the two comes
+        first. A closed scope is forgotten after ``orphan_after``. A
+        turn that ends cancelled or interrupted closes its own scope
+        this way, so a host stops a turn by stopping its loop; calls of
+        earlier turns, left running in the background, are in other
+        scopes and go on.
 
         ``stop="forked"`` stops only the selected calls running on a
         fork (:attr:`Call.fork`); the rest, delegates' runs among them,
@@ -1128,8 +1119,30 @@ class CallTable:
         """
         if stop not in ("all", "forked"):
             raise ValueError(f"stop must be 'all' or 'forked': {stop!r}")
-        forked_only = stop == "forked"
-        scopes, runs = set(scopes), set(runs)
+        return self._stop(set(scopes), set(), quiet=False, forked_only=stop == "forked")
+
+    def unsay(self, runs: Iterable[str]) -> list[str]:
+        """Take back what runs ``runs`` started, as an edit that cuts
+        them from the conversation does; the ids of the running calls it
+        stopped, or asked another table to stop.
+
+        The agent is never told of a call started in one of ``runs``, in
+        any attempt: a running one is killed as :meth:`kill` kills it
+        and puts no note when it ends, and a finished one's note, if
+        still pending in the table's inbox, is withdrawn. The calls'
+        scopes are closed, so nothing more starts in them. A delegate's
+        child asked in one of ``runs`` (:attr:`Child.run`) is unsaid
+        (:attr:`Child.unsaid`).
+        """
+        if isinstance(runs, str):
+            raise TypeError("unsay takes a collection of run ids, not one id")
+        return self._stop(set(), set(runs), quiet=True, forked_only=False)
+
+    def _stop(
+        self, scopes: set[str], runs: set[str], *, quiet: bool, forked_only: bool
+    ) -> list[str]:
+        """Close ``scopes`` and those of the calls in them or in
+        ``runs``, and stop the running ones; ``quiet`` unsays them."""
         now = time.time()
 
         def close(rows: CallRows, read: Any) -> Any:
@@ -1288,7 +1301,7 @@ class CallTable:
         gone counts as swept. A delete that fails takes back the expiry
         of the children whose branches are still there (their notes stay
         taken back; their answers stay readable) and raises. Taking an
-        expiry back clears only the flag, so what a quiet cancel or a
+        expiry back clears only the flag, so what an unsay or a
         late run's naming wrote to the record meanwhile stays."""
         store = self._store
         if store is None:
@@ -1609,7 +1622,7 @@ class CallTable:
             return unsaid, {}, set()
 
         if told:
-            # A cancel that unsaid a call while its note went in may have
+            # An unsay that reached a call while its note went in may have
             # looked for the note before it was there: take it back here.
             self._withdraw(self._records.change(noted))
         return len(told)
@@ -1705,7 +1718,7 @@ def _owed(call: Call) -> bool:
 
 def _unheard(call: Call) -> bool:
     """Whether ``call``'s note went in and may still be queued, so a
-    quiet cancel of its turn would take it back."""
+    :meth:`CallTable.unsay` of its turn would take it back."""
     return call.noted and not call.heard and not call.quiet
 
 
@@ -1736,7 +1749,7 @@ def note_parts(call: Call, output: str | None) -> tuple[str, str, dict[str, Any]
 def _unexpire(names: Iterable[str], rows: CallRows, read: Any) -> Any:
     """Take back the expiry a sweep marked on children ``names``, for a
     sweep that spares them after all. Only the flag: anything written to
-    a record since the mark (a quiet cancel's ``unsaid``, a run named
+    a record since the mark (an unsay's ``unsaid``, a run named
     late) stays."""
     for name in names:
         child = rows.children.get(name)

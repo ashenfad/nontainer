@@ -491,8 +491,8 @@ way when its turn stopped starts nothing (`ScopeClosed`; the toolset
 answers "not run"), and a run an earlier turn asked for is in another
 scope and goes on. A wait on the run ends with it.
 
-A quiet cancel (`table.cancel(runs=[...], quiet=True)`, what an edit
-that cuts turns from the conversation runs) stops those turns' runs
+Unsaying (`table.unsay(runs)`, what an edit that cuts turns from the
+conversation runs) stops those turns' runs
 without a note, takes back a finished one's note while it is pending,
 and unsays a child one of them first asked for (`Child.unsaid`):
 `list()` leaves it out until a resume says it again. A child asked for

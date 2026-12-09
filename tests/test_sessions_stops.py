@@ -1,6 +1,6 @@
 """A delegate's run is a call in the call table, so the stops that reach
 calls reach it: a ``ws-ps kill`` of its row, the stop of the turn that
-asked, and a quiet cancel of that turn's run, which unsays the delegate
+asked, and unsaying that turn's run, which takes back the delegate
 it asked for."""
 
 from __future__ import annotations
@@ -221,7 +221,7 @@ def test_a_run_named_late_is_recorded_on_the_child(ws, made):
     assert toolset.call_table.get("t1").run == "r1"
     _settle(toolset, "t1")
     turn.end("completed")
-    toolset.call_table.cancel(runs=["r1"], quiet=True)
+    toolset.call_table.unsay(["r1"])
     assert _child(toolset, name).unsaid
     assert toolset.sessions.list() == []
 
@@ -275,14 +275,14 @@ def test_a_follow_up_whose_turn_stops_as_its_note_goes_in_is_refused(
     assert toolset.sessions.result(name).text == "did one"
 
 
-def test_a_quiet_cancel_unsays_a_running_delegate(ws, made):
+def test_unsay_takes_back_a_running_delegate(ws, made):
     runner = Gated()
     toolset = made(runner)
     turn = ws.turns.begin("r1")
     name = _ask(toolset, "survey the repo")
     assert runner.started.acquire(timeout=10)
     turn.end("completed")
-    assert toolset.call_table.cancel(runs=["r1"], quiet=True) == ["t1"]
+    assert toolset.call_table.unsay(["r1"]) == ["t1"]
     assert _child(toolset, name).unsaid
     assert toolset.sessions.list() == []
     runner.gate.set()
@@ -292,7 +292,7 @@ def test_a_quiet_cancel_unsays_a_running_delegate(ws, made):
     assert toolset.inbox.pending() == []
 
 
-def test_a_quiet_cancel_takes_back_a_finished_delegates_note(ws, made):
+def test_unsay_takes_back_a_finished_delegates_note(ws, made):
     runner = Gated()
     runner.gate = None
     toolset = made(runner)
@@ -301,7 +301,7 @@ def test_a_quiet_cancel_takes_back_a_finished_delegates_note(ws, made):
     _settle(toolset, "t1")
     assert heard(toolset.sessions) == [name]
     turn.end("completed")
-    assert toolset.call_table.cancel(runs=["r1"], quiet=True) == []
+    assert toolset.call_table.unsay(["r1"]) == []
     assert toolset.inbox.pending() == []
     assert toolset.sessions.list() == []
 
@@ -314,7 +314,7 @@ def test_a_resume_says_an_unsaid_delegate_again(ws, made):
     name = _ask(toolset, "survey the repo")
     _settle(toolset, "t1")
     first.end("completed")
-    toolset.call_table.cancel(runs=["r1"], quiet=True)
+    toolset.call_table.unsay(["r1"])
     second = ws.turns.begin("r2")
     _ask(toolset, "again, briefly", resume=name, wait=True)
     second.end("completed")
@@ -333,7 +333,7 @@ def test_a_cut_of_a_later_turn_keeps_a_delegate_asked_earlier(ws, made):
     third = ws.turns.begin("r3")
     _ask(toolset, "again, briefly", resume=name, wait=True)
     third.end("completed")
-    toolset.call_table.cancel(runs=["r3"], quiet=True)
+    toolset.call_table.unsay(["r3"])
     child = _child(toolset, name)
     assert not child.unsaid and child.run == "r1"
     assert [job.name for job in toolset.sessions.list()] == [name]
