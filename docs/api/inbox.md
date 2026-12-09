@@ -52,32 +52,26 @@ The surface:
 inbox = Inbox(*, frame=None, on_delivered=None, settled_ttl=SETTLED_TTL, store=None,
               beat_every=30, orphan_after=300,   # leases on deliveries (below)
               max_hold=MAX_HOLD)         # longest a delivery goes without progress
-inbox = Inbox.shared(kv, name, *, frame=None, ...)  # Inbox(store=KvInboxStore(kv, name))
 note = inbox.put(text, *, id=None, kind="principal", label="", call=None, answer=None,
                  images=(), if_absent=False)
                                            # id=: a retry returns the note already there;
                                            # if_absent: whichever note came first stands
-inbox.deliver_now(text, *, kind=..., label=..., call=None, answer=None,
-                  attempt=None) -> Note    # minted delivered: what a turn source adds
 inbox.pending() -> list[Note]              # queued, in arrival order
 inbox.withdraw(note_id) -> bool            # False once it is on its way, or unknown
-inbox.withdraw_all(ids) -> bool            # all pending ones, or none while one is delivered
-inbox.retire(ids) -> dict[str, RowState]   # end notes whatever their state; states before
 inbox.drain(*, attempt=None) -> list[Note] # pending -> delivered
-inbox.delivered(*, attempt=None) -> list[Note]   # every attempt's unless named
 inbox.settle(*, attempt=None)              # delivered -> settled
-inbox.requeue(*, attempt=None) -> int      # delivered -> pending, where it stood
 inbox.restore(notes)                       # just-drained notes back to the queue head
-inbox.attempt -> str                       # the current attempt (below)
-inbox.begin(attempt=None) -> str           # requeue the current one, start another
-inbox.claim(ids=None) -> (attempt, notes)  # pending notes (or just ids) into a fresh attempt
-inbox.recover() -> int                     # abandoned deliveries back in the queue
 inbox.wait(timeout=None, *, poll=0.5) -> list[Note]   # until something is pending
 await inbox.await_pending(timeout=None, *, poll=0.5) -> list[Note]
 inbox.render(notes, *, vision=True, marked=True) -> str  # with this inbox's frame
-inbox.announce(notes, *, allow_async)      # tells on_delivered
 inbox.on_delivered = lambda notes: ...     # awaited by adeliver / aopening if awaitable
                                            # (a sync hook discards an awaitable)
+
+# for harness and library code
+inbox.delivered(*, attempt=None) -> list[Note]   # every attempt's unless named
+inbox.retire(ids) -> dict[str, RowState]   # end notes whatever their state; states before
+inbox.begin(attempt=None) -> str           # put the current attempt's back, start another
+inbox.announce(notes, *, allow_async)      # tells on_delivered
 inbox.name -> str | None                   # a shared store's name for it
 inbox.store -> InboxStore
 
@@ -99,10 +93,10 @@ WAKE_HINT                                  # "end your turn" line (Toolset(wakes
 **Delivered** is drained at a tool result and on its way to the model,
 under an attempt that may yet be thrown away. **Settled** is done: the
 turn that carried it ended, and nothing will deliver it again.
-`settle()` and `requeue()` are the two ways out of the middle state,
+Settling and putting back are the two ways out of the middle state,
 and the harness binds them to the run's own boundaries: a turn's end
-settles, and a retry that discards the attempt's messages requeues,
-putting each note back where it stood: ahead of anything queued since,
+settles (`settle()`), and a retry that discards the attempt's messages
+puts them back (`begin()`, below), each note where it stood: ahead of anything queued since,
 because it was said first, and behind any note still pending from
 before it. `restore(notes)` is for a delivery that failed after the drain
 (the tool result could not take the text): only those notes go back.
@@ -110,16 +104,12 @@ before it. `restore(notes)` is for a delivery that failed after the drain
 cannot be taken back; `False` says it is too late. A note taken back
 ends **withdrawn**, not settled, so a reader can tell "nobody read it"
 from "read and done"; `pending()` and `delivered()` list neither.
-`withdraw_all(ids)` takes back several notes in one step, or none of
-them while one is delivered (`False`), for a producer that must not
-take back half of what it said: the call table's sweep takes back a
-delegate's answers this way before it deletes the branch they describe.
 
 `retire(ids)` ends notes whatever state they are in, and returns each
 one's state before (`pending`, `delivered`, `settled` or `withdrawn`;
 an id the inbox does not hold is left out). A pending note ends
 withdrawn and a delivered one settled. Either way it is finished for
-good: no `recover`, `requeue` or drain brings it back. It is for a
+good: no drain, retry or lapsed lease brings it back. It is for a
 producer whose reader is gone while another may come along, which is
 how [an ask to a running delegate](../sessions.md#asking-a-delegate-that-is-still-working)
 is taken back, and its state before says whether it was read.
@@ -154,44 +144,38 @@ notes' images go to the model on the notes' message, and
 `agno_images(turn.opened)` turns a woken turn's into agno media.
 
 **Attempts.** A delivery belongs to an attempt: one try at a turn.
-Each `Inbox` object has a current one (`inbox.attempt`), which
-`drain`, `deliver_now`, `settle` and `requeue` act on unless given
-`attempt=`, so a caller that never names one sees a single queue.
-`begin()` puts back what the current attempt delivered and nothing
-settled, then starts another: the agno toolkit's `begin_turn` calls it,
-since an agno retry throws the attempt's tool results away. `claim()`
-takes every pending note into a fresh attempt and leaves the current
-one alone: a host that starts a turn for what is waiting once a run
-ends claims it, then makes the claim current with `begin(attempt)`
-when that turn starts, before it delivers anything (so the turn's end
-settles it), or hands it back with `requeue(attempt=...)`. The host
-renders claimed notes itself (`render(notes)`), since a turn's
-`opening()` delivers only what is still pending. `claim(ids)` takes
-only those notes, for a host that already knows which it will deliver
-(one note a turn, say): the ones still pending, in queue order, while
-every other note stays pending where it stands. An id missing from the
-notes returned was not pending, because another worker claimed,
-drained or withdrew it first; `withdraw` is no substitute, since it
-records the note as unread. A tool result
-delivering at the same moment races the claim, and each note goes to
-exactly one of them. A loop that calls `begin()` at the start of every
-run, as `begin_turn` does, settles a woken turn's opening at once
-(`settle()`) before the run starts: the opening is the run's own
+Each `Inbox` object has a current one, which `drain`, `settle` and
+`delivered` act on unless given `attempt=`, so a caller that never
+names one sees a single queue. `begin()` puts back what the current
+attempt delivered and nothing settled, then starts another: the agno
+toolkit's `begin_turn` calls it, since an agno retry throws the
+attempt's tool results away. A loop that calls `begin()` at the start
+of every run, as `begin_turn` does, settles a woken turn's opening at
+once (`settle()`) before the run starts: the opening is the run's own
 message, which a retry keeps, so those notes must not go back.
 
+A host that starts a turn for what is waiting once a run ends hands
+it over with `turn.opening()`, or with
+[`wake.take`](#the-wake-policy-nontainerwake) for a message of its
+own. `wake.take` takes the notes into an attempt of its own, leaving
+the current one alone, and settles them once rendered. Every drain is
+one atomic change, so a tool result delivering at the same moment
+races it and each note goes to exactly one of them.
+
 **Leases on deliveries.** A turn can die holding notes it delivered:
-its process crashed, and nothing will settle or requeue its attempt.
-So an `Inbox` object holds the attempts it delivers under until it
-settles or requeues them, and on a shared store renews them every
+its process crashed, and nothing will settle its attempt or put it
+back. So an `Inbox` object holds the attempts it delivers under until
+it settles them or puts them back, and on a shared store renews them every
 `beat_every` seconds while it lives (a heartbeat thread that holds the
 object weakly). A delivery nobody renewed for `orphan_after` seconds is
-abandoned, and `recover()` puts its notes back where they stood in the
-queue, as a requeue would; on a shared store `drain`, `claim` and
-`pending` recover as they go, so the next tool result or woken turn in
-any process delivers them. An object never recovers its own attempts.
+abandoned: on a shared store the next `drain`, `pending` or
+`wake.take` puts its notes back where they stood in the queue
+first, so the next tool result or woken turn in any process delivers
+them. An object never recovers its own attempts.
 Delivery after a crash is therefore at least once: a note the dead
 turn's model had read is read again rather than lost. In memory,
-where nothing renews a lease, only an explicit `recover()` does.
+where nothing renews a lease, none lapses either: the notes and the
+turn holding them live and die in one process.
 `beat_every` must be positive and shorter than `orphan_after`, or
 `Inbox()` raises `ValueError`.
 
@@ -229,15 +213,15 @@ the processes. A note's images are raw bytes under keys of their own
 every change rewrites stays small. Restoring the session to an earlier commit unsends
 nothing, a fork starts with an empty inbox, and `store.delete` deletes
 it. Each process brings its own `frame` and `on_delivered` and has its
-own attempts, so one process's `requeue` never takes back another's
+own attempts, so one process's retry never takes back another's
 delivery. It needs a kvgit store of the store's own layout; elsewhere
 it raises `NotSupportedError`, as `ws.inbox()` does on a frozen
 snapshot or a workspace no store opened.
 
 ```python
 inbox = store.inbox("analyst")             # or ws.inbox()
-inbox = Inbox.shared(kv, name)             # any kvgit KVStore: Disk (SQLite),
-                                           # Postgres, Memory
+inbox = Inbox(store=KvInboxStore(kv, name))   # any kvgit KVStore: Disk (SQLite),
+                                              # Postgres, Memory
 inbox = Inbox(store=my_store)              # an InboxStore of your own
 ```
 

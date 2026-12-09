@@ -107,7 +107,7 @@ if TYPE_CHECKING:
     from ..runtime import Runtime
     from ..store import Store
     from ..traces import TraceCommit
-    from ..turns import Source, Turn, Turns
+    from ..turns import Turn, Turns
 
 
 def _refuse_agent_tool(info: Mapping[str, Any] | None) -> None:
@@ -842,18 +842,15 @@ class Workspace:
         resume: bool = False,
         inbox: Inbox | None = None,
         harness: str | None = None,
-        sources: Iterable[Source] = (),
     ) -> Turn:
         """Open a turn, for ``with`` or ``async with``: the span in which
         one run of a harness's loop drives this session. Ending it stores
         the run, settles ``inbox`` and lands one commit stamped with how
         the run ended. ``turn.deliver`` hands the model the notes queued
-        in ``inbox`` (and what ``sources`` add) on each tool result. One at a time: another refuses with
+        in ``inbox`` on each tool result. One at a time: another refuses with
         :class:`~nontainer.TurnInProgress`. See :class:`~nontainer.turns.
         Turn`."""
-        return self._turns.begin(
-            run_id, resume=resume, inbox=inbox, harness=harness, sources=sources
-        )
+        return self._turns.begin(run_id, resume=resume, inbox=inbox, harness=harness)
 
     # ------------------------------------------------------------------
     # the two tools

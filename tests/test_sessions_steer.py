@@ -420,7 +420,7 @@ def test_a_run_starting_retires_asks_meant_for_another_run(parent, store):
         stray = store.inbox(job.name)
         stray.put("from a dead asker", id="ask:gone.1:aaaa")
         stray.put("read by a dead run", id="ask:gone.1:bbbb")
-        stray.claim()  # delivered under an attempt nobody will settle
+        stray._claim()  # delivered under an attempt nobody will settle
         stray.put("from a dead asker, too", id="ask:gone.1:cccc")
         answer = sessions.ask("the summary", resume=job.name, wait=True)
     assert str(answer) == "did the summary"

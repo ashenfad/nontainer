@@ -34,7 +34,7 @@ ws.fork(name, *, at=None, inherit="full"|"fresh", paths=None) -> Workspace
 ws.land(base, theirs, *, info=None, expect_head=None) -> str | None
                                                  # a fork's result, as a framework commit
 ws.discard() -> None                             # drop staged writes
-ws.turn(run_id=None, *, resume=False, inbox=None, harness=None, sources=()) -> Turn
+ws.turn(run_id=None, *, resume=False, inbox=None, harness=None) -> Turn
                                                  # one run of a harness's loop;
                                                  # see nontainer.turns
 ws.autocommit: bool                              # settable; see below

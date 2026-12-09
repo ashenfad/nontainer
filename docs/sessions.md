@@ -355,7 +355,7 @@ on a shared table, or here until its runner lets go), is not pinned,
 has been idle for `idle` seconds, has been told of in a note, and does
 not have its answer's note in a turn's hands (delivered and not yet
 settled). The answer's notes are taken back in one step before the
-branch goes (`inbox.withdraw_all`), so a turn that begins reading one
+branch goes, all of them or none, so a turn that begins reading one
 as the sweep runs keeps the branch it reads:
 
 ```python

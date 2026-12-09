@@ -164,7 +164,7 @@ def test_a_named_note_can_be_put_again_once_its_window_passes(make):
     assert inbox.pending() == []  # still inside the window
     # The window passes. Each change reads settled_ttl afresh, so the
     # settled row outlives the settle and is forgotten only by this put.
-    inbox.settled_ttl = 0
+    inbox._settled_ttl = 0
     again = inbox.put("a different note now", id="msg-1")
     assert [n.text for n in inbox.pending()] == ["a different note now"]
     assert inbox.pending()[0] == again
@@ -258,11 +258,11 @@ def test_withdraw_all_takes_notes_back_together_or_none_while_one_is_delivered(
     inbox.put("b", id="b")
     inbox.drain()
     inbox.put("c", id="c")
-    assert inbox.withdraw_all(["b", "c"]) is False
+    assert inbox._withdraw_all(["b", "c"]) is False
     assert {row.id: row.state for row in inbox.store.rows()}["c"] == "pending"
     inbox.settle()
     inbox.put("d", id="d")
-    assert inbox.withdraw_all(["a", "c", "d", "missing"]) is True
+    assert inbox._withdraw_all(["a", "c", "d", "missing"]) is True
     states = {row.id: row.state for row in inbox.store.rows()}
     assert states == {
         "a": "settled",
@@ -270,7 +270,7 @@ def test_withdraw_all_takes_notes_back_together_or_none_while_one_is_delivered(
         "c": "withdrawn",
         "d": "withdrawn",
     }
-    assert inbox.withdraw_all([]) is True
+    assert inbox._withdraw_all([]) is True
 
 
 def test_a_retired_note_is_never_delivered_again(open_inbox):
@@ -280,9 +280,9 @@ def test_a_retired_note_is_never_delivered_again(open_inbox):
     producer.put("for the old reader", id="m")
     holder.drain()
     assert producer.retire(["m"]) == {"m": "delivered"}
-    assert holder.requeue() == 0
+    assert holder._requeue() == 0
     holder.begin()
-    assert producer.recover() == 0
+    assert producer._recover() == 0
     assert holder.drain() == [] and producer.pending() == []
 
 
@@ -309,9 +309,9 @@ def test_settle_and_requeue_touch_only_their_own_attempt(open_inbox):
     other.put("for the other")
     other.drain()
 
-    assert other.requeue() == 1
+    assert other._requeue() == 1
     assert [n.text for n in tool.pending()] == ["for the other"]
-    assert [n.text for n in tool.delivered(attempt=tool.attempt)] == ["for the tool"]
+    assert [n.text for n in tool.delivered(attempt=tool._attempt)] == ["for the tool"]
 
     tool.settle()
     assert [n.text for n in other.delivered()] == []
@@ -323,7 +323,7 @@ def test_requeue_puts_delivered_notes_ahead_of_newer_ones(open_inbox):
     inbox.put("early")
     inbox.drain()
     inbox.put("late")
-    assert inbox.requeue() == 1
+    assert inbox._requeue() == 1
     assert [n.text for n in inbox.pending()] == ["early", "late"]
 
 
@@ -334,10 +334,10 @@ def test_requeue_puts_a_note_back_behind_one_pending_from_before(open_inbox):
     inbox.put("said first")
     inbox.drain()
     inbox.put("said second")
-    attempt, _ = inbox.claim()
+    attempt, _ = inbox._claim()
     inbox.put("said third")
-    assert inbox.requeue() == 1
-    assert inbox.requeue(attempt=attempt) == 1
+    assert inbox._requeue() == 1
+    assert inbox._requeue(attempt=attempt) == 1
     assert [n.text for n in inbox.pending()] == [
         "said first",
         "said second",
@@ -360,11 +360,11 @@ def test_restore_puts_just_these_notes_back_in_the_order_given(open_inbox):
 
 def test_begin_puts_back_what_the_last_attempt_delivered(open_inbox):
     inbox = open_inbox()
-    first = inbox.attempt
+    first = inbox._attempt
     inbox.put("seen by a thrown-away attempt")
     inbox.drain()
     second = inbox.begin()
-    assert second != first and inbox.attempt == second
+    assert second != first and inbox._attempt == second
     assert [n.text for n in inbox.pending()] == ["seen by a thrown-away attempt"]
     inbox.drain()
     assert [n.text for n in inbox.delivered(attempt=second)] == [
@@ -375,9 +375,9 @@ def test_begin_puts_back_what_the_last_attempt_delivered(open_inbox):
 def test_a_claim_is_its_own_attempt_until_begun(open_inbox):
     host = open_inbox()
     host.put("for the follow-up")
-    current = host.attempt
-    attempt, notes = host.claim()
-    assert attempt != current and host.attempt == current
+    current = host._attempt
+    attempt, notes = host._claim()
+    assert attempt != current and host._attempt == current
     assert [n.text for n in notes] == ["for the follow-up"]
 
     # the turn that ended before the claim settles nothing of it
@@ -393,8 +393,8 @@ def test_a_claim_is_its_own_attempt_until_begun(open_inbox):
 def test_a_claim_not_taken_up_can_be_handed_back(open_inbox):
     host = open_inbox()
     host.put("wait for the human")
-    attempt, _ = host.claim()
-    assert host.requeue(attempt=attempt) == 1
+    attempt, _ = host._claim()
+    assert host._requeue(attempt=attempt) == 1
     assert [n.text for n in host.pending()] == ["wait for the human"]
 
 
@@ -402,7 +402,7 @@ def test_a_claim_by_id_takes_only_that_note(open_inbox):
     host = open_inbox()
     a = host.put("a")
     host.put("b")
-    attempt, notes = host.claim([a.id])
+    attempt, notes = host._claim([a.id])
     assert [n.id for n in notes] == [a.id]
     assert [n.text for n in host.pending()] == ["b"]
     assert [n.text for n in host.delivered(attempt=attempt)] == ["a"]
@@ -414,7 +414,7 @@ def test_a_claim_by_id_takes_only_that_note(open_inbox):
 def test_a_claim_by_id_returns_what_was_pending_in_queue_order(open_inbox):
     host = open_inbox()
     a, b, c = host.put("a"), host.put("b"), host.put("c")
-    _, notes = host.claim([c.id, a.id, "never-here"])
+    _, notes = host._claim([c.id, a.id, "never-here"])
     assert [n.id for n in notes] == [a.id, c.id]
     assert [n.id for n in host.pending()] == [b.id]
 
@@ -426,22 +426,22 @@ def test_a_claim_by_id_reports_a_note_taken_first(open_inbox):
     a = host.put("a")
     other.drain()
     b = host.put("b")
-    attempt, notes = host.claim([a.id])
+    attempt, notes = host._claim([a.id])
     assert notes == []
     assert [n.id for n in host.pending()] == [b.id]
     assert host.delivered(attempt=attempt) == []
     withdrawn = host.put("c")
     assert host.withdraw(withdrawn.id)
-    assert host.claim([withdrawn.id])[1] == []
+    assert host._claim([withdrawn.id])[1] == []
 
 
 def test_a_note_claimed_out_of_order_goes_back_behind_the_earlier_one(open_inbox):
     host = open_inbox()
     host.put("said first")
     second = host.put("said second")
-    attempt, _ = host.claim([second.id])
+    attempt, _ = host._claim([second.id])
     host.put("said third")
-    assert host.requeue(attempt=attempt) == 1
+    assert host._requeue(attempt=attempt) == 1
     assert [n.text for n in host.pending()] == [
         "said first",
         "said second",
@@ -452,7 +452,7 @@ def test_a_note_claimed_out_of_order_goes_back_behind_the_earlier_one(open_inbox
 def test_a_claim_of_no_ids_takes_nothing(open_inbox):
     host = open_inbox()
     host.put("a")
-    attempt, notes = host.claim([])
+    attempt, notes = host._claim([])
     assert notes == [] and host.delivered(attempt=attempt) == []
     assert [n.text for n in host.pending()] == ["a"]
 
@@ -461,18 +461,10 @@ def test_a_claim_wants_note_ids(open_inbox):
     host = open_inbox()
     note = host.put("a")
     with pytest.raises(TypeError, match="collection of note ids"):
-        host.claim(note.id)
+        host._claim(note.id)
     with pytest.raises(ValueError, match="note id is a string"):
-        host.claim([note])
+        host._claim([note])
     assert [n.id for n in host.pending()] == [note.id]
-
-
-def test_deliver_now_belongs_to_the_attempt(open_inbox):
-    inbox = open_inbox()
-    note = inbox.deliver_now("an answer", kind="mechanism", label="delegate otter")
-    assert [n.id for n in inbox.delivered(attempt=inbox.attempt)] == [note.id]
-    assert inbox.requeue() == 1
-    assert [n.id for n in inbox.pending()] == [note.id]
 
 
 def test_a_note_keeps_its_fields_and_answer(open_inbox):
@@ -563,7 +555,7 @@ def test_a_note_put_again_under_a_forgotten_id_drops_the_old_images():
     inbox.put("first run", id="run", images=two)
     inbox.drain()
     inbox.settle()
-    inbox.settled_ttl = 0  # the settled row is forgotten by the next put
+    inbox._settled_ttl = 0  # the settled row is forgotten by the next put
     inbox.put("second run", id="run", images=[NoteImage(PNG + b"2", "capture 1")])
     assert len(list(kv.keys(f"{KEY_PREFIX}s/image/"))) == 1
     assert inbox.pending()[0].images == (NoteImage(PNG + b"2", "capture 1"),)
@@ -665,7 +657,7 @@ def test_tool_delivery_and_a_claim_never_both_take_a_note(open_inbox):
 
         def claim() -> None:
             barrier.wait()
-            got["host"] = [n.id for n in host.claim()[1]]
+            got["host"] = [n.id for n in host._claim()[1]]
 
         threads = [threading.Thread(target=drain), threading.Thread(target=claim)]
         for t in threads:
@@ -691,7 +683,7 @@ def test_tool_delivery_and_a_claim_by_id_never_both_take_a_note(open_inbox):
 
         def claim() -> None:
             barrier.wait()
-            got["host"] = [n.id for n in host.claim([wanted.id])[1]]
+            got["host"] = [n.id for n in host._claim([wanted.id])[1]]
 
         threads = [threading.Thread(target=drain), threading.Thread(target=claim)]
         for t in threads:
@@ -795,7 +787,7 @@ def test_recover_puts_an_abandoned_delivery_back_where_it_stood(make):
     ids = _abandon(open_inbox, "first", "second")
     other = open_inbox()
     other.put("later")
-    assert other.recover() == 2
+    assert other._recover() == 2
     assert [n.text for n in other.pending()] == ["first", "second", "later"]
     assert [n.id for n in other.drain()][:2] == ids
 
@@ -805,7 +797,7 @@ def test_an_inbox_never_recovers_its_own_attempt(make):
     inbox.put("mine")
     inbox.drain()
     time.sleep(LEASE["orphan_after"] + 0.1)
-    assert inbox.recover() == 0
+    assert inbox._recover() == 0
     assert [n.text for n in inbox.delivered()] == ["mine"]
 
 
@@ -816,7 +808,7 @@ def test_a_settled_attempt_has_nothing_to_recover(make):
     holder.drain()
     holder.settle()
     time.sleep(LEASE["orphan_after"] + 0.1)
-    assert open_inbox().recover() == 0
+    assert open_inbox()._recover() == 0
 
 
 def test_a_lease_must_be_renewed_before_it_lapses():
@@ -838,7 +830,7 @@ def test_a_live_holder_keeps_its_lease(make_shared):
     holder.drain()
     time.sleep(LEASE["orphan_after"] * 1.5)
     other = open_inbox()
-    assert other.recover() == 0
+    assert other._recover() == 0
     assert other.pending() == []
     assert [n.text for n in holder.delivered()] == ["still reading"]
 
@@ -862,7 +854,7 @@ def test_a_shared_inbox_counts_an_abandoned_delivery_as_pending(make_shared):
 def test_a_shared_claim_takes_an_abandoned_delivery(make_shared):
     open_inbox = make_shared(**LEASE)
     _abandon(open_inbox, "lost")
-    attempt, notes = open_inbox().claim()
+    attempt, notes = open_inbox()._claim()
     assert [n.text for n in notes] == ["lost"]
 
 
@@ -876,17 +868,17 @@ def test_a_stuck_holder_stops_renewing_after_max_hold(make_shared):
     holder.drain()
     other = open_inbox()
     time.sleep(0.2)
-    assert other.recover() == 0  # still within max_hold
+    assert other._recover() == 0  # still within max_hold
     # Past max_hold the beats stop, and the lease lapses a window after
     # the last one landed. A beat held back on a loaded runner lands
     # late, so wait for the lapse rather than for a fixed time.
     deadline = time.time() + 10
-    while (recovered := other.recover()) == 0:
+    while (recovered := other._recover()) == 0:
         assert time.time() < deadline, "the stuck holder's lease never lapsed"
         time.sleep(0.05)
     assert recovered == 1
     assert [n.text for n in other.drain()] == ["stuck"]
-    assert holder.recover() == 0  # nothing of its own is left to recover
+    assert holder._recover() == 0  # nothing of its own is left to recover
 
 
 @pytest.mark.parametrize("make_shared", ["kv", "disk"], indirect=True)
@@ -902,7 +894,7 @@ def test_a_turn_that_keeps_draining_keeps_its_lease(make_shared):
     deadline = time.time() + 0.3 + LEASE["orphan_after"] + 0.3
     while time.time() < deadline:
         assert holder.drain() == []
-        assert other.recover() == 0
+        assert other._recover() == 0
         time.sleep(0.05)
 
 
@@ -915,7 +907,7 @@ def test_an_adopted_claim_is_held_by_its_adopter(make_shared):
     open_inbox = make_shared(**LEASE)
     claimer, adopter, other = open_inbox(), open_inbox(), open_inbox()
     claimer.put("read by the adopted turn")
-    attempt, notes = claimer.claim()
+    attempt, notes = claimer._claim()
     assert len(notes) == 1
     adopter.begin(attempt)
     del claimer
@@ -923,10 +915,10 @@ def test_an_adopted_claim_is_held_by_its_adopter(make_shared):
     deadline = time.time() + LEASE["orphan_after"] * 1.5
     while time.time() < deadline:
         assert adopter.drain() == []  # the turn's tool results go on
-        assert other.recover() == 0
+        assert other._recover() == 0
         time.sleep(0.05)
     adopter.settle()
-    assert other.recover() == 0 and other.pending() == []
+    assert other._recover() == 0 and other.pending() == []
 
 
 def test_max_hold_must_be_positive():

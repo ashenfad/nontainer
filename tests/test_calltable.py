@@ -346,7 +346,7 @@ def test_a_kill_before_the_call_reaches_its_sandbox_still_stops_it(ws):
     def start_then_kill(*args, **kwargs):
         live = real_start(*args, **kwargs)
         started.set()
-        live.kill()
+        live._kill()
         return live
 
     table.start = start_then_kill
@@ -360,8 +360,8 @@ def test_a_kill_before_the_call_reaches_its_sandbox_still_stops_it(ws):
 def test_a_kill_comes_too_late_once_the_change_lands(ws):
     table = CallTable()
     live = table.start("terminal", "echo x")
-    assert live.decide() == "land"
-    assert not live.kill() and not table.kill(live.id)
+    assert live._decide() == "land"
+    assert not live._kill() and not table.kill(live.id)
     live.finish("done")
     assert table.get(live.id).state == "done"
 
@@ -728,7 +728,7 @@ def test_a_loss_found_after_the_landing_was_claimed_says_it_may_have_landed(stor
     claim can't say how the call ended, and the owner's end replaces it."""
     owner = store.calls("s")
     live = owner.start("run_python", "work()", fork="s.call-landing")
-    assert live.decide() == "land"
+    assert live._decide() == "land"
     other = store.calls("s", beat_every=0.01, orphan_after=0.02)
     time.sleep(0.05)
     other.reconcile()
@@ -746,7 +746,7 @@ def test_a_loss_found_after_the_landing_was_claimed_says_it_may_have_landed(stor
 def test_a_kill_asked_for_after_the_landing_was_claimed_is_too_late(store):
     owner = store.calls("s")
     live = owner.start("run_python", "work()", fork="s.call-claimed")
-    assert live.decide() == "land"
+    assert live._decide() == "land"
     assert not store.calls("s").kill(live.id)
     assert owner.get(live.id).landing and not owner.get(live.id).kill_requested
     live.finish("done")
@@ -968,7 +968,7 @@ def test_a_cancel_before_the_handle_is_registered_still_kills(store):
         table._records.change = cancel_after_insert
         live = table.start("terminal", "sleep 9", scope="turn-a", run="r1")
         assert live.killed
-        assert live.decide() == "drop"
+        assert live._decide() == "drop"
         live.finish("killed")
 
 

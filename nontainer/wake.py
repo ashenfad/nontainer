@@ -185,7 +185,7 @@ class Wake:
         """
         if inbox is None or not isinstance(decision, (Message, Woken)):
             return "", []
-        attempt, notes = inbox.claim()
+        attempt, notes = inbox._claim()
         if not notes:
             return "", []
         others = [n for n in notes if n.kind != "principal"]
@@ -193,7 +193,7 @@ class Wake:
         try:
             rendered = inbox.render(others, vision=vision)
         except BaseException:
-            inbox.requeue(attempt=attempt)
+            inbox._requeue(attempt=attempt)
             raise
         inbox.settle(attempt=attempt)
         if principal and self.refill:

@@ -440,16 +440,16 @@ def test_putting_a_job_back_keeps_what_a_quiet_cancel_wrote_meanwhile(
         turn.end("completed")
         age(sessions, job.name, 120)
         table = sessions.calls
-        withdraw_all = sessions.inbox.withdraw_all
+        withdraw_all = sessions.inbox._withdraw_all
 
         def withdrawing(ids):
             sessions.inbox.drain()  # a turn starts reading after the mark
             table.cancel(runs=["r1"], quiet=True)  # and its run is cut
             return withdraw_all(ids)
 
-        monkeypatch.setattr(sessions.inbox, "withdraw_all", withdrawing)
+        monkeypatch.setattr(sessions.inbox, "_withdraw_all", withdrawing)
         assert table.sweep(idle=60, min_age=0) == []
         monkeypatch.undo()
-        child = table.child(job.name)
+        child = table.children()[job.name]
         assert child.unsaid and not child.expired
         assert sessions.list() == []
