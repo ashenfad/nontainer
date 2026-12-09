@@ -29,7 +29,7 @@ Public surface:
             JobRunning, BranchExpired, CacheError, HarvestLost,
             LegacyLayoutError, LegacyDiskStoreError, WorkerSetupError,
             HeadMoved, LandConflict, ChangesTooLarge, TurnInProgress,
-            ScopeClosed
+            ScopeClosed, CallLost
 
 Extension surfaces (built by the embedder, never assumed present):
 
@@ -56,6 +56,7 @@ from .editing import EditOutcome
 from .errors import (
     BookkeepingLost,
     BranchExpired,
+    CallLost,
     ChangesTooLarge,
     CommitNotFoundError,
     HeadMoved,
@@ -190,6 +191,7 @@ __all__ = [
     "LegacyDiskStoreError",
     "TurnInProgress",
     "ScopeClosed",
+    "CallLost",
     "HeadMoved",
     "LandConflict",
     "ChangesTooLarge",

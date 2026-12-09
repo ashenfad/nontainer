@@ -57,18 +57,20 @@ from __future__ import annotations
 import re
 import secrets
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, TypeVar
 
-from .errors import HeadMoved, LandConflict, WorkspaceError
+from .errors import CallLost, HeadMoved, LandConflict, NotSupportedError, WorkspaceError
 
 if TYPE_CHECKING:
     from .calltable import LiveCall
+    from .store import Ref
     from .workspace import Workspace
 
 __all__ = [
     "Landing",
+    "land_call",
     "names_ws_git",
     "run_forked",
     "run_in_place",
@@ -188,6 +190,101 @@ def let_close(ws: Workspace) -> None:
     with ws._calls_idle:
         ws._calls_running -= 1
         ws._calls_idle.notify_all()
+
+
+def land_call(
+    ws: Workspace,
+    tool: str,
+    base: str | Ref,
+    theirs: str | Ref,
+    *,
+    live: LiveCall,
+    info: Mapping[str, Any] | None = None,
+    expect_head: str | Ref | None = None,
+) -> Landing:
+    """Publish a change made elsewhere as call ``live``'s result: land
+    the change from ``base`` to ``theirs`` on ``ws`` under
+    ``{"tool": tool, **info}``, once the call's table says it may.
+
+    For work that already sits at a ref, such as a worker's validated
+    result, which :func:`run_forked` would copy through a scratch
+    session. The claim is the one :func:`run_forked` makes: a kill
+    before it wins, and nothing is written (``Landing.killed``); a kill
+    after it is too late. Then :meth:`~nontainer.Workspace.land` writes
+    the change as one commit with ``info`` on it, so a retry after a
+    crash finds the result in :meth:`~nontainer.Workspace.log` by what
+    ``info`` names it.
+
+    ``expect_head`` lands only onto that commit, even when the change
+    would apply to the head as it is: a moved head raises
+    :class:`~nontainer.errors.HeadMoved`. What can be checked without
+    writing is checked before the claim, so a claim isn't spent on a
+    land bound to fail: ``info`` names neither ``tool`` nor ``landed``,
+    the workspace can land and holds no uncommitted writes, both states
+    resolve, and the session's head is ``expect_head``. Another process
+    can still move the head between that check and the land, which then
+    raises :class:`~nontainer.errors.HeadMoved` (or, without
+    ``expect_head``, :class:`~nontainer.errors.LandConflict`) after the
+    claim, with nothing written: the caller finishes the call
+    ``failed``.
+
+    A call whose row was found lost before the claim (its lease lapsed)
+    raises :class:`~nontainer.errors.CallLost`, with nothing written.
+    The caller still records how the call ended.
+    """
+    given = dict(info or {})
+    for key in ("tool", "landed"):
+        if key in given:
+            raise ValueError(
+                f"info key {key!r} is land_call's own: name yours something else"
+            )
+    hold_close(ws)
+    try:
+        # Held from the checks to the land, so no writer here moves the
+        # head between them.
+        with ws.lock:
+            ws._check_open()
+            ws._check_writable("land")
+            caps = ws.caps
+            if not (caps.versioned and caps.land):
+                raise NotSupportedError(
+                    "the workspace can't land a change (caps.land): use the kvgit backend"
+                )
+            if ws.uncommitted:
+                raise WorkspaceError(
+                    f"session {ws.session!r} holds uncommitted writes; a land "
+                    "needs a clean tree to land on: commit or discard them first"
+                )
+            ws._exact_state(base)
+            ws._exact_state(theirs)
+            if expect_head is not None:
+                expected = ws._expand_commit(
+                    str(getattr(expect_head, "commit", expect_head))
+                )
+                # The branch's own head: this handle's may lag another
+                # process's commit, which the land would find.
+                head = ws._provider.branch_head(ws.session)
+                if head != expected:
+                    raise HeadMoved(
+                        f"session {ws.session!r} is at {head[:7]}, not "
+                        f"{expected[:7]} as expected: nothing was landed",
+                        expected=expected,
+                        head=head,
+                    )
+            verdict = live._decide()
+            if verdict == "drop":
+                return Landing(killed=True)
+            if verdict == "hold":
+                raise CallLost(
+                    f"call {live.id} was found lost before it claimed its "
+                    "landing (its lease lapsed): nothing was landed"
+                )
+            commit = ws.land(
+                base, theirs, info={"tool": tool, **given}, expect_head=expect_head
+            )
+        return Landing(commit=commit)
+    finally:
+        let_close(ws)
 
 
 def run_in_place(

@@ -149,13 +149,16 @@ call's path; the next forked call and `ws.close()` wait for it.
   call refuses and says to run it as a command of its own.
 
 ```python
-from nontainer.calls import run_forked, unforkable, Landing, names_ws_git
+from nontainer.calls import run_forked, land_call, unforkable, Landing, names_ws_git
 
 unforkable(ws) -> str | None            # why calls can't fork here, or None
 run_forked(ws, tool, call, *, live=None) -> (result, Landing)
                                         # call(scratch_ws) on a scratch session at
                                         # ws's head, landed under {"tool": tool}
 run_in_place(ws, call, *, live=None) -> result   # the same call on ws itself
+land_call(ws, tool, base, theirs, *, live, info=None, expect_head=None) -> Landing
+                                        # publish a change made elsewhere as the
+                                        # call's result: claim, then a strict land
 Landing(commit, held, reason, conflicts, killed)
                                         # .landed: on the workspace, or no change
 ```
@@ -303,6 +306,47 @@ live.finish(state, output="...", commit=landing.commit, held=landing.held)
   lost, still marked landing: the agent is told the change may have
   landed, and the commit tagged `{"tool": "worker"}` says whether it
   did.
+
+**Publishing a result made elsewhere** (`land_call`). When the worker's
+result is already a ref, validated against the parent it was dispatched
+from, `land_call` publishes it as the call's result without copying it
+through a scratch session: the same claim, then a strict
+`ws.land(base, theirs, info=, expect_head=)`.
+
+```python
+live = table.start("worker", "publish the worker's result", scope=scope, run=run)
+try:
+    landing = land_call(
+        ws, "worker", parent, result_ref,   # the change from parent to result_ref
+        live=live,
+        info={"op": op_id, "result": result_id},
+        expect_head=parent.commit,
+    )
+except BaseException as e:                 # HeadMoved, LandConflict, CallLost, ...
+    live.finish("failed", output=f"{type(e).__name__}: {e}", error=True)
+    raise
+live.finish("killed" if landing.killed else "done", commit=landing.commit)
+```
+
+- What can be checked without writing is checked before the claim, so
+  a claim isn't spent on a land bound to fail: `info` names neither
+  `tool` nor `landed`, the workspace can land and holds no uncommitted
+  writes, both states resolve, and the branch's head is `expect_head`.
+- A kill before the claim wins: nothing is written, and the call
+  returns `Landing(killed=True)`. After the claim `kill()` returns
+  `False`.
+- With `expect_head`, a head another process moved after the check
+  raises `HeadMoved` after the claim, with nothing written, even when
+  the change would apply cleanly. A kill in that window got `False`
+  though nothing was published: the claim and the land are two
+  compare-and-swaps on two keys.
+- The commit carries `{"tool": tool, **info}`. A retry after a crash
+  looks for its operation id in `ws.log()` to tell whether the result
+  landed.
+- A call whose row was found lost before the claim raises `CallLost`,
+  with nothing written. It isn't reported as held: a held call's
+  session is the sweep's to delete, and here that would be the
+  worker's.
 
 **Detaching a call** (`detach=`). With `calls="fork"`, unless
 `detach=False` (it needs an inbox, the session's by default, and by
