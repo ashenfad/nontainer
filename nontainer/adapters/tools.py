@@ -24,8 +24,8 @@ calls take no fence: the helper serializes its own job table, and a
 ``wait=true`` ask would otherwise stall every other tool for as long as
 the delegate runs.
 
-**Detaching.** With ``Toolset(detach=True)`` (which needs
-``calls="fork"`` and an inbox), a ``terminal``, ``run_python`` or
+**Detaching.** With ``Toolset(calls="fork")``, unless ``detach=False``
+(it needs an inbox, the session's by default), a ``terminal``, ``run_python`` or
 ``test_app`` call that runs on a fork listens to the inbox while it
 runs. Once a note from
 the person the agent works for (a ``principal`` note) has waited a
@@ -63,7 +63,7 @@ import logging
 import posixpath
 import threading
 import time
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
@@ -84,7 +84,7 @@ from .render import (
 if TYPE_CHECKING:
     from ..calls import Landing
     from ..calltable import CallState, CallTable, LiveCall
-    from ..inbox import Note, NoteImage
+    from ..inbox import NoteImage
 
 __all__ = ["DETACH_GRACE", "WAIT_LIMIT", "Tool", "ToolImage", "ToolOutput", "Toolset"]
 
@@ -95,10 +95,10 @@ T = TypeVar("T")
 Calls = Literal["in_place", "fork"]
 
 #: How long, in seconds, a note from the person the agent works for
-#: waits while a call runs before the call is detached, with
-#: ``Toolset(detach=True)``. Long enough that a note arriving during a
-#: quick call waits for its result instead of costing the agent a round
-#: for the call's end later.
+#: waits while a call runs before the call is detached: with
+#: ``Toolset(calls="fork")``, unless ``detach`` says otherwise. Long
+#: enough that a note arriving during a quick call waits for its result
+#: instead of costing the agent a round for the call's end later.
 DETACH_GRACE = 1.5
 
 #: The longest, in seconds, a ``sessions`` ask with ``wait=true`` waits
@@ -340,14 +340,26 @@ def _unsaid(table: "CallTable", call_id: str) -> bool:
 
 def _grace(detach: Any) -> float | None:
     """``Toolset(detach=)`` as the grace window in seconds, or ``None``
-    for calls that never detach."""
-    if detach is None or detach is False:
+    for calls that never detach (``detach`` given; ``None`` is the
+    default, which the toolset resolves itself)."""
+    if detach is False:
         return None
     if detach is True:
         return DETACH_GRACE
     if isinstance(detach, (int, float)) and detach >= 0:
         return float(detach)
     raise ValueError(f"detach must be a bool or a number of seconds >= 0: {detach!r}")
+
+
+def _session_inbox(ws: Workspace) -> Any:
+    """The session's shared inbox, or ``None`` for a workspace that has
+    none (one no store opened, a frozen snapshot)."""
+    from ..errors import NotSupportedError
+
+    try:
+        return ws.inbox()
+    except NotSupportedError:
+        return None
 
 
 def _principal_waiting(inbox: Any) -> bool:
@@ -587,9 +599,15 @@ class Toolset:
     way, for a host to show the person; an adapter for a model without
     vision keeps them from the model. The primers extend the terminal
     and python descriptions.
-    ``inbox`` is the one a helper built from a runner puts its answers
-    into as they land (``Sessions(inbox=)``), and is needed for one: a
-    delegate's answer comes back as a note.
+
+    ``inbox`` is where the person's notes wait: a detaching call listens
+    to it, a ``sessions`` wait ends for a note there, a detached call's
+    end is told in it, and a helper built from a runner puts its answers
+    into it. Unless given, it is the helper's (``sessions.inbox``), else
+    the attached call table's, else, where the toolset needs one (to
+    detach, for ``wakes`` or for ``sessions``), the session's shared
+    inbox (``ws.inbox()``). The loop delivers from the same inbox
+    (``ws.turn(inbox=...)``).
 
     ``calls="fork"`` runs each ``terminal`` and ``run_python`` call,
     and each ``test_app`` run where ``apps`` is an ``AppRuntime`` over
@@ -603,24 +621,30 @@ class Toolset:
     names ``ws-git``, run in place as with the default ``"in_place"``.
 
     Every ``terminal``, ``run_python`` and ``test_app`` call is recorded
-    in ``call_table`` (:mod:`nontainer.calltable`; in memory unless
-    given, ``store.calls(session)`` for one every process sees), as the
+    in the call table attached to the workspace (:mod:`nontainer.calltable`):
+    the ``sessions`` helper's, else one already attached
+    (``store.calls(session).attach(ws)`` for one every process sees),
+    else one in memory that the toolset attaches. It is the
     :attr:`call_table` the workspace's ``ws-ps`` verb reads and a host's
     stop button calls. A killed call's result says it was stopped; one
     that ran on a fork lands nothing.
 
     ``detach`` lets a ``terminal``, ``run_python`` or ``test_app`` call
     that runs on a fork come back before it ends, when a ``principal``
-    note waits in ``inbox``: ``True`` once the note has waited
-    :data:`DETACH_GRACE` seconds, a number for another grace window. The
+    note waits in ``inbox``. With ``calls="fork"`` it is on unless
+    ``detach=False``, once the note has waited :data:`DETACH_GRACE`
+    seconds (``True`` says the same) or the number of seconds given. The
     call returns a stand-in, runs on, and puts a note in ``inbox`` saying
     how it ended (see the module's docstring). It needs
     ``calls="fork"``, since a call in place holds the workspace until it
-    ends, and an ``inbox``. The terminal, python and test_app
-    descriptions then tell the agent that a call can come back still
-    running, and how ``ws-ps`` reads and stops one.
+    ends, and an inbox: a workspace with none to default to (one no store
+    opened) doesn't detach unless given one. A note the loop has
+    delivered still counts as waiting until the model is sent it
+    (``Turn.deliver``, ``Turn.sending``). The terminal, python and
+    test_app descriptions then tell the agent that a call can come back
+    still running, and how ``ws-ps`` reads and stops one.
 
-    A delegate's run is a row in ``call_table``, so a kill of the row
+    A delegate's run is a row in the call table, so a kill of the row
     or a stop of the turn that asked stops it, and a ``sessions`` ask
     with ``wait=true`` ends with it. The wait alone ends, the delegate
     working on, when the harness's ``cancelled`` says so or the
@@ -648,8 +672,7 @@ class Toolset:
         vision: bool = True,
         inbox: Any = None,
         calls: Calls = "in_place",
-        call_table: "CallTable | None" = None,
-        detach: bool | float = False,
+        detach: bool | float | None = None,
         wait_limit: float | None = WAIT_LIMIT,
         wakes: bool = False,
     ) -> None:
@@ -661,12 +684,43 @@ class Toolset:
             raise ValueError(
                 f"wait_limit must be a number of seconds > 0, or None: {wait_limit!r}"
             )
-        grace = _grace(detach)
-        if grace is not None and calls != "fork":
-            raise ValueError(
-                "detach needs calls='fork': a call in place holds the "
-                "workspace until it ends, so the calls after it would wait anyway"
-            )
+        built: Any = None
+        if sessions is not None:
+            from ..sessions import Sessions
+
+            if isinstance(sessions, Sessions):
+                built = sessions
+        # The table the calls go in: a helper's (its delegates' runs are
+        # rows of it), else the one attached, else one made here.
+        attached: CallTable | None = (
+            built.calls if built is not None else workspace.call_table
+        )
+        if detach is None:
+            grace = DETACH_GRACE if calls == "fork" else None
+        else:
+            grace = _grace(detach)
+            if grace is not None and calls != "fork":
+                raise ValueError(
+                    "detach needs calls='fork': a call in place holds the "
+                    "workspace until it ends, so the calls after it would wait anyway"
+                )
+        if inbox is None and built is not None:
+            inbox = built.inbox
+        if inbox is None and attached is not None:
+            inbox = attached.inbox
+        if inbox is None and (grace is not None or wakes or sessions is not None):
+            inbox = _session_inbox(workspace)
+        if inbox is None and detach is None:
+            grace = None  # nothing to listen to: the default doesn't detach
+        if (
+            sessions is not None
+            and built is None
+            and attached is not None
+            and attached.inbox is None
+        ):
+            # A helper built here tells each answer in its row's note: an
+            # attached table that tells no inbox can't hold its runs.
+            attached = None
         if grace is not None and inbox is None:
             raise ValueError(
                 "detach needs an inbox: a call detaches when a note from the "
@@ -676,6 +730,16 @@ class Toolset:
             raise ValueError(
                 "wakes needs an inbox: a note landing there is what wakes the agent"
             )
+        if sessions is not None and built is None and inbox is None:
+            raise ValueError(
+                "sessions needs an inbox: a delegate's answer comes back as a "
+                "note. Pass inbox= (an Inbox()) with the runner, or a Sessions "
+                "built with one."
+            )
+        if built is not None and inbox is not None:
+            from ..sessions import _check_table
+
+            _check_table(built.calls, inbox, workspace.session)
         self.workspace = workspace
         self.calls = calls
         self.detach = grace
@@ -688,37 +752,14 @@ class Toolset:
         """Whether the agent is told to end its turn rather than wait for
         work that goes on after a call returns."""
         self.inbox = inbox
-        self._unread: set[str] = set()
-        self._unread_lock = threading.Lock()
-        built: Any = None
-        if sessions is not None:
-            from ..sessions import Sessions, _check_table
-
-            if isinstance(sessions, Sessions):
-                # Its delegates' runs are rows of its table: the table
-                # the calls go in, and the one ws-ps reads.
-                built = sessions
-                if call_table is None:
-                    call_table = built.calls
-                elif call_table is not built.calls:
-                    raise ValueError(
-                        "a toolset and its sessions helper keep one call table: "
-                        "leave call_table out, or build the helper with "
-                        "calls=<the same table>"
-                    )
-                if inbox is not None:
-                    _check_table(built.calls, inbox, workspace.session)
-            elif inbox is None:
-                raise ValueError(
-                    "sessions needs an inbox: a delegate's answer comes back "
-                    "as a note. Pass inbox= (ws.inbox(), or an Inbox()) with "
-                    "the runner, or a Sessions built with one."
-                )
+        """Where the person's notes wait, or ``None``."""
         self.call_table: CallTable = (
-            call_table
-            if call_table is not None
+            attached
+            if attached is not None
             else CallTable(store=workspace.store, inbox=inbox)
         )
+        """The table the toolset's calls are recorded in, attached to
+        the workspace."""
         self.call_table.attach(workspace)
         self.lock = threading.Lock()
         self.apps = apps
@@ -775,31 +816,13 @@ class Toolset:
     # notes the model has not been sent yet
     # ------------------------------------------------------------------
 
-    def unread(self, notes: "Iterable[Note]") -> None:
-        """Count ``notes``, just delivered with a tool result, as still
-        waiting until :meth:`read`: the model is sent them only once the
-        round's other calls end, and a ``principal`` note among them
-        should detach those calls, and end a delegate wait, as one still
-        queued does. An adapter calls this as it delivers notes, and
-        :meth:`read` as each model request goes out."""
-        ids = {note.id for note in notes if note.kind == "principal"}
-        if ids:
-            with self._unread_lock:
-                self._unread |= ids
-
-    def read(self) -> None:
-        """The model is being sent every note delivered so far: none
-        counts as waiting any more (see :meth:`unread`)."""
-        with self._unread_lock:
-            self._unread.clear()
-
     def _principal_heard(self) -> bool:
         """Whether a note from the person the agent works for waits: one
-        queued in the inbox, or one delivered that the model has not
-        been sent yet."""
-        with self._unread_lock:
-            if self._unread:
-                return True
+        queued in the inbox, or one the open turn delivered that the
+        model has not been sent yet (``Turn.sending``)."""
+        turn = self.workspace.turns.current
+        if turn is not None and turn.unsent:
+            return True
         return self.inbox is not None and _principal_waiting(self.inbox)
 
     # ------------------------------------------------------------------

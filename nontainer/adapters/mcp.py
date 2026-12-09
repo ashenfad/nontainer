@@ -140,7 +140,6 @@ def build_server(
     terminal_primer: str | None = None,
     python_primer: str | None = None,
     calls: Calls = "in_place",
-    call_table: Any = None,
 ) -> FastMCP:
     """Build a FastMCP server over an existing Workspace.
 
@@ -166,23 +165,25 @@ def build_server(
     ends (see
     :class:`~nontainer.adapters.tools.Toolset`).
 
-    ``call_table`` is where the server records its ``terminal``,
-    ``run_python`` and ``test_app`` calls, and its ``sessions`` asks
-    while they wait, for ``ws-ps`` (:mod:`nontainer.calltable`): in
-    memory unless given, ``store.calls(session)`` for one every process
-    sees. A ``sessions`` ask that waits ends when the client cancels
-    the request."""
+    The server records its ``terminal``, ``run_python`` and
+    ``test_app`` calls, and its ``sessions`` asks while they wait, for
+    ``ws-ps`` (:mod:`nontainer.calltable`), in the call table attached to
+    the workspace: in memory unless one is
+    (``store.calls(session).attach(ws)`` for one every process sees). A
+    ``sessions`` ask that waits ends when the client cancels the
+    request. Its calls never detach: a server has no turn to tell the
+    client how one ended."""
     server = FastMCP(name)
     toolset = Toolset(
         workspace,
         tools=tools,
         apps=apps,
         sessions=sessions,
-        inbox=_answers_inbox(sessions, call_table),
+        inbox=_answers_inbox(sessions, workspace.call_table),
         terminal_primer=terminal_primer,
         python_primer=python_primer,
         calls=calls,
-        call_table=call_table,
+        detach=False,
     )
     lock = toolset.lock
     split = toolset.split

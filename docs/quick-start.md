@@ -314,9 +314,10 @@ python -m nontainer.adapters.mcp --session webdev --apps  # + ws-curl & test_app
 the same tools, defined once: each `Tool` has a `name`, a `description`,
 a JSON Schema for its `parameters`, and a `call` (or `acall`) that
 returns a `ToolOutput`. Wrap each run in `with ws.turn(run_id) as
-turn:` and call `turn.deliver_apart()` as each result lands: it returns
-any notes waiting for the model, rendered (and the notes themselves),
-for a user message after the round's tool results. The loop keeps
+turn:`, call `turn.deliver()` as each result lands (it returns any
+notes waiting for the model, rendered, and the notes themselves, for a
+user message after the round's tool results), and `turn.sending()` as
+each model request goes out. The loop keeps
 `images`, `written` and `is_error` itself. Ending the turn lands one
 commit stamped with how the run ended. See the
 [API reference](api/conversation.md#nontainerturns--the-turn-and-what-it-streams).

@@ -93,14 +93,14 @@ def test_frames_fit_either_slot(kind, label):
 # -- the Turn API --------------------------------------------------------------
 
 
-def test_deliver_apart_hands_back_the_notes_for_a_message_of_their_own(ws):
+def test_deliver_hands_back_the_notes_for_a_message_of_their_own(ws):
     inbox = Inbox()
     heard = []
     inbox.on_delivered = heard.append
     turn = ws.turn("r1", inbox=inbox)
-    assert turn.deliver_apart() == ("", [])
+    assert turn.deliver() == ("", [])
     inbox.put("also mention the date")
-    text, notes = turn.deliver_apart()
+    text, notes = turn.deliver()
     assert [n.text for n in notes] == ["also mention the date"]
     assert text == render(notes, marked=False)
     assert heard == [notes]
@@ -109,19 +109,19 @@ def test_deliver_apart_hands_back_the_notes_for_a_message_of_their_own(ws):
     assert inbox.delivered() == []
 
 
-def test_a_note_that_cannot_be_rendered_apart_stays_queued(ws):
+def test_a_note_that_cannot_be_rendered_stays_queued(ws):
     def broken(note):
         raise RuntimeError("frame failed")
 
     inbox = Inbox(frame=broken)
     turn = ws.turn("r1", inbox=inbox)
     inbox.put("hi")
-    assert turn.deliver_apart() == ("", [])
+    assert turn.deliver() == ("", [])
     assert [n.text for n in inbox.pending()] == ["hi"]
     turn.end("completed")
 
 
-def test_adeliver_apart_awaits_the_callback_and_restores_on_cancel(ws):
+def test_adeliver_awaits_the_callback_and_restores_on_cancel(ws):
     inbox = Inbox()
     gate = asyncio.Event()
 
@@ -133,14 +133,14 @@ def test_adeliver_apart_awaits_the_callback_and_restores_on_cancel(ws):
     inbox.put("hi")
 
     async def main():
-        task = asyncio.create_task(turn.adeliver_apart())
+        task = asyncio.create_task(turn.adeliver())
         await asyncio.sleep(0.05)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
         assert [n.text for n in inbox.pending()] == ["hi"]
         gate.set()
-        text, notes = await turn.adeliver_apart()
+        text, notes = await turn.adeliver()
         assert "hi" in text and len(notes) == 1
 
     asyncio.run(main())
@@ -468,32 +468,35 @@ def _toolset(ws, inbox, **kwargs):
 def test_a_delivered_note_not_yet_sent_detaches_the_next_call(ws):
     """The round's calls run one after another: the note delivered with
     the first reaches the model only once the last ends, so it detaches
-    them as a queued note would."""
+    them as a queued note would, until the turn hears the request go
+    out."""
     inbox = ws.inbox()
     toolset = _toolset(ws, inbox)
-    note = inbox.put("what's in a.txt?")
-    inbox.drain()
-    toolset.unread([note])
+    turn = ws.turn("r1", inbox=inbox)
+    inbox.put("what's in a.txt?")
+    assert len(turn.deliver()[1]) == 1
     started = time.monotonic()
     out = toolset.run_python(SLOW.format(seconds=1.5))
     assert time.monotonic() - started < 1.2
     assert "is still running" in out.text
 
-    toolset.read()
+    turn.sending()
     out = toolset.run_python(SLOW.format(seconds=0.3))
     assert "slow done" in out.text
+    turn.end("completed")
 
 
-def test_only_a_principal_note_counts_as_unread(ws):
+def test_only_a_principal_note_counts_as_unsent(ws):
     inbox = ws.inbox()
     toolset = _toolset(ws, inbox)
-    note = inbox.put("answered", kind="mechanism", label="delegate otter")
-    inbox.drain()
-    toolset.unread([note])
+    turn = ws.turn("r1", inbox=inbox)
+    inbox.put("answered", kind="mechanism", label="delegate otter")
+    assert len(turn.deliver()[1]) == 1
     assert "slow done" in toolset.run_python(SLOW.format(seconds=0.3)).text
+    turn.end("completed")
 
 
-def test_an_unread_note_ends_a_delegate_wait(ws):
+def test_an_unsent_note_ends_a_delegate_wait(ws):
     gate = threading.Event()
 
     class Gated:
@@ -505,10 +508,10 @@ def test_an_unread_note_ends_a_delegate_wait(ws):
     toolset = Toolset(
         ws, sessions=Sessions(ws, Gated(), inbox=inbox), inbox=inbox, detach=False
     )
+    turn = ws.turn("r1", inbox=inbox)
     try:
-        note = inbox.put("are you there?")
-        inbox.drain()
-        toolset.unread([note])
+        inbox.put("are you there?")
+        assert len(turn.deliver()[1]) == 1
         started = time.monotonic()
         out = toolset.sessions_action("ask", task="survey", wait=True)
         assert time.monotonic() - started < 5
@@ -516,37 +519,41 @@ def test_an_unread_note_ends_a_delegate_wait(ws):
     finally:
         gate.set()
         toolset.sessions.close()
+        turn.end("completed")
 
 
-def test_agno_counts_a_note_unread_until_the_next_request(ws):
+def test_agno_counts_a_note_unsent_until_the_next_request(ws):
     pytest.importorskip("agno")
     from nontainer.adapters.agno import WorkspaceTools
 
     tk = WorkspaceTools(ws)
-    toolset = tk._toolset
-    unread = []
-    read = toolset.read
+    turn = ws.turn("r1", inbox=tk.inbox)
+    unsent = []
+    sending = turn.sending
 
     def spy():
-        unread.append(set(toolset._unread))
-        read()
+        unsent.append(set(turn.unsent))
+        sending()
 
-    toolset.read = spy
+    turn.sending = spy
     model = _Recording.make([("terminal", {"command": "echo hi"}), "done"])
     note = tk.inbox.put("hello")
     _agent(tk, model).run("go")
     # The run's start, then each request: the note delivered with the
     # tool result waits until the second request goes out.
-    assert unread == [set(), set(), {note.id}]
-    assert toolset._unread == set()
+    assert unsent == [set(), set(), {note.id}]
+    assert turn.unsent == frozenset()
+    turn.end("completed")
 
 
 # -- telling the agent to end its turn -----------------------------------------
 
 
-def test_wakes_needs_an_inbox(ws):
+def test_wakes_needs_an_inbox(ws, plain_ws):
+    assert Toolset(ws, wakes=True).inbox is ws.inbox()
     with pytest.raises(ValueError, match="wakes needs an inbox"):
-        Toolset(ws, wakes=True)
+        # no store opened it, so it has no inbox to default to
+        Toolset(plain_ws, wakes=True)
 
 
 def test_a_stand_in_says_to_end_the_turn_when_a_note_wakes(ws):

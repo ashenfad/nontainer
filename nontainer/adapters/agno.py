@@ -308,8 +308,8 @@ class _Strong:
 
 class _Readers:
     """What a model with notes moved apart calls as each request goes
-    out: :meth:`~nontainer.adapters.tools.Toolset.read` of the toolkits
-    whose runs it serves, held weakly. A copy of the model starts with
+    out: what tells the open turn of each toolkit whose runs it serves
+    (:meth:`~nontainer.turns.Turn.sending`), held weakly. A copy of the model starts with
     none: agno copies a model for a run of its own, whose pre hook adds
     its toolkit again."""
 
@@ -868,8 +868,8 @@ class WorkspaceTools(Toolkit):
         agno hands a pre hook the ``agent``; its model gets
         :func:`move_notes_apart`, so the notes :meth:`deliver` puts on a
         tool result reach the model in a user message after the round,
-        and the toolset hears as each request goes out, which ends the
-        notes' wait (:meth:`~nontainer.adapters.tools.Toolset.read`).
+        and the open turn hears as each request goes out, which ends the
+        notes' wait (:meth:`~nontainer.turns.Turn.sending`).
         A run whose hook gets no agent leaves the notes in the tool
         result, as an MCP server must.
 
@@ -920,11 +920,11 @@ class WorkspaceTools(Toolkit):
                     "keep_aborted_run after a run that errors.",
                     run_id,
                 )
-        self._toolset.read()
+        self._sending()
         model = getattr(kwargs.get("agent"), "model", None)
         if model is not None:
             try:
-                move_notes_apart(model, on_request=self._toolset.read)
+                move_notes_apart(model, on_request=self._sending)
                 self._apart = True
             except Exception:  # noqa: BLE001 - notes stay in the tool result
                 _logger.warning(
@@ -973,8 +973,6 @@ class WorkspaceTools(Toolkit):
         out = self._attach(result, notes, function_name)
         if out is None:
             return result
-        if self._apart:
-            self._toolset.unread(notes)
         self._announce(notes, allow_async=False)
         return out
 
@@ -1008,15 +1006,26 @@ class WorkspaceTools(Toolkit):
         out = self._attach(result, notes, function_name)
         if out is None:
             return result
-        if self._apart:
-            self._toolset.unread(notes)
         await self._aannounce(notes)
         return out
+
+    def _sending(self) -> None:
+        """The model is being sent every note delivered so far: the open
+        turn stops counting them as waiting."""
+        turn = self._ws.turns.current
+        if turn is not None:
+            turn.sending()
 
     def _collect(self) -> "list[Note]":
         """Everything to deliver with this tool result: the queued
         notes, delegate answers among them (a helper puts them in its
-        inbox as they land)."""
+        inbox as they land). Through the open turn on this inbox once the
+        model moves notes apart, which tells the turn as each request
+        goes out: until then, the turn counts a note from the person as
+        unsent, and the round's later calls detach for it."""
+        turn = self._ws.turns.current
+        if self._apart and turn is not None and turn.inbox is self.inbox:
+            return turn.collect()
         return self.inbox.drain()
 
     def _with_notes(self, result: Any, notes: "list[Note]") -> Any:
@@ -1160,8 +1169,7 @@ class WorkspaceTools(Toolkit):
         python_primer: str | None = None,
         vision: bool = True,
         calls: Calls = "in_place",
-        call_table: Any = None,
-        detach: bool | float = False,
+        detach: bool | float | None = None,
         wakes: bool = False,
         **kwargs,
     ) -> None:
@@ -1208,18 +1216,19 @@ class WorkspaceTools(Toolkit):
         :class:`~nontainer.adapters.tools.Toolset`). Turn mode's calls
         don't commit, so they run in place either way.
 
-        ``call_table``: where the toolkit records its ``terminal``,
-        ``run_python`` and ``test_app`` calls, and its ``sessions`` asks
-        while they wait, for ``ws-ps`` and a host's stop button
-        (:mod:`nontainer.calltable`): in memory unless given,
-        ``store.calls(session)`` for one every process sees. The
-        toolkit's :attr:`call_table`.
+        The toolkit records its ``terminal``, ``run_python`` and
+        ``test_app`` calls, and its ``sessions`` asks while they wait, in
+        the call table attached to the workspace, for ``ws-ps`` and a
+        host's stop button (:mod:`nontainer.calltable`): the helper's,
+        else one attached (``store.calls(session).attach(ws)`` for one
+        every process sees), else one in memory. The toolkit's
+        :attr:`call_table`.
 
-        ``detach``: with ``calls="fork"``, a ``terminal``,
-        ``run_python`` or ``test_app`` call comes back before it ends when a note from
-        the person the agent works for has waited in ``tk.inbox`` for a
-        grace window (``True``: ``DETACH_GRACE`` seconds; a number: that
-        many): its result is a stand-in saying the call still runs, and
+        ``detach``: with ``calls="fork"``, unless ``False``, a
+        ``terminal``, ``run_python`` or ``test_app`` call comes back
+        before it ends when a note from the person the agent works for
+        has waited in ``tk.inbox`` for a grace window (``DETACH_GRACE``
+        seconds unless given a number): its result is a stand-in saying the call still runs, and
         :meth:`deliver` puts the note with it, so the agent answers at
         once. The call runs on and lands when it ends, and its end
         arrives as a note in ``tk.inbox`` (a ``test_app`` run's with its
@@ -1295,7 +1304,6 @@ class WorkspaceTools(Toolkit):
             vision=vision,
             inbox=self.inbox,
             calls=calls,
-            call_table=call_table,
             detach=detach,
             wakes=wakes,
         )

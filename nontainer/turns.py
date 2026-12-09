@@ -324,6 +324,8 @@ class Turn:
         ``CallTable.cancel(scopes=[turn.scope])`` stops them. A turn that
         ends cancelled or interrupted closes it itself."""
         self._ending = False
+        self._unsent_ids: set[str] = set()
+        self._unsent_lock = threading.Lock()
 
     def __repr__(self) -> str:
         state = self.status or "open"
@@ -369,10 +371,11 @@ class Turn:
         before it raised go back to the queue for the next result, the
         failing sources' notes in the order of their sources.
 
-        For a result that is not text (one carrying images, say), call
-        this, attach the notes yourself (``inbox.render(notes)``), and
-        ``inbox.restore(notes)`` if they cannot be attached; otherwise
-        use :meth:`deliver`.
+        To place the notes some other way, call this, render them
+        yourself (``inbox.render(notes)``), and ``inbox.restore(notes)``
+        if they cannot be sent; otherwise use :meth:`deliver`. Either
+        way the notes from the person count as :attr:`unsent` until
+        :meth:`sending`.
         """
         inbox = self.inbox
         if inbox is None:
@@ -393,6 +396,10 @@ class Turn:
             # Once, in source order: restoring per source would put each
             # failing source's notes ahead of the one before it.
             inbox.restore(stray)
+        ids = {note.id for note in notes if note.kind == "principal"}
+        if ids:
+            with self._unsent_lock:
+                self._unsent_ids |= ids
         return notes
 
     def opening(self, *, vision: bool = True) -> str | None:
@@ -452,78 +459,47 @@ class Turn:
             self.inbox.restore(notes)
             return None, []
 
-    def deliver(self, result: str, *, vision: bool = True) -> tuple[str, list[Note]]:
-        """``result`` with the notes queued for it appended, and those
-        notes; ``(result, [])`` when there are none.
-
-        A tool result is where a running agent reads new text, so this
-        is where notes queued mid-turn reach it: call it on each tool
-        result before the model sees it. A tool that raised delivers
-        nothing, so the notes wait for the next result. The notes are
-        delivered, not settled: the turn's end settles them, and a loop
-        that throws an attempt away puts them back with
-        ``inbox.requeue()``. Notes that cannot be appended (a frame that
-        raises) go back to the queue and the result goes on unchanged.
-
-        The inbox's ``on_delivered`` hears of the notes; an awaitable it
-        returns is discarded here, so use :meth:`adeliver` from a loop.
-
-        The text names the images the notes carry; the harness hands
-        the model the images themselves (``note.images``) beside the
-        result. ``vision=False`` is for a model that takes none, and the
-        text then says they were left out.
-        """
-        text, notes = self._attach(result, vision)
-        if notes and self.inbox is not None:
-            self.inbox.announce(notes, allow_async=False)
-        return text, notes
-
-    async def adeliver(
-        self, result: str, *, vision: bool = True
-    ) -> tuple[str, list[Note]]:
-        """:meth:`deliver`, awaiting what ``on_delivered`` returns.
-
-        A cancel that lands while it waits on the callback puts the notes
-        back in the queue before it goes on: the result carrying them was
-        never handed back, so the model has not read them, and the turn's
-        end must not settle them.
-        """
-        text, notes = self._attach(result, vision)
-        if notes and self.inbox is not None:
-            outcome = self.inbox.announce(notes, allow_async=True)
-            if outcome is not None:
-                try:
-                    await outcome
-                except Exception:  # noqa: BLE001 - the tool result wins
-                    _logger.warning("inbox on_delivered raised", exc_info=True)
-                except BaseException:
-                    self.inbox.restore(notes)
-                    raise
-        return text, notes
-
-    def deliver_apart(self, *, vision: bool = True) -> tuple[str, list[Note]]:
+    def deliver(self, *, vision: bool = True) -> tuple[str, list[Note]]:
         """The notes queued now, rendered for a message of their own, and
         those notes; ``("", [])`` when there are none.
 
-        :meth:`deliver` for a harness that builds its own messages: call
-        it as each tool result lands, as you would :meth:`deliver`, and
-        send what it returns in a user message after the round's tool
-        results (the text of several results joined, then the images
-        the notes carry). That is the slot a model reads as someone
-        speaking, where text inside a tool result can read as the tool's
-        output, or as an injection. Everything else is as
-        :meth:`deliver`: the notes are delivered, not settled, and notes
-        that cannot be rendered go back to the queue.
+        A tool result is where a running agent reads new text, so this
+        is where notes queued mid-turn reach it: call it as each tool
+        result lands (not on one that raised, so the notes wait for the
+        next), and send what it returns in a user message after the
+        round's tool results (the text of several results joined, then
+        the images the notes carry, ``note.images``). That is the slot a
+        model reads as someone speaking, where text inside a tool result
+        can read as the tool's output, or as an injection.
+
+        The notes are delivered, not settled: the turn's end settles
+        them, and a loop that throws an attempt away puts them back with
+        ``inbox.requeue()``. Notes that cannot be rendered (a frame that
+        raises) go back to the queue. The inbox's ``on_delivered`` hears
+        of the notes; an awaitable it returns is discarded here, so use
+        :meth:`adeliver` from a loop.
+
+        Until :meth:`sending`, the notes from the person count as
+        :attr:`unsent`: the model is sent them only once the round's
+        other calls end, so one detaches those calls, and ends a
+        delegate wait, as one still queued does. ``vision=False`` is for
+        a model that takes no images, and the text then says they were
+        left out.
         """
-        text, notes = self._attach("", vision, marked=False)
+        text, notes = self._attach(vision)
         if notes and self.inbox is not None:
             self.inbox.announce(notes, allow_async=False)
         return text, notes
 
-    async def adeliver_apart(self, *, vision: bool = True) -> tuple[str, list[Note]]:
-        """:meth:`deliver_apart`, awaiting what ``on_delivered`` returns,
-        as :meth:`adeliver` does."""
-        text, notes = self._attach("", vision, marked=False)
+    async def adeliver(self, *, vision: bool = True) -> tuple[str, list[Note]]:
+        """:meth:`deliver`, awaiting what ``on_delivered`` returns.
+
+        A cancel that lands while it waits on the callback puts the notes
+        back in the queue before it goes on: the message carrying them was
+        never sent, so the model has not read them, and the turn's end
+        must not settle them.
+        """
+        text, notes = self._attach(vision)
         if notes and self.inbox is not None:
             outcome = self.inbox.announce(notes, allow_async=True)
             if outcome is not None:
@@ -536,15 +512,29 @@ class Turn:
                     raise
         return text, notes
 
-    def _attach(
-        self, result: str, vision: bool, *, marked: bool = True
-    ) -> tuple[str, list[Note]]:
+    def sending(self) -> None:
+        """The model is being sent every note delivered so far: call it
+        as each model request goes out, the first included. None of them
+        counts as :attr:`unsent` any more."""
+        with self._unsent_lock:
+            self._unsent_ids.clear()
+
+    @property
+    def unsent(self) -> frozenset[str]:
+        """The ids of the notes from the person (``principal`` notes)
+        this turn delivered that the model has not been sent yet: they
+        still count as waiting, so a forked call detaches for them and a
+        delegate wait ends, as for a queued one. Delivered since the
+        last :meth:`sending`."""
+        with self._unsent_lock:
+            return frozenset(self._unsent_ids)
+
+    def _attach(self, vision: bool) -> tuple[str, list[Note]]:
         notes = self.collect()
         if not notes or self.inbox is None:
-            return result, []
+            return "", []
         try:
-            rendered = self.inbox.render(notes, vision=vision, marked=marked)
-            return result + rendered, notes
+            return self.inbox.render(notes, vision=vision, marked=False), notes
         except Exception:  # noqa: BLE001 - the tool result wins
             _logger.warning(
                 "%d note(s) could not be rendered for a tool result; they stay "
@@ -553,7 +543,7 @@ class Turn:
                 exc_info=True,
             )
             self.inbox.restore(notes)
-            return result, []
+            return "", []
 
     # -- ending -------------------------------------------------------------------
 

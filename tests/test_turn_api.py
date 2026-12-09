@@ -10,7 +10,7 @@ import pytest
 
 from nontainer import NotSupportedError, Store, TurnInProgress, conversation
 from nontainer.conversation import Index
-from nontainer.inbox import Inbox, split
+from nontainer.inbox import Inbox
 from nontainer.planes import (
     CONVERSATION_INDEX_KEY,
     CONVERSATION_PREFIXES,
@@ -318,7 +318,7 @@ def test_a_run_that_fails_to_store_puts_its_notes_back(ws, monkeypatch):
     inbox = Inbox()
     inbox.put("a correction")
     turn = ws.turn("r1", harness="mine", inbox=inbox)
-    _, notes = turn.deliver("ok")
+    _, notes = turn.deliver()
     assert [n.text for n in notes] == ["a correction"]
 
     _failing_index_writes(ws, monkeypatch)
@@ -334,7 +334,7 @@ def test_a_run_that_fails_to_store_puts_its_notes_back(ws, monkeypatch):
     assert not ws.uncommitted
 
     with ws.turn("r2", inbox=inbox) as turn:
-        _, notes = turn.deliver("ok")
+        _, notes = turn.deliver()
         assert [n.text for n in notes] == ["a correction"]
         turn.complete(body={"said": "two"})
     assert inbox.pending() == [] and inbox.delivered() == []
@@ -417,23 +417,23 @@ def test_a_resume_names_a_run_the_conversation_holds(ws):
 # -- delivery ---------------------------------------------------------------------
 
 
-def test_deliver_appends_what_is_queued_and_says_what_it_delivered(ws):
+def test_deliver_hands_back_what_is_queued_and_says_what_it_delivered(ws):
     inbox = Inbox()
     note = inbox.put("also mention the date")
     with ws.turn("r1", inbox=inbox) as turn:
-        text, notes = turn.deliver("wrote a.txt")
+        text, notes = turn.deliver()
         assert notes == [note]
-        assert text.startswith("wrote a.txt") and "also mention the date" in text
-        assert split(text) == ("wrote a.txt", inbox.render(notes))
+        assert text == inbox.render(notes, marked=False)
+        assert "also mention the date" in text
         assert inbox.pending() == [] and inbox.delivered() == [note]
-        # nothing else queued: the next result goes through untouched
-        assert turn.deliver("wrote b.txt") == ("wrote b.txt", [])
+        # nothing else queued: the next result delivers nothing
+        assert turn.deliver() == ("", [])
     assert inbox.delivered() == []  # the end settles
 
 
 def test_a_turn_without_an_inbox_delivers_nothing(ws):
     with ws.turn("r1") as turn:
-        assert turn.deliver("ok") == ("ok", [])
+        assert turn.deliver() == ("", [])
         assert turn.collect() == []
 
 
@@ -446,22 +446,22 @@ def test_sources_add_their_notes_after_the_queue(ws):
         return [given.deliver_now("from a source", kind="mechanism", label="x")]
 
     with ws.turn("r1", inbox=inbox, sources=[source]) as turn:
-        _, notes = turn.deliver("ok")
+        _, notes = turn.deliver()
     assert [n.text for n in notes] == ["from the person", "from a source"]
     assert inbox.delivered() == []
 
 
-def test_notes_that_cannot_be_attached_wait_for_the_next_result(ws):
+def test_notes_that_cannot_be_rendered_wait_for_the_next_result(ws):
     def broken(note):
         raise RuntimeError("no frame today")
 
     inbox = Inbox(frame=broken)
     note = inbox.put("hold on")
     with ws.turn("r1", inbox=inbox) as turn:
-        assert turn.deliver("ok") == ("ok", [])
+        assert turn.deliver() == ("", [])
         assert inbox.pending() == [note] and inbox.delivered() == []
         inbox.frame = None
-        assert turn.deliver("ok again")[1] == [note]
+        assert turn.deliver()[1] == [note]
 
 
 def test_on_delivered_hears_of_each_delivery(ws):
@@ -469,8 +469,8 @@ def test_on_delivered_hears_of_each_delivery(ws):
     inbox = Inbox(on_delivered=heard.append)
     inbox.put("one")
     with ws.turn("r1", inbox=inbox) as turn:
-        turn.deliver("a")
-        turn.deliver("b")  # nothing to deliver, nothing heard
+        turn.deliver()
+        turn.deliver()  # nothing to deliver, nothing heard
     assert [[n.text for n in notes] for notes in heard] == [["one"]]
 
 
@@ -481,7 +481,7 @@ def test_a_callback_that_raises_costs_only_a_warning(ws, caplog):
     inbox = Inbox(on_delivered=angry)
     inbox.put("still lands")
     with ws.turn("r1", inbox=inbox) as turn:
-        text, notes = turn.deliver("ok")
+        text, notes = turn.deliver()
     assert "still lands" in text and len(notes) == 1
     assert "on_delivered raised" in caplog.text
 
@@ -497,10 +497,10 @@ def test_an_async_callback_is_awaited_by_adeliver_and_discarded_by_deliver(ws, c
     async def go():
         async with ws.turn("r1", inbox=inbox) as turn:
             inbox.put("awaited")
-            text, _ = await turn.adeliver("ok")
+            text, _ = await turn.adeliver()
             assert "awaited" in text
             inbox.put("discarded")
-            text, _ = turn.deliver("ok")
+            text, _ = turn.deliver()
             assert "discarded" in text
 
     asyncio.run(go())
@@ -526,8 +526,8 @@ def test_a_delegates_answer_arrives_as_a_mechanism_note(ws):
         sessions.ask("add them up", name="child")
         assert inbox.wait(timeout=10)
     with ws.turn("r1", inbox=inbox) as turn:
-        text, (note,) = turn.deliver("ok")
-        assert turn.deliver("ok") == ("ok", [])  # taken once
+        text, (note,) = turn.deliver()
+        assert turn.deliver() == ("", [])  # taken once
     assert (note.kind, note.label, note.call) == (
         "mechanism",
         "delegate s.child",
@@ -550,9 +550,9 @@ def test_a_source_that_raises_costs_neither_the_result_nor_the_queue(ws, caplog)
         return [given.deliver_now("from a working source", kind="mechanism")]
 
     with ws.turn("r1", inbox=inbox, sources=[broken, fine]) as turn:
-        text, notes = turn.deliver("ok")
+        text, notes = turn.deliver()
         assert [n.text for n in notes] == ["from the person", "from a working source"]
-        assert text.startswith("ok") and "from the person" in text
+        assert "from the person" in text
         # what the broken source minted waits for the next result
         assert [n.text for n in inbox.pending()] == ["half made"]
         assert queued in inbox.delivered()
@@ -576,7 +576,7 @@ def test_failing_sources_put_their_notes_back_in_source_order(ws, caplog):
 
     sources = [failing("first"), failing("second")]
     with ws.turn("r1", inbox=inbox, sources=sources) as turn:
-        turn.deliver("ok")
+        turn.deliver()
         inbox.put("queued later")
         assert [n.text for n in inbox.pending()] == ["first", "second", "queued later"]
     assert caplog.text.count("delivery source raised") == 2
@@ -597,7 +597,7 @@ def test_a_cancel_during_an_async_callback_puts_the_notes_back(ws):
 
     async def go():
         async with ws.turn("r1", inbox=inbox) as turn:
-            task = asyncio.ensure_future(turn.adeliver("ok"))
+            task = asyncio.ensure_future(turn.adeliver())
             while not reached:
                 await asyncio.sleep(0)
             task.cancel()

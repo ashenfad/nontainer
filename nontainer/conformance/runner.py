@@ -540,7 +540,7 @@ def run(scenario: Scenario, harness: Harness) -> Observed:
 def _table(ws: Workspace, helper: Any) -> Any:
     """The call table a session's calls are recorded on: its ``sessions``
     helper's when it has one, else the one attached to its workspace."""
-    return helper.calls if helper is not None else ws._call_table
+    return helper.calls if helper is not None else ws.call_table
 
 
 def _gated_row(table: Any, name: str) -> Any:
@@ -617,7 +617,7 @@ def _unsay(
     cut."""
     kept = set(run_ids[:after_turn])
     cut = {r for r in run_ids[after_turn:] if r is not None and r not in kept}
-    table = helper.calls if helper is not None else ws._call_table
+    table = helper.calls if helper is not None else ws.call_table
     if cut and table is not None:
         table.cancel(runs=sorted(cut), quiet=True)
 

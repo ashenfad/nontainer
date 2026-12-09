@@ -17,18 +17,16 @@ Toolset(
     python_primer: str | None = None,
     vision: bool = True,                # False: no view_image (test_app's output
                                         # still carries its captures, for the host)
-    inbox: Inbox | None = None,         # where a helper built from a runner
-                                        # puts its answers, and what a
-                                        # detachable call listens to
+    inbox: Inbox | None = None,         # where the person's notes wait: the
+                                        # helper's, else the attached table's,
+                                        # else (when one is needed) ws.inbox()
     calls: "in_place" | "fork" = "in_place",  # fork: terminal, run_python and
                                         # test_app run on a fork, landed when
                                         # they end
-    call_table: CallTable | None = None,  # where terminal, run_python and
-                                        # test_app calls, and sessions waits,
-                                        # are recorded (in memory unless given)
-    detach: bool | float = False,       # True: a forked call comes back as a
-                                        # stand-in once a principal note has
-                                        # waited DETACH_GRACE (1.5) seconds
+    detach: bool | float | None = None, # with fork, unless False: a call comes
+                                        # back as a stand-in once a principal
+                                        # note has waited DETACH_GRACE (1.5)
+                                        # seconds, or the number given
     wait_limit: float | None = WAIT_LIMIT,  # the longest a sessions ask with
                                         # wait=true waits (600 s; None: no limit)
     wakes: bool = False,                # True: a note wakes an idle agent, so
@@ -51,11 +49,12 @@ toolset.sessions_action(action, task="", name="", paths=None, inherit="",
                                         # cancelled: as test_app's, for a wait
 toolset.lock                            # the fence every call takes (not sessions)
 toolset.split, toolset.sessions         # run_python on its own? the delegation helper
-toolset.call_table                      # the calls it ran (ws-ps reads it)
+toolset.call_table                      # the table attached to ws: the helper's,
+                                        # else one already attached
+                                        # (store.calls(session).attach(ws)),
+                                        # else one in memory (ws-ps reads it)
 toolset.detach, toolset.inbox           # the grace window (None: never), the inbox
 toolset.wait_limit, toolset.wakes       # the longest a sessions wait lasts; wakes
-toolset.unread(notes)                   # notes delivered, not yet sent to the model
-toolset.read()                          # a model request is going out: all sent
 
 @dataclass(frozen=True)
 class Tool:
@@ -162,7 +161,7 @@ Landing(commit, held, reason, conflicts, killed)
 **The call table and `ws-ps`** (`nontainer.calltable`). Every
 `terminal`, `run_python` and `test_app` call the toolset runs, and
 every run of a delegate ([sessions](../sessions.md#the-call-table)), is
-a row in its `call_table`: `t1`, `t2` and on, the tool, the first line of the
+a row in the table attached to the workspace (`toolset.call_table`): `t1`, `t2` and on, the tool, the first line of the
 command (a `test_app` run's is a line naming its actions, `click #add,
 screenshot`), when it started and ended, what became of it, and the result
 the agent read. The workspace's `ws-ps` verb reads it, and a host's stop
@@ -250,8 +249,8 @@ workspace's runtime stops it as before. An embedder's own `apps` (one
 that forwards runs to a worker) can't be pointed at a fork, so its runs
 go in place, still rows in the table.
 
-**Detaching a call** (`detach=`). With `detach` set (it needs
-`calls="fork"` and an `inbox`), a `terminal`, `run_python` or
+**Detaching a call** (`detach=`). With `calls="fork"`, unless
+`detach=False` (it needs an inbox, the session's by default), a `terminal`, `run_python` or
 `test_app` call that runs on a fork runs on a thread of its own while
 the toolset listens to the inbox. Once a `principal` note (the person the agent works for) has
 waited the grace window, the call comes back as a stand-in:
@@ -304,10 +303,10 @@ so the agent answers the person at once instead of after the call.
 - Calls of one round run one after another, and the model reads a
   note delivered with the first only once the last ends. So a delivered
   `principal` note counts as waiting until the model is sent it: the
-  adapter calls `toolset.unread(notes)` as it delivers and
-  `toolset.read()` before each model request (the agno toolkit does
-  both), and the round's next call detaches as it would for a queued
-  note.
+  turn counts what `turn.deliver()` hands back until `turn.sending()`,
+  which the loop calls before each model request (the agno toolkit
+  does both on the open turn), and the round's next call detaches as it
+  would for a queued note.
 - **Telling the agent to end its turn** (`wakes=True`). Told only that
   a result arrives later, models sleep or poll for it. For a harness
   that starts a turn when a note lands while the agent is idle
@@ -460,9 +459,8 @@ WorkspaceTools(
     vision: bool = True,                # False: no view_image; test_app
                                         # returns its text alone
     calls: "in_place" | "fork" = "in_place",  # see the toolset's forked calls
-    call_table: CallTable | None = None,
-    detach: bool | float = False,       # see the toolset's detaching calls;
-                                        # listens to tk.inbox
+    detach: bool | float | None = None, # see the toolset's detaching calls (on
+                                        # with fork); listens to tk.inbox
     wakes: bool = False,                # see the toolset's wakes
     **toolkit_kwargs,
 )
@@ -501,7 +499,8 @@ results (`tk.inbox`, bound with `tool_hooks=[tk.deliver]`) — is in
 for adding a message after a round, so the delivery hook puts the notes
 on the tool result, marked, and the model moves them as each request
 goes out: `tk.begin_turn` hands the agent's model to
-`move_notes_apart(model, on_request=toolset.read)`, which gives it a
+`move_notes_apart(model, on_request=...)` (which tells the open turn,
+`turn.sending()`), which gives it a
 subclass of its own class whose `invoke`, `ainvoke`, `invoke_stream`
 and `ainvoke_stream` pass the request's messages through
 `notes_apart(messages)`. Each tool result loses its block, and the
