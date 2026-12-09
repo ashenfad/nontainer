@@ -254,6 +254,52 @@ workspace's runtime stops it as before. An embedder's own `apps` (one
 that forwards runs to a worker) can't be pointed at a fork, so its runs
 go in place, still rows in the table.
 
+**A call your own loop runs** (`table.start`). A harness's own tool,
+or a coordinator applying what an external worker returned, records
+its call with `table.start` and runs it with `run_forked(live=)`, so a
+kill and the land agree on which came first. The change is staged on
+the call's scratch session, and reaches the workspace only through the
+land, which follows the claim: the compare-and-swap that checks the
+row for a kill request and marks it landing.
+
+```python
+live = table.start("worker", "apply the worker's files",
+                   scope=scope, run=run, on_kill=worker.cancel)
+
+def apply(scratch):
+    if live.killed:                       # stopped before it was handed on
+        return None
+    result = worker.run(...)              # blocks on the worker
+    validate(result)                      # raise, and nothing lands
+    for path, text in result.files.items():
+        scratch.files.write(path, text)   # staged: the workspace doesn't see it yet
+    return result
+
+try:
+    result, landing = run_forked(ws, "worker", apply, live=live)
+except Exception as e:
+    live.finish("failed", output=f"{type(e).__name__}: {e}", error=True)
+    raise
+state = "killed" if live.killed else "held" if landing.held else "done"
+live.finish(state, output="...", commit=landing.commit, held=landing.held)
+```
+
+- A kill before the claim wins: the change is dropped with the scratch
+  session (`landing.killed`), and `kill()` returns `True`. Once the
+  claim is made, `kill()` returns `False`, too late, and `table.wait(id)`
+  returns the row as `finish` records it: `done`, with the commit the
+  change landed as. On a shared table (`store.calls(session)`) both are
+  changes to the store, so this holds between processes.
+- A kill interrupts the scratch session's runtime, which doesn't reach
+  host code waiting on a worker. `on_kill` does: the first kill calls
+  it once, on the thread that kills (the table's watcher, for another
+  table's request), and it hands the stop on without waiting for the
+  call to end. A hook that raises is logged; the kill stands.
+- A coordinator that dies after the claim leaves the row to be found
+  lost, still marked landing: the agent is told the change may have
+  landed, and the commit tagged `{"tool": "worker"}` says whether it
+  did.
+
 **Detaching a call** (`detach=`). With `calls="fork"`, unless
 `detach=False` (it needs an inbox, the session's by default, and by
 default one the attached table tells too, since an unsay takes a
@@ -388,10 +434,11 @@ table.pin(name, *, pinned=True) -> Child   # spare its branch from the sweep;
                                         # BranchExpired once swept
 
 # for harness and library code
-table.start(tool, command, *, fork=None, scope=None, run=None) -> LiveCall
-                                        # record a call your own loop runs: run it
+table.start(tool, command, *, fork=None, scope=None, run=None,
+            on_kill=None) -> LiveCall   # record a call your own loop runs: run it
                                         # with run_in_place / run_forked (live=),
-                                        # then live.finish(state, ...)
+                                        # then live.finish(state, ...); on_kill
+                                        # stops what an interrupt doesn't reach
 table.inbox -> Inbox | None
 table.lapsed(call, now=None) -> bool    # another table's lease on it went orphan_after
 # rows a runner keeps itself (Sessions, for a delegate's runs):

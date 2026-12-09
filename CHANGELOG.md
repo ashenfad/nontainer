@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+- **`CallTable.start(..., on_kill=)` hands a kill to what the call waits on**, such as an external worker an interrupt of its runtime can't reach; `docs/api/adapters.md` shows a coordinator applying a worker's result so that a kill and the land agree on which came first.
+
+### Changed
+- **A kill hook that raises is logged, and the kill stands**: before, the error went to whoever killed, or went unseen when the kill came from another table's request.
+
 ## 0.22.0 - 2026-12-08
 
 ### Added

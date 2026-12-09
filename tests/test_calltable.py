@@ -764,6 +764,104 @@ def test_leases_are_renewed_on_the_beat_whatever_the_polling(store):
         live.finish("done")
 
 
+# -- a hook for what an interrupt doesn't reach --------------------------------
+
+
+def test_a_kill_hands_the_stop_to_the_calls_hook_once():
+    table = CallTable()
+    stops = []
+    live = table.start("worker", "apply", on_kill=lambda: stops.append(live.id))
+    assert table.kill(live.id) and table.kill(live.id)
+    assert stops == [live.id] and live.killed
+    live.finish("killed")
+    assert not table.kill(live.id) and stops == [live.id]
+
+
+def test_another_tables_kill_reaches_a_worker_the_call_waits_on(store, ws):
+    """A worker in another process is past the scratch session's
+    runtime: the hook is what tells it to stop, and the change it was
+    staging lands nothing."""
+    owner = store.calls("s", poll_every=0.05)
+    owner.attach(ws)
+    other = store.calls("s", poll_every=0.05)
+    stopped, waiting = threading.Event(), threading.Event()
+    live = owner.start("worker", "apply the worker's files", on_kill=stopped.set)
+
+    def apply(scratch):
+        scratch.files.write("/workspace/w.txt", "staged")
+        waiting.set()
+        return stopped.wait(10)  # a stand-in for waiting on the worker
+
+    started = time.monotonic()
+    thread, box = _in_background(lambda: run_forked(ws, "worker", apply, live=live))
+    assert waiting.wait(10)
+    assert other.kill(live.id)
+    thread.join(timeout=10)
+    assert not thread.is_alive() and time.monotonic() - started < 5
+    told, landing = box["out"]
+    assert told and landing.killed and live.killed
+    live.finish("killed")
+    assert other.wait(live.id, 5).state == "killed"
+    assert not ws.files.exists("/workspace/w.txt")
+
+
+def test_a_kill_after_the_landing_is_claimed_reaches_no_hook(ws):
+    table = CallTable()
+    stops = []
+    live = table.start("worker", "apply", on_kill=lambda: stops.append(1))
+    _, landing = run_forked(
+        ws, "worker", lambda f: f.files.write("/workspace/w.txt", "x"), live=live
+    )
+    assert landing.landed and landing.commit is not None
+    assert not table.kill(live.id)  # too late: the change landed
+    live.finish("done", commit=landing.commit)
+    assert stops == [] and table.get(live.id).state == "done"
+    assert ws.files.exists("/workspace/w.txt")
+
+
+def test_cancelling_a_turn_hands_the_stop_to_its_calls_hooks():
+    table = CallTable()
+    stops = []
+    live = table.start(
+        "worker", "apply", scope="turn-a", run="r1", on_kill=lambda: stops.append(1)
+    )
+    assert table.cancel(scopes=["turn-a"]) == [live.id]
+    assert stops == [1] and live.killed
+    live.finish("killed")
+
+
+def test_a_hook_that_raises_still_kills_the_call(caplog):
+    table = CallTable()
+
+    def broken():
+        raise RuntimeError("the worker is unreachable")
+
+    live = table.start("worker", "apply", on_kill=broken)
+    with caplog.at_level("WARNING", logger="nontainer.calltable"):
+        assert table.kill(live.id)
+    assert live.killed and "unreachable" in caplog.text
+    assert live._decide() == "drop"
+    live.finish("killed")
+
+
+def test_a_call_with_a_hook_is_interrupted_until_it_ends(ws):
+    """The hook is besides the interrupt, not instead of it: a call
+    killed before its code reaches the sandbox is still stopped."""
+    table = CallTable(poll_every=0.05)
+    stops = []
+    live = table.start("run_python", "loop", on_kill=lambda: stops.append(1))
+    assert table.kill(live.id)
+    thread, box = _in_background(
+        lambda: run_forked(ws, "run_python", lambda f: f.run_python(LOOP), live=live)
+    )
+    thread.join(timeout=10)
+    assert not thread.is_alive()
+    _, landing = box["out"]
+    assert landing.killed and stops == [1]
+    live.finish("killed")
+    assert not ws.files.exists("/workspace/k.txt")
+
+
 # -- scopes and cancel ---------------------------------------------------------
 
 

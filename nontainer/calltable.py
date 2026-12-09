@@ -546,13 +546,18 @@ class LiveCall:
         fork: str | None,
         *,
         on_kill: Callable[[], None] | None = None,
+        adopted: bool = False,
     ) -> None:
         self._table = table
         self.id = call_id
         self.fork = fork
-        #: What stops a call that runs in no runtime of the table's (a
-        #: delegate's run): called once, by the first kill.
+        #: What stops the call's work beyond the runtime it is bound to
+        #: (a delegate's run, an external worker): called once, by the
+        #: first kill.
         self._on_kill = on_kill
+        #: Run by its own runner (a delegate's run): never bound to a
+        #: runtime of the table's, so nothing is interrupted again.
+        self._adopted = adopted
         self._runtime: Runtime | None = None
         self._killed = False
         self._landing = False
@@ -596,14 +601,18 @@ class LiveCall:
             # next call between this check and the interrupt.
             if self._runtime is not None:
                 self._runtime.interrupt()
-        if self._on_kill is not None:
+        if first and self._on_kill is not None:
             # Outside the lock: what stops the call may wait on it.
-            if first:
+            try:
                 self._on_kill()
-            return True
-        # A call not yet in its sandbox is not touched by an interrupt:
-        # the table keeps interrupting until the call ends.
-        self._table._watch()
+            except Exception:  # noqa: BLE001 - the kill stands all the same
+                _logger.warning(
+                    "calltable: stopping call %s's work failed", self.id, exc_info=True
+                )
+        if not self._adopted:
+            # A call not yet in its sandbox is not touched by an
+            # interrupt: the table keeps interrupting until the call ends.
+            self._table._watch()
         return True
 
     def _interrupt_again(self) -> None:
@@ -788,12 +797,22 @@ class CallTable:
         fork: str | None = None,
         scope: str | None = None,
         run: str | None = None,
+        on_kill: Callable[[], None] | None = None,
     ) -> LiveCall:
         """Record a call starting: ``tool`` runs ``command`` (summarized
         with :func:`summarize`), on scratch session ``fork`` when it runs
         on one, in turn attempt ``scope`` of run ``run`` when a turn
         started it. Returns the live handle the loop running it binds,
         finishes, and (for a forked call) asks whether its change lands.
+
+        ``on_kill`` stops what an interrupt of the call's runtime does
+        not reach, such as a worker in another process the call waits
+        on. The first kill calls it once, on the thread that kills: the
+        table's watcher for a request from another table, and this
+        method, before it returns, for a stop that came while the row
+        went in. It hands the stop on and returns, without waiting for
+        the call to end. A call killed before it hands its work on
+        (``live.killed``) should not hand it on.
 
         Refused with :class:`~nontainer.ScopeClosed` when :meth:`cancel`
         closed ``scope``: the turn was stopped, and the call runs
@@ -821,7 +840,7 @@ class CallTable:
 
         call_id, owed, left = self._records.change(add)
         self._retire_asks(left)
-        live = LiveCall(self, call_id, fork)
+        live = LiveCall(self, call_id, fork, on_kill=on_kill)
         with self._lock:
             self._live[call_id] = live
             bound = self._bound.get(scope) if scope is not None else None
@@ -920,7 +939,7 @@ class CallTable:
         lease while it runs and hands a kill to ``on_kill``. The runner
         records the end in its own row change, then calls
         :meth:`LiveCall.forget`."""
-        live = LiveCall(self, call_id, None, on_kill=on_kill)
+        live = LiveCall(self, call_id, None, on_kill=on_kill, adopted=True)
         with self._lock:
             self._live[call_id] = live
         if self.shared:
