@@ -60,7 +60,7 @@ def test_settle_forgets_delivered_notes():
     box.drain()
     box.settle()
     assert box.delivered() == []
-    assert box.requeue() == 0
+    assert box._requeue() == 0
     assert box.pending() == []
 
 
@@ -71,18 +71,9 @@ def test_requeue_puts_delivered_notes_ahead_of_newer_ones():
     box.put("early")
     box.drain()
     box.put("late")
-    assert box.requeue() == 1
+    assert box._requeue() == 1
     assert [n.text for n in box.pending()] == ["early", "late"]
     assert box.delivered() == []
-
-
-def test_deliver_now_skips_the_queue_but_not_requeue():
-    box = Inbox()
-    note = box.deliver_now("answer", kind="mechanism", label="delegate otter")
-    assert box.pending() == []
-    assert [n.id for n in box.delivered()] == [note.id]
-    assert box.requeue() == 1
-    assert [n.text for n in box.pending()] == ["answer"]
 
 
 def test_render_frames_the_principal_and_the_mechanism_differently():

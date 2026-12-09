@@ -437,20 +437,6 @@ def test_a_turn_without_an_inbox_delivers_nothing(ws):
         assert turn.collect() == []
 
 
-def test_sources_add_their_notes_after_the_queue(ws):
-    inbox = Inbox()
-    inbox.put("from the person")
-
-    def source(given):
-        assert given is inbox
-        return [given.deliver_now("from a source", kind="mechanism", label="x")]
-
-    with ws.turn("r1", inbox=inbox, sources=[source]) as turn:
-        _, notes = turn.deliver()
-    assert [n.text for n in notes] == ["from the person", "from a source"]
-    assert inbox.delivered() == []
-
-
 def test_notes_that_cannot_be_rendered_wait_for_the_next_result(ws):
     def broken(note):
         raise RuntimeError("no frame today")
@@ -460,7 +446,7 @@ def test_notes_that_cannot_be_rendered_wait_for_the_next_result(ws):
     with ws.turn("r1", inbox=inbox) as turn:
         assert turn.deliver() == ("", [])
         assert inbox.pending() == [note] and inbox.delivered() == []
-        inbox.frame = None
+        inbox._frame = None
         assert turn.deliver()[1] == [note]
 
 
@@ -536,50 +522,6 @@ def test_a_delegates_answer_arrives_as_a_mechanism_note(ws):
     assert note.answer.text == "the totals add up"
     assert "the totals add up" in text and "delegation mechanism" in text
     assert inbox.delivered() == []
-
-
-def test_a_source_that_raises_costs_neither_the_result_nor_the_queue(ws, caplog):
-    inbox = Inbox()
-    queued = inbox.put("from the person")
-
-    def broken(given):
-        given.deliver_now("half made", kind="mechanism")
-        raise RuntimeError("the source broke")
-
-    def fine(given):
-        return [given.deliver_now("from a working source", kind="mechanism")]
-
-    with ws.turn("r1", inbox=inbox, sources=[broken, fine]) as turn:
-        text, notes = turn.deliver()
-        assert [n.text for n in notes] == ["from the person", "from a working source"]
-        assert "from the person" in text
-        # what the broken source minted waits for the next result
-        assert [n.text for n in inbox.pending()] == ["half made"]
-        assert queued in inbox.delivered()
-    assert "delivery source raised" in caplog.text
-    assert [n.text for n in inbox.pending()] == ["half made"]
-
-
-def test_failing_sources_put_their_notes_back_in_source_order(ws, caplog):
-    """Each failing source's notes go back once, in the order of their
-    sources and ahead of anything queued after: restored one source at
-    a time, the second source's notes jumped ahead of the first's
-    (#243)."""
-    inbox = Inbox()
-
-    def failing(text):
-        def source(given):
-            given.deliver_now(text, kind="mechanism")
-            raise RuntimeError(f"{text} broke")
-
-        return source
-
-    sources = [failing("first"), failing("second")]
-    with ws.turn("r1", inbox=inbox, sources=sources) as turn:
-        turn.deliver()
-        inbox.put("queued later")
-        assert [n.text for n in inbox.pending()] == ["first", "second", "queued later"]
-    assert caplog.text.count("delivery source raised") == 2
 
 
 def test_a_cancel_during_an_async_callback_puts_the_notes_back(ws):

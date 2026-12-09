@@ -533,8 +533,8 @@ class LiveCall:
     end is recorded.
 
     The loop running the call hands it the runtime the call executes in
-    (:meth:`bind`), so a kill can interrupt it, and records how it ended
-    (:meth:`finish`). A forked call asks :meth:`decide` whether its
+    (:meth:`_bind`), so a kill can interrupt it, and records how it ended
+    (:meth:`finish`). A forked call asks :meth:`_decide` whether its
     change lands before landing it.
     """
 
@@ -546,7 +546,7 @@ class LiveCall:
         *,
         on_kill: Callable[[], None] | None = None,
     ) -> None:
-        self.table = table
+        self._table = table
         self.id = call_id
         self.fork = fork
         #: What stops a call that runs in no runtime of the table's (a
@@ -564,11 +564,7 @@ class LiveCall:
         """Whether a kill reached this call."""
         return self._killed
 
-    @property
-    def done(self) -> bool:
-        return self._done.is_set()
-
-    def bind(self, runtime: Runtime) -> None:
+    def _bind(self, runtime: Runtime) -> None:
         """The runtime the call executes in: what a kill interrupts. A
         kill that came first interrupts it at once."""
         with self._lock:
@@ -576,7 +572,7 @@ class LiveCall:
             if self._killed:
                 runtime.interrupt()
 
-    def release(self) -> None:
+    def _release(self) -> None:
         """The call's work has returned on a runtime other calls run on
         (a call run in place): nothing interrupts that runtime for this
         call from now on, since the next call may already be running
@@ -586,7 +582,7 @@ class LiveCall:
             self._released = True
             self._runtime = None
 
-    def kill(self) -> bool:
+    def _kill(self) -> bool:
         """Stop the call: interrupt it, and see that a forked one lands
         nothing. False once it has ended, begun to land, or let go of a
         runtime it shared."""
@@ -606,7 +602,7 @@ class LiveCall:
             return True
         # A call not yet in its sandbox is not touched by an interrupt:
         # the table keeps interrupting until the call ends.
-        self.table._watch()
+        self._table._watch()
         return True
 
     def _interrupt_again(self) -> None:
@@ -615,7 +611,7 @@ class LiveCall:
             if self._killed and not self._done.is_set() and self._runtime is not None:
                 self._runtime.interrupt()
 
-    def decide(self) -> Verdict:
+    def _decide(self) -> Verdict:
         """At the end of a forked call: ``"land"`` its change, ``"drop"``
         it (the call was killed), or ``"hold"`` it on its scratch session
         (its row was found lost, or no longer names this table). Once
@@ -624,22 +620,22 @@ class LiveCall:
             if self._killed:
                 return "drop"
             self._landing = True
-        verdict = self.table._verdict(self.id)
+        verdict = self._table._verdict(self.id)
         if verdict == "drop":
             with self._lock:
                 self._killed = True
         return verdict
 
-    def moved(self, fork: str) -> None:
+    def _moved(self, fork: str) -> None:
         """The call runs on scratch session ``fork``, not the one it was
         started with: the name was taken when the session was made."""
         self.fork = fork
-        self.table._set_fork(self.id, fork)
+        self._table._set_fork(self.id, fork)
 
     def mark_detached(self) -> None:
         """The call came back to the agent as a stand-in and runs on: its
         row says so from now on, not only once it ends."""
-        self.table._set_detached(self.id)
+        self._table._set_detached(self.id)
 
     def finish(
         self,
@@ -660,7 +656,7 @@ class LiveCall:
         too; ``noted`` says whether that put went in. Nothing is
         recorded over a row another table has marked lost."""
         try:
-            self.table._finish(
+            self._table._finish(
                 self,
                 state,
                 output=output,
@@ -672,9 +668,9 @@ class LiveCall:
             )
         finally:
             self._done.set()
-            self.table._forget(self.id)
+            self._table._forget(self.id)
 
-    def wait(self, timeout: float | None = None) -> bool:
+    def _wait(self, timeout: float | None = None) -> bool:
         """Wait for :meth:`finish`; whether it came within ``timeout``."""
         return self._done.wait(timeout)
 
@@ -684,7 +680,7 @@ class LiveCall:
         wake its waiters, and let the table forget it, which ends its
         lease."""
         self._done.set()
-        self.table._forget(self.id)
+        self._table._forget(self.id)
 
 
 class CallTable:
@@ -766,12 +762,6 @@ class CallTable:
         """The inbox the table tells the agent in, if it has one."""
         return self._inbox
 
-    @property
-    def orphan_after(self) -> float:
-        """How long a running call's lease lasts without a beat, in
-        seconds."""
-        return self._orphan_after
-
     def attach(self, ws: Workspace) -> None:
         """Make this the table ``ws``'s ``ws-ps`` verb reads, registering
         the verb where the executor runs or ferries commands. The verb
@@ -836,7 +826,7 @@ class CallTable:
             # A kill or cancel between the row and the handle found no
             # handle to stop, and left its request in the row.
             if row.kill_requested:
-                live.kill()
+                live._kill()
             # A run named while the row went in: the naming missed the
             # row, or this missed the naming; whichever came second
             # names it.
@@ -1033,14 +1023,6 @@ class CallTable:
         """Every delegate's child the table records, by name. A read."""
         return dict(self._records.rows().children)
 
-    def child(self, name: str) -> Child:
-        """Child ``name``'s record; ``KeyError`` for one the table has no
-        record of. A read."""
-        children = self._records.rows().children
-        if name not in children:
-            raise KeyError(f"no delegate {name!r} is recorded here")
-        return children[name]
-
     def pin(self, name: str, *, pinned: bool = True) -> Child:
         """Spare child ``name``'s branch from the sweep until it is
         un-pinned (``pinned=False``); returns its record. Either way the
@@ -1083,7 +1065,7 @@ class CallTable:
         with self._lock:
             live = self._live.get(call_id)
         if live is not None:
-            if not live.kill():
+            if not live._kill():
                 return False
             if self.shared:
                 self._request_kill(call_id)
@@ -1179,7 +1161,7 @@ class CallTable:
             with self._lock:
                 live = self._live.get(call_id)
             # Another table's call: the request in the row is its stop.
-            if live is None or live.kill():
+            if live is None or live._kill():
                 stopped.append(call_id)
         if quiet:
             self._withdraw(picked)
@@ -1233,7 +1215,7 @@ class CallTable:
         with self._lock:
             live = self._live.get(call_id)
         if live is not None and not self.shared:
-            live.wait(timeout)
+            live._wait(timeout)
             return self.get(call_id)
         deadline = None if timeout is None else time.monotonic() + timeout
         if live is not None:
@@ -1242,7 +1224,7 @@ class CallTable:
             while True:
                 left = None if deadline is None else deadline - time.monotonic()
                 nap = self._poll_every if left is None else min(left, self._poll_every)
-                if live.wait(max(nap, 0.0)):
+                if live._wait(max(nap, 0.0)):
                     return self.get(call_id)
                 call = self.get(call_id)
                 if not call.running:
@@ -1299,8 +1281,8 @@ class CallTable:
         A child is marked expired before its branch is deleted, in one
         change, so no run starts on a branch about to go: a run starting
         meanwhile is found in flight and spares it. Its answers' notes
-        are then taken back together (:meth:`Inbox.withdraw_all
-        <nontainer.inbox.Inbox.withdraw_all>`), unless a turn has begun
+        are then taken back together (:meth:`Inbox._withdraw_all
+        <nontainer.inbox.Inbox._withdraw_all>`), unless a turn has begun
         reading one, which spares it too. A child whose run the agent
         has yet to be told of waits for the telling. A branch already
         gone counts as swept. A delete that fails takes back the expiry
@@ -1394,7 +1376,7 @@ class CallTable:
         try:
             for name in names:
                 ids = [note_id(r.id, r.owner) for r in rows.runs(name)]
-                if self._inbox is None or self._inbox.withdraw_all(ids):
+                if self._inbox is None or self._inbox._withdraw_all(ids):
                     doomed.append(name)
                 else:
                     reading.append(name)
@@ -1675,7 +1657,7 @@ class CallTable:
             for call in live:
                 row = rows.get(call.id)
                 if row is not None and row.kill_requested and not call.killed:
-                    call.kill()
+                    call._kill()
             if now - self._beaten >= self._beat_every:
                 self._renew(now)
                 self._beaten = now

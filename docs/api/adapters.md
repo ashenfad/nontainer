@@ -378,10 +378,16 @@ table.sweep(*, idle, spare=(), min_age=3600) -> list[str]
                                         # delete held and lost calls' sessions and
                                         # idle, unpinned delegates' branches
 table.attach(ws)                        # the table ws's ws-ps reads (the toolset does this)
+table.children() -> dict[str, Child]    # every delegate's child, by name; a read
+table.pin(name, *, pinned=True) -> Child   # spare its branch from the sweep;
+                                        # BranchExpired once swept
+
+# for harness and library code
 table.start(tool, command, *, fork=None, scope=None, run=None) -> LiveCall
-                                        # record a call your own
-                                        # loop runs: live.bind(runtime), live.finish(state, ...)
-table.inbox -> Inbox | None; table.orphan_after -> float
+                                        # record a call your own loop runs: run it
+                                        # with run_in_place / run_forked (live=),
+                                        # then live.finish(state, ...)
+table.inbox -> Inbox | None
 table.lapsed(call, now=None) -> bool    # another table's lease on it went orphan_after
 # rows a runner keeps itself (Sessions, for a delegate's runs):
 table.records -> CallStore              # rows(), outputs(ids), change(decide)
@@ -389,10 +395,6 @@ table.trim(rows) -> set[str]            # in a change: forget calls past keep
 table.adopt(call_id, on_kill) -> LiveCall   # renew a row's lease, hand a kill on;
                                         # live.forget() once a change records its end
 table.tell(ids=None) -> int             # put the notes owed, as reconcile does
-table.children() -> dict[str, Child]    # every delegate's child, by name; a read
-table.child(name) -> Child              # KeyError: no record of it
-table.pin(name, *, pinned=True) -> Child   # spare its branch from the sweep;
-                                        # BranchExpired once swept
 
 @dataclass(frozen=True)
 class Call:

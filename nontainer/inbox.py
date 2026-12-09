@@ -569,8 +569,8 @@ class Inbox:
 
     Thread-safe by construction: :meth:`put` and :meth:`withdraw` are
     called from whatever thread took the message (a web handler, a
-    timer) while :meth:`drain` runs on the agent's thread. An inbox
-    made with :meth:`shared` is safe across processes and hosts as
+    timer) while :meth:`drain` runs on the agent's thread. An inbox on
+    a :class:`KvInboxStore` is safe across processes and hosts as
     well: every process that opens one by the same name on the same
     store sees the same notes, and every change is atomic.
 
@@ -578,32 +578,32 @@ class Inbox:
     yet seen. **Delivered** is appended to a tool result the model has
     now read, but belonging to an attempt that may yet be thrown away.
     **Settled** is done — the turn that carried the note completed, so
-    nothing will redeliver it. :meth:`settle` and :meth:`requeue` are
-    the two ways out of the middle state, and the adapter binds them to
-    the run's own boundaries. A pending note can also end
+    nothing will redeliver it. Settling and putting back are the two
+    ways out of the middle state, and the adapter binds them to the
+    run's own boundaries. A pending note can also end
     **withdrawn**, taken back unread (:meth:`withdraw`, :meth:`retire`),
     which is how a reader tells "nobody read it" from "read and done".
 
     A delivery belongs to an **attempt**: one try at a turn. Each inbox
-    object has a current one (:attr:`attempt`), which :meth:`drain`,
-    :meth:`deliver_now`, :meth:`settle` and :meth:`requeue` act on
-    unless told another, so a caller that never names one sees a single
-    queue. :meth:`begin` puts back what the current attempt delivered
-    and starts another, for a retry that threw the attempt away; every
-    process sharing an inbox has attempts of its own, so one process's
-    requeue never takes back another's delivery. :meth:`claim` takes
-    what is pending into a fresh attempt without touching the current
-    one: the host's half of a race with a tool result, where each note
-    goes to exactly one of them.
+    object has a current one, which :meth:`drain`, :meth:`settle` and
+    :meth:`delivered` act on unless told another, so a caller that
+    never names one sees a single queue. :meth:`begin` puts back what
+    the current attempt delivered and starts another, for a retry that
+    threw the attempt away; every process sharing an inbox has attempts
+    of its own, so one process's retry never takes back another's
+    delivery. :meth:`nontainer.wake.Wake.take` takes what is pending
+    into a fresh attempt without touching the current one: the host's
+    half of a race with a tool result, where each note goes to exactly
+    one of them.
 
     **Leases.** A turn can die with notes delivered under its attempt:
-    its process crashed, and nothing will settle or requeue them. So an
+    its process crashed, and nothing will settle them or put them back. So an
     inbox object holds the attempts it delivers under, and on a shared
     store renews them every ``beat_every`` seconds while it does. A
     delivery whose attempt nobody renewed for ``orphan_after`` seconds is
-    abandoned, and :meth:`recover` puts it back where it stood in the
-    queue; on a shared store :meth:`drain`, :meth:`claim` and
-    :meth:`pending` do that themselves. A note is then delivered again
+    abandoned, and on a shared store the next :meth:`drain`,
+    :meth:`pending` or ``Wake.take`` puts it back where it stood in the
+    queue first. A note is then delivered again
     rather than lost, even if the dead turn's model had read it.
 
     The heartbeat proves the process is alive, not that the turn is
@@ -645,13 +645,13 @@ class Inbox:
             )
         if max_hold is not None and max_hold <= 0:
             raise ValueError(f"max_hold must be positive, or None: {max_hold}")
-        self.frame = frame
+        self._frame = frame
         self.on_delivered = on_delivered
-        self.settled_ttl = settled_ttl
+        self._settled_ttl = settled_ttl
         self.store: InboxStore = store if store is not None else MemoryInboxStore()
-        self.beat_every = beat_every
-        self.orphan_after = orphan_after
-        self.max_hold = max_hold
+        self._beat_every = beat_every
+        self._orphan_after = orphan_after
+        self._max_hold = max_hold
         self._attempt = _mint("a")
         self._async_callback_warned = False
         #: The attempts this object has delivered under and not yet
@@ -668,48 +668,10 @@ class Inbox:
         self._beating = False
         self._beat_lock = threading.Lock()
 
-    @classmethod
-    def shared(
-        cls,
-        kv: Any,
-        name: str,
-        *,
-        frame: "Callable[[Note], str] | None" = None,
-        on_delivered: "Callable[[list[Note]], Any] | None" = None,
-        settled_ttl: float = SETTLED_TTL,
-        beat_every: float = BEAT_EVERY,
-        orphan_after: float = ORPHAN_AFTER,
-        max_hold: "float | None" = MAX_HOLD,
-    ) -> Inbox:
-        """The inbox ``name`` in ``kv``, a kvgit key-value store (its
-        ``Disk`` keeps it in SQLite, its ``Postgres`` in PostgreSQL):
-        ``Inbox(store=KvInboxStore(kv, name))``.
-
-        Every process that opens the same name on the same store shares
-        it: a note one puts, another drains, and its state outlives
-        them all. ``store.inbox(session)`` and ``ws.inbox()`` open a
-        session's own, under the session's name.
-        """
-        return cls(
-            frame=frame,
-            on_delivered=on_delivered,
-            settled_ttl=settled_ttl,
-            store=KvInboxStore(kv, name),
-            beat_every=beat_every,
-            orphan_after=orphan_after,
-            max_hold=max_hold,
-        )
-
     @property
     def name(self) -> str | None:
         """The store's name for this inbox, when it has one."""
         return getattr(self.store, "name", None)
-
-    @property
-    def attempt(self) -> str:
-        """This object's current attempt: what a delivery belongs to
-        when the call names none."""
-        return self._attempt
 
     def __repr__(self) -> str:
         rows = self.store.rows()
@@ -726,7 +688,7 @@ class Inbox:
         settles, a producer's id once it has been settled for
         ``settled_ttl``. Forgetting runs before the decision as well as
         after it, so an id past its window reads as new."""
-        ttl = self.settled_ttl
+        ttl = self._settled_ttl
 
         def forget(rows: list[InboxRow], removed: set[str]) -> None:
             now = time.time()
@@ -833,7 +795,7 @@ class Inbox:
         store, an abandoned delivery is recovered first, so it counts."""
         rows = self.store.rows()
         if self.store.shared and self._abandoned(rows, time.time()):
-            self.recover()
+            self._recover()
             rows = self.store.rows()
         return self._notes(r for r in rows if r.state == _PENDING)
 
@@ -924,7 +886,7 @@ class Inbox:
 
         return self._change(decide)
 
-    def withdraw_all(self, ids: "Iterable[str]") -> bool:
+    def _withdraw_all(self, ids: "Iterable[str]") -> bool:
         """Take back these notes together, unless one is on its way to
         the model: ``True`` when none is, and each pending one ends
         ``withdrawn``; ``False`` when one is delivered, and nothing
@@ -956,7 +918,7 @@ class Inbox:
         A pending note ends ``withdrawn``, since nobody read it; a
         delivered one ends ``settled``, since someone did. One already
         done stays as it is. Either way the note is finished for good:
-        no :meth:`recover`, :meth:`requeue` or drain brings it back,
+        no drain, retry or lapsed lease brings it back,
         which is what a producer needs when the reader it meant the note
         for is gone and another may yet come along. The state before
         says whether the note was read. An id the inbox does not hold is
@@ -1033,7 +995,7 @@ class Inbox:
             self._hold(to)
         return taken
 
-    def claim(self, ids: "Iterable[str] | None" = None) -> "tuple[str, list[Note]]":
+    def _claim(self, ids: "Iterable[str] | None" = None) -> "tuple[str, list[Note]]":
         """Take every pending note into a fresh attempt; returns that
         attempt and the notes.
 
@@ -1043,7 +1005,7 @@ class Inbox:
         of the two. The current attempt is untouched: the host makes the
         claimed one current with :meth:`begin` when its turn starts, so
         that turn's end settles them, or hands them back with
-        ``requeue(attempt=...)`` if it decides not to start one.
+        ``_requeue(attempt=...)`` if it decides not to start one.
 
         ``ids`` takes only those notes, for a host that already knows
         which it will deliver (one note a turn, say): the ones still
@@ -1066,10 +1028,10 @@ class Inbox:
         What the current attempt delivered and nothing settled goes
         back in the queue first: an attempt that is
         replaced before its turn ended was thrown away, and so were the
-        messages carrying its notes. ``attempt`` adopts one from
-        :meth:`claim`; otherwise a fresh one is minted.
+        messages carrying its notes. ``attempt`` adopts one that
+        already holds deliveries; otherwise a fresh one is minted.
         """
-        self.requeue()
+        self._requeue()
         self._attempt = attempt if attempt is not None else _mint("a")
         if attempt is not None:
             # Adopted, perhaps from a claim another object made: this
@@ -1077,46 +1039,6 @@ class Inbox:
             # renews them whether or not the claimer lives on.
             self._hold(attempt)
         return self._attempt
-
-    def deliver_now(
-        self,
-        text: str,
-        *,
-        kind: NoteKind = "principal",
-        label: str = "",
-        call: "str | None" = None,
-        answer: "Answer | None" = None,
-        attempt: "str | None" = None,
-    ) -> Note:
-        """Mint a note that is already being delivered; returns it.
-
-        For notes the adapter discovers at delivery time rather than
-        finding queued — a delegate's answer that landed while the
-        agent was inside this very tool call. Recording it as
-        delivered rather than returning it loose is what puts it under
-        :meth:`requeue`: a discarded attempt must not lose an answer
-        either. It belongs to ``attempt``, the current one unless named.
-        """
-        to = attempt if attempt is not None else self._attempt
-        note = Note(
-            id=_mint("n"),
-            text=text,
-            kind=kind,
-            label=label,
-            created=time.time(),
-            call=call,
-            answer=answer,
-        )
-
-        def decide(
-            rows: list[InboxRow], read: Read
-        ) -> tuple[Note, dict[str, Note], set[str]]:
-            rows.append(InboxRow(note.id, _DELIVERED, to, note.created, False))
-            return note, {note.id: note}, set()
-
-        made = self._change(decide)
-        self._hold(to)
-        return made
 
     def delivered(self, *, attempt: "str | None" = None) -> "list[Note]":
         """Delivered but not yet settled, in queue order: every
@@ -1168,7 +1090,7 @@ class Inbox:
 
         self._change(decide)
 
-    def requeue(self, *, attempt: "str | None" = None) -> int:
+    def _requeue(self, *, attempt: "str | None" = None) -> int:
         """Put what an attempt delivered and nothing settled back in the
         queue; returns how many moved.
 
@@ -1192,7 +1114,7 @@ class Inbox:
         self._held.pop(of, None)
         return moved
 
-    def recover(self) -> int:
+    def _recover(self) -> int:
         """Put every abandoned delivery back in the queue; returns how
         many notes moved.
 
@@ -1201,7 +1123,7 @@ class Inbox:
         turn that took it died before settling or requeueing, and no
         process will. Its notes go back where they stood, as a requeue's
         do, and are delivered again. On a shared store,
-        :meth:`drain`, :meth:`claim` and :meth:`pending` recover as they
+        :meth:`drain`, :meth:`_claim` and :meth:`pending` recover as they
         go; on one in memory, where nothing renews a lease, only a call
         to this does.
         """
@@ -1223,7 +1145,7 @@ class Inbox:
             for row in rows
             if row.state == _DELIVERED
             and row.attempt not in held
-            and now - row.at >= self.orphan_after
+            and now - row.at >= self._orphan_after
         ]
 
     def _hold(self, attempt: str) -> None:
@@ -1239,7 +1161,7 @@ class Inbox:
             self._beating = True
         threading.Thread(
             target=_beat_while_alive,
-            args=(weakref.ref(self), self.beat_every),
+            args=(weakref.ref(self), self._beat_every),
             name="nontainer-inbox-beat",
             daemon=True,
         ).start()
@@ -1248,7 +1170,7 @@ class Inbox:
         """Renew every delivery under an attempt this object holds that
         has made progress within ``max_hold``."""
         now = time.monotonic()
-        cap = self.max_hold
+        cap = self._max_hold
         held = {
             attempt
             for attempt, last in list(self._held.items())
@@ -1272,7 +1194,7 @@ class Inbox:
         self, notes: "list[Note]", *, vision: bool = True, marked: bool = True
     ) -> str:
         """:func:`render`, with this inbox's framing applied."""
-        return render(notes, frame=self.frame, vision=vision, marked=marked)
+        return render(notes, frame=self._frame, vision=vision, marked=marked)
 
     def announce(
         self, notes: "list[Note]", *, allow_async: bool

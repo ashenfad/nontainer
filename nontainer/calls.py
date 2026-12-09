@@ -198,7 +198,7 @@ def run_in_place(
     interrupts, and ``ws-ps`` run by the call knows it for its own."""
     if live is None:
         return call(ws)
-    live.bind(ws.runtime)
+    live._bind(ws.runtime)
     ws._call_id = live.id
     try:
         return call(ws)
@@ -206,7 +206,7 @@ def run_in_place(
         ws._call_id = None
         # Before the caller lets the next call onto this runtime: a kill
         # of this call must not interrupt that one.
-        live.release()
+        live._release()
 
 
 def scratch_name(ws: Workspace) -> str:
@@ -237,14 +237,14 @@ def _run_forked(
     try:
         if live is not None:
             if scratch.session != live.fork:
-                live.moved(scratch.session)
+                live._moved(scratch.session)
             scratch._call_id = live.id
         # Linked until the scratch session settles with its processes
         # gone: draining ws reaches the call, and a drain after the call
         # returns still waits for what it started.
         ws.runtime._link(scratch.runtime)
         if live is not None:
-            live.bind(scratch.runtime)
+            live._bind(scratch.runtime)
         result = call(scratch)
         # Inside the cleanup too: a call table that can't be read for the
         # verdict, or a land that fails outright, must still settle the
@@ -262,7 +262,7 @@ def _conclude(
 ) -> Landing:
     """Decide what becomes of a finished call's change, and land it on
     ``ws`` when it is to land."""
-    verdict = live.decide() if live is not None else "land"
+    verdict = live._decide() if live is not None else "land"
     if verdict == "drop":
         return Landing(killed=True)
     if scratch.uncommitted:

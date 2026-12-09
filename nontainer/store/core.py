@@ -496,10 +496,10 @@ class Store(_Publishing, _Changes):
         ``Inbox()``, or one over an :class:`~nontainer.inbox.InboxStore`
         of your own.
         """
-        from ..inbox import Inbox
+        from ..inbox import Inbox, KvInboxStore
 
         kv = self._shared_kv("inbox", session, "shared inbox", "an in-memory Inbox()")
-        return Inbox.shared(kv, session, **settings)
+        return Inbox(store=KvInboxStore(kv, session), **settings)
 
     def calls(self, session: str, **settings: Any) -> "CallTable":
         """The session's shared call table: the terminal and python

@@ -203,7 +203,7 @@ pydantic never is.
 ## `nontainer.turns` — the turn, and what it streams
 
 ```python
-ws.turn(run_id=None, *, resume=False, inbox=None, harness=None, sources=()) -> Turn
+ws.turn(run_id=None, *, resume=False, inbox=None, harness=None) -> Turn
 ws.turns.begin(...) -> Turn          # the same, spelled for hook-based loops
 ws.turns.current -> Turn | None      # the turn open now
 ws.turns.for_call() -> Turn | None   # the turn a call starting now belongs to
@@ -261,9 +261,7 @@ turn stays open; a second end raises `RuntimeError`.
 
 Notes reach the model as tool results land: call
 `turn.deliver()` as each one lands, and it hands back what is
-queued in the inbox, then whatever each of `sources` adds (a delegation
-helper's answers, for one built without an inbox: [sessions.md](../sessions.md#the-helper-nontainersessions)),
-rendered for a message of their own. Send the round's notes in one user
+queued in the inbox, rendered for a message of their own. Send the round's notes in one user
 message after its tool results, the text of each delivery joined: a
 model reads that slot as someone speaking, where text inside a tool
 result can read as the tool's output, or as an injection. A harness
@@ -298,9 +296,8 @@ at once: left delivered, the next attempt's `inbox.begin()` would put
 them back for a tool result to deliver again.
 
 **Attempts.** Everything a turn delivers, and what its end settles,
-belongs to the inbox object's current attempt (`inbox.attempt`); how a
-retry, a woken turn's opening and a claimed delivery use attempts is in
-[the inbox](inbox.md#the-inbox-nontainerinbox).
+belongs to the inbox object's current attempt; how a retry and a woken
+turn use attempts is in [the inbox](inbox.md#the-inbox-nontainerinbox).
 
 Leaving the `with` block normally completes the turn; a
 `CancelledError` (or any other `BaseException` that is not an

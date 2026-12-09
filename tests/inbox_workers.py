@@ -42,10 +42,10 @@ def take(path: str, role: str, barrier: Any, done: Any, out: Any) -> None:
     while True:
         finished = done.is_set()
         if role == "tool":
-            attempt = inbox.attempt
+            attempt = inbox._attempt
             notes = inbox.drain()
         else:
-            attempt, notes = inbox.claim()
+            attempt, notes = inbox._claim()
         got.extend((note.id, attempt) for note in notes)
         if finished and not notes and not inbox.pending():
             break

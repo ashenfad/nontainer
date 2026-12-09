@@ -40,7 +40,7 @@ import asyncio
 import logging
 import secrets
 import threading
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Literal, Union
 
@@ -69,7 +69,6 @@ __all__ = [
     "ThinkingDelta",
     "ToolEnded",
     "ToolStarted",
-    "Source",
     "Turn",
     "TurnEvent",
     "Turns",
@@ -266,12 +265,6 @@ def event_from_dict(data: Mapping[str, Any]) -> TurnEvent:
 
 _KEEP: Any = object()
 
-Source = Callable[[Inbox], "list[Note]"]
-"""Something that adds notes at each delivery, given the turn's inbox,
-such as events a host keeps outside it. Notes a source adds should be
-minted delivered (``inbox.deliver_now``), so the turn's end settles
-them."""
-
 
 class Turn:
     """One turn on a workspace, from :meth:`Turns.begin` to :meth:`end`.
@@ -279,9 +272,8 @@ class Turn:
     ``run_id`` names the run. A loop that learns the id only once the
     run has started opens the turn without one and binds it then
     (:meth:`bind`). ``inbox`` is the session's :class:`~nontainer.inbox.Inbox`,
-    whose notes :meth:`deliver` hands the model and the end settles;
-    ``sources`` add notes of their own at each delivery (a delegate's
-    answer, say). ``harness`` names the harness, which storing a run
+    whose notes :meth:`deliver` hands the model and the end settles.
+    ``harness`` names the harness, which storing a run
     body needs (see :mod:`nontainer.conversation`).
 
     A turn is a context manager, sync or async. Leaving the block
@@ -302,14 +294,12 @@ class Turn:
         resume: bool,
         inbox: Inbox | None,
         harness: str | None,
-        sources: Iterable[Source] = (),
     ) -> None:
         self._turns = turns
         self._run_id = run_id
         self.resume = resume
         self.inbox = inbox
         self.harness = harness
-        self.sources: tuple[Source, ...] = tuple(sources)
         self.status: RunStatus | None = None
         """How the turn ended; ``None`` while it is open."""
         self.commit: str | None = None
@@ -363,13 +353,8 @@ class Turn:
 
     def collect(self) -> list[Note]:
         """The notes to deliver on the tool result landing now: the
-        inbox's queue, then what each source adds. They are delivered
-        from here, not settled. Empty without an inbox.
-
-        A source that raises is logged and skipped, so it costs neither
-        the tool result nor the other notes; any notes it had minted
-        before it raised go back to the queue for the next result, the
-        failing sources' notes in the order of their sources.
+        inbox's queue. They are delivered from here, not settled. Empty
+        without an inbox.
 
         To place the notes some other way, call this, render them
         yourself (``inbox.render(notes)``), and ``inbox.restore(notes)``
@@ -381,21 +366,6 @@ class Turn:
         if inbox is None:
             return []
         notes = inbox.drain()
-        stray: list[Note] = []
-        for source in self.sources:
-            before = {note.id for note in inbox.delivered()}
-            try:
-                notes.extend(source(inbox))
-            except Exception:  # noqa: BLE001 - the tool result wins
-                _logger.warning(
-                    "a delivery source raised; its notes wait for the next tool result",
-                    exc_info=True,
-                )
-                stray.extend(n for n in inbox.delivered() if n.id not in before)
-        if stray:
-            # Once, in source order: restoring per source would put each
-            # failing source's notes ahead of the one before it.
-            inbox.restore(stray)
         ids = {note.id for note in notes if note.kind == "principal"}
         if ids:
             with self._unsent_lock:
@@ -473,8 +443,8 @@ class Turn:
         can read as the tool's output, or as an injection.
 
         The notes are delivered, not settled: the turn's end settles
-        them, and a loop that throws an attempt away puts them back with
-        ``inbox.requeue()``. Notes that cannot be rendered (a frame that
+        them, or puts them back for the next turn when it can't store
+        the run. Notes that cannot be rendered (a frame that
         raises) go back to the queue. The inbox's ``on_delivered`` hears
         of the notes; an awaitable it returns is discarded here, so use
         :meth:`adeliver` from a loop.
@@ -619,7 +589,7 @@ class Turn:
                         # No stored run holds what the model was told,
                         # so the next delivery tells it again.
                         if self.inbox is not None:
-                            self.inbox.requeue()
+                            self.inbox._requeue()
                         raise
                 if self.inbox is not None:
                     self.inbox.settle()
@@ -743,7 +713,6 @@ class Turns:
         resume: bool = False,
         inbox: Inbox | None = None,
         harness: str | None = None,
-        sources: Iterable[Source] = (),
     ) -> Turn:
         """Open a turn; see :class:`Turn`.
 
@@ -774,7 +743,6 @@ class Turns:
                 resume=resume,
                 inbox=inbox,
                 harness=harness,
-                sources=sources,
             )
             self._stopped = None
             return self._current
