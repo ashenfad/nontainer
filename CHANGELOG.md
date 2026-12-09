@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking: the turn counts what the model has not been sent**: `turn.collect()` (so `deliver` and `opening`) counts the person's notes as `turn.unsent` until `turn.sending()`, which the loop calls before each model request; `Toolset.unread` and `Toolset.read` are gone.
 - **Breaking: `Toolset(calls="fork")` detaches by default**, after `DETACH_GRACE`, unless `detach=False` or the attached table tells another inbox; `WorkspaceTools` follows, and `build_server` never detaches.
 - **Breaking: a toolset finds its call table and inbox on the workspace**: the helper's table, else the attached one (`store.calls(session).attach(ws)`), else one in memory; the inbox is the helper's, else the table's, else, where one is needed, `ws.inbox()`. `call_table=` is gone from `Toolset`, `WorkspaceTools` and `build_server`.
+- **Requires kvgit 0.5.3**, whose sweeps mark from per-commit added lists without holding the GC lease and remove in short pieces, so a sweep beside a busy session no longer holds up its commits.
 
 ## 0.21.4 - 2026-12-08
 
