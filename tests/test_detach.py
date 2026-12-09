@@ -9,7 +9,7 @@ import pytest
 
 from nontainer import Store
 from nontainer.adapters.tools import DETACH_GRACE, END_INLINE, Toolset
-from nontainer.calltable import note_id
+from nontainer.calltable import CallTable, note_id
 from nontainer.inbox import Inbox, default_frame, split
 
 # A call that runs long enough for a note to detach it, and stops at once
@@ -407,6 +407,17 @@ def test_forked_calls_detach_over_the_sessions_inbox_by_default(ws, plain_ws):
     assert in_place.detach is None and in_place.inbox is None
     # with no inbox to default to, the default doesn't detach
     assert Toolset(plain_ws, calls="fork").detach is None
+
+
+def test_calls_detach_by_default_only_where_the_table_tells_the_same_inbox(ws):
+    # A detached call's end note goes in the toolset's inbox, and a quiet
+    # cancel takes it back from the table's.
+    Toolset(ws)  # attaches a table that tells no inbox
+    assert Toolset(ws, calls="fork").detach is None
+    assert Toolset(ws, calls="fork", detach=True).detach == DETACH_GRACE
+    CallTable(store=ws.store, inbox=Inbox()).attach(ws)
+    assert Toolset(ws, calls="fork", inbox=ws.inbox()).detach is None
+    assert Toolset(ws, calls="fork").detach == DETACH_GRACE
 
 
 def test_a_toolset_records_in_the_table_attached(store, ws):
