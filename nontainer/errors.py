@@ -97,7 +97,8 @@ class TurnInProgress(WorkspaceError):
 class ScopeClosed(WorkspaceError):
     """A call was started in a turn attempt that was stopped.
 
-    ``CallTable.cancel(scopes=)`` closes a turn's scope, and a turn that
+    ``CallTable.cancel(scopes=)`` closes a turn's scope, as
+    ``CallTable.unsay(runs)`` closes a cut turn's, and a turn that
     ends cancelled or interrupted closes its own: a call starting in it
     afterwards (a tool call already on its way when the stop came) is
     refused, and runs nothing."""
