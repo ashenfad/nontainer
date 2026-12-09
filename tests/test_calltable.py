@@ -648,6 +648,22 @@ def test_the_agno_toolkit_records_into_the_table_it_is_given(ws):
     assert ws.terminal("ws-ps").stdout == "no calls\n"
 
 
+def test_the_agno_toolkit_listens_where_the_attached_table_tells(store, ws):
+    pytest.importorskip("agno")
+    from nontainer.adapters.agno import WorkspaceTools
+
+    class Runner:
+        def run(self, session, task, *, budget=None):  # pragma: no cover
+            return "unused"
+
+    table = store.calls("s")
+    table.attach(ws)
+    toolkit = WorkspaceTools(ws, sessions=Runner())
+    assert toolkit.inbox is table.inbox
+    assert toolkit.call_table is table
+    toolkit._toolset.sessions.close()
+
+
 def test_the_mcp_server_records_into_the_table_attached(ws):
     pytest.importorskip("mcp")
     from nontainer.adapters.mcp import build_server

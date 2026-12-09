@@ -1010,11 +1010,12 @@ class WorkspaceTools(Toolkit):
         return out
 
     def _sending(self) -> None:
-        """The model is being sent every note delivered so far: the open
-        turn stops counting them as waiting."""
+        """The model is being sent every note delivered so far: none of
+        them counts as waiting any more, on the open turn or off it."""
         turn = self._ws.turns.current
         if turn is not None:
             turn.sending()
+        self._toolset._sent()
 
     def _collect(self) -> "list[Note]":
         """Everything to deliver with this tool result: the queued
@@ -1022,11 +1023,15 @@ class WorkspaceTools(Toolkit):
         inbox as they land). Through the open turn on this inbox once the
         model moves notes apart, which tells the turn as each request
         goes out: until then, the turn counts a note from the person as
-        unsent, and the round's later calls detach for it."""
+        unsent, and the round's later calls detach for it. With no such
+        turn, the toolset counts it the same way."""
         turn = self._ws.turns.current
         if self._apart and turn is not None and turn.inbox is self.inbox:
             return turn.collect()
-        return self.inbox.drain()
+        notes = self.inbox.drain()
+        if self._apart:
+            self._toolset._delivered(notes)
+        return notes
 
     def _with_notes(self, result: Any, notes: "list[Note]") -> Any:
         """The tool's result with the rendered notes appended, keeping
@@ -1273,6 +1278,10 @@ class WorkspaceTools(Toolkit):
 
             if isinstance(sessions, Sessions):
                 inbox = sessions.inbox
+        if inbox is None and workspace.call_table is not None:
+            # the attached table's, which tells a call's end and a
+            # delegate's answer there
+            inbox = workspace.call_table.inbox
         self.inbox = inbox if inbox is not None else Inbox()
         self._vision = vision
         self._apart = False

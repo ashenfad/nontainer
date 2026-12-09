@@ -546,6 +546,33 @@ def test_agno_counts_a_note_unsent_until_the_next_request(ws):
     turn.end("completed")
 
 
+def test_agno_without_a_turn_counts_a_note_unsent_until_the_next_request(ws):
+    pytest.importorskip("agno")
+    from nontainer.adapters.agno import WorkspaceTools
+
+    tk = WorkspaceTools(ws)
+    toolset = tk._toolset
+    unsent = []
+    heard = []
+    sent = toolset._sent
+
+    def spy():
+        unsent.append(set(toolset._loose_unsent))
+        heard.append(toolset._principal_heard())
+        sent()
+
+    toolset._sent = spy
+    model = _Recording.make([("terminal", {"command": "echo hi"}), "done"])
+    note = tk.inbox.put("hello")
+    _agent(tk, model).run("go")
+    # No turn is open: the toolset counts the note delivered with the
+    # tool result until the second request goes out.
+    assert ws.turns.current is None
+    assert unsent[-1] == {note.id} and heard[-1]
+    assert all(not ids for ids in unsent[:-1])
+    assert toolset._loose_unsent == set()
+
+
 # -- telling the agent to end its turn -----------------------------------------
 
 
