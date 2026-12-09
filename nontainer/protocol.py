@@ -1453,8 +1453,7 @@ class Job:
     """When the job started, unix epoch seconds: the moment the fork
     was taken, or the moment the task was given for a job continuing a
     child forked earlier. A job whose runs the call table no longer
-    keeps (it expired, or its rows were trimmed) reads :attr:`touched`
-    instead."""
+    holds reads :attr:`touched` instead."""
 
     finished: float | None = None
     """When the answer landed, or ``None`` while the job runs. A job
