@@ -104,6 +104,13 @@ class ScopeClosed(WorkspaceError):
     refused, and runs nothing."""
 
 
+class CallLost(WorkspaceError):
+    """A call's row was found lost before the call claimed its landing:
+    its table's lease on it lapsed (``orphan_after``), and the session's
+    agent was told it was lost. :func:`nontainer.calls.land_call` lands
+    nothing for it."""
+
+
 class LegacyLayoutError(WorkspaceError):
     """A branch head still carries the layout written before monkeyfs 0.1.10.
 

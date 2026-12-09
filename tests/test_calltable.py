@@ -7,9 +7,17 @@ import time
 
 import pytest
 
-from nontainer import NotSupportedError, PythonConfig, ScopeClosed, Store
+from nontainer import (
+    CallLost,
+    HeadMoved,
+    NotSupportedError,
+    PythonConfig,
+    ScopeClosed,
+    Store,
+    WorkspaceError,
+)
 from nontainer.adapters.tools import Toolset
-from nontainer.calls import run_forked
+from nontainer.calls import land_call, run_forked
 from nontainer.calltable import CallTable, note_id, summarize
 
 LOOP = "import time\nopen('/workspace/k.txt', 'w').write('x')\nwhile True:\n    time.sleep(0.01)"
@@ -880,6 +888,137 @@ def test_a_call_with_a_hook_is_interrupted_until_it_ends(ws):
     assert landing.killed and stops == [1]
     live.finish("killed")
     assert not ws.files.exists("/workspace/k.txt")
+
+
+# -- publishing a result made elsewhere ------------------------------------------
+
+
+def _worker_result(ws, name="worker", files=None):
+    """A worker's result: a session forked at ``ws``'s head, with its
+    files committed. Returns ``(parent, result)``."""
+    parent = ws.ref
+    worker = ws.fork(name)
+    try:
+        for path, text in (files or {"/workspace/r.txt": "result"}).items():
+            worker.files.write(path, text)
+        return parent, worker.ref
+    finally:
+        worker.close()
+
+
+def test_land_call_publishes_with_its_info_on_the_commit(store, ws):
+    table = CallTable()
+    live = table.start("worker", "publish")
+    parent, result = _worker_result(ws)
+    landing = land_call(
+        ws,
+        "worker",
+        parent,
+        result,
+        live=live,
+        info={"op": "op-1", "result": "r-1"},
+        expect_head=parent.commit,
+    )
+    assert landing.landed and landing.commit == ws.head
+    (entry,) = ws.log(limit=1)
+    assert entry.info["op"] == "op-1" and entry.info["result"] == "r-1"
+    assert entry.info["tool"] == "worker" and len(entry.info["landed"]) == 2
+    assert ws.files.read("/workspace/r.txt") == b"result"
+    assert not table.kill(live.id)  # too late: claimed
+    live.finish("done", commit=landing.commit)
+
+
+def test_land_call_after_a_winning_stop_writes_nothing(store, ws):
+    owner = store.calls("s", poll_every=0.05)
+    other = store.calls("s", poll_every=0.05)
+    live = owner.start("worker", "publish")
+    parent, result = _worker_result(ws)
+    assert other.kill(live.id)
+    landing = land_call(
+        ws, "worker", parent, result, live=live, expect_head=parent.commit
+    )
+    assert landing.killed and not landing.landed and landing.commit is None
+    assert ws.head == parent.commit and not ws.files.exists("/workspace/r.txt")
+    live.finish("killed")
+    assert other.wait(live.id, 5).state == "killed"
+
+
+def test_land_call_refuses_a_moved_head_before_the_claim(store, ws):
+    table = store.calls("s")  # shared: the claim is in the row
+    live = table.start("worker", "publish")
+    parent, result = _worker_result(ws)
+    with store.open("s") as other_handle:  # an unrelated edit, elsewhere
+        other_handle.files.write("/workspace/other.txt", "x")
+    with pytest.raises(HeadMoved) as moved:
+        land_call(ws, "worker", parent, result, live=live, expect_head=parent.commit)
+    assert moved.value.expected == parent.commit
+    assert not table.get(live.id).landing  # no claim spent
+    assert not ws.files.exists("/workspace/r.txt")
+    assert table.kill(live.id)  # still stoppable
+    live.finish("killed")
+
+
+def test_land_call_refuses_a_head_moved_after_the_claim(store, ws):
+    """Another process can move the head between the check and the land:
+    the claim was made, and nothing is written."""
+    table = store.calls("s")  # shared: the claim is in the row
+    live = table.start("worker", "publish")
+    parent, result = _worker_result(ws)
+    claim = live._decide
+
+    def claim_then_move():
+        verdict = claim()
+        with store.open("s") as other_handle:
+            other_handle.files.write("/workspace/other.txt", "x")
+        return verdict
+
+    live._decide = claim_then_move
+    with pytest.raises(HeadMoved):
+        land_call(ws, "worker", parent, result, live=live, expect_head=parent.commit)
+    assert table.get(live.id).landing and not table.kill(live.id)
+    assert not ws.files.exists("/workspace/r.txt")
+    live.finish("failed", output="HeadMoved", error=True)
+    assert table.get(live.id).state == "failed"
+
+
+def test_land_call_for_a_call_found_lost_raises_call_lost(store, ws):
+    owner = store.calls("s")
+    live = owner.start("worker", "publish")
+    parent, result = _worker_result(ws)
+    other = store.calls("s", beat_every=0.01, orphan_after=0.02)
+    time.sleep(0.1)
+    other.reconcile()
+    assert other.get(live.id).state == "lost"
+    with pytest.raises(CallLost):
+        land_call(ws, "worker", parent, result, live=live, expect_head=parent.commit)
+    assert ws.head == parent.commit and not ws.files.exists("/workspace/r.txt")
+    live.finish("failed", error=True)  # recorded over nothing: lost stands
+    assert other.get(live.id).state == "lost"
+
+
+@pytest.mark.parametrize("key", ["tool", "landed"])
+def test_land_call_refuses_info_it_owns_before_the_claim(store, ws, key):
+    table = store.calls("s")  # shared: the claim is in the row
+    live = table.start("worker", "publish")
+    parent, result = _worker_result(ws)
+    with pytest.raises(ValueError, match=key):
+        land_call(ws, "worker", parent, result, live=live, info={key: "x"})
+    assert not table.get(live.id).landing
+    live.finish("failed", error=True)
+
+
+def test_land_call_refuses_uncommitted_writes_before_the_claim(store):
+    with store.open("s", autocommit=False) as ws:
+        ws.files.write("/workspace/a.txt", "a")
+        ws.commit({"tool": "seed"})
+        table = store.calls("s")  # shared: the claim is in the row
+        live = table.start("worker", "publish")
+        parent, result = _worker_result(ws)
+        ws.files.write("/workspace/pending.txt", "p")
+        with pytest.raises(WorkspaceError, match="uncommitted"):
+            land_call(ws, "worker", parent, result, live=live)
+        assert not table.get(live.id).landing
+        live.finish("failed", error=True)
 
 
 # -- scopes and cancel ---------------------------------------------------------
