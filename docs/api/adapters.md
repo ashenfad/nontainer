@@ -263,13 +263,12 @@ land, which follows the claim: the compare-and-swap that checks the
 row for a kill request and marks it landing.
 
 ```python
-live = table.start("worker", "apply the worker's files",
-                   scope=scope, run=run, on_kill=worker.cancel)
+live = table.start("worker", "apply the worker's files", scope=scope, run=run)
 
 def apply(scratch):
-    if live.killed:                       # stopped before it was handed on
-        return None
-    result = worker.run(...)              # blocks on the worker
+    job = worker.submit(...)
+    live.on_kill(job.cancel)              # a kill now reaches the worker
+    result = job.result()                 # blocks on the worker
     validate(result)                      # raise, and nothing lands
     for path, text in result.files.items():
         scratch.files.write(path, text)   # staged: the workspace doesn't see it yet
@@ -291,10 +290,13 @@ live.finish(state, output="...", commit=landing.commit, held=landing.held)
   change landed as. On a shared table (`store.calls(session)`) both are
   changes to the store, so this holds between processes.
 - A kill interrupts the scratch session's runtime, which doesn't reach
-  host code waiting on a worker. `on_kill` does: the first kill calls
-  it once, on the thread that kills (the table's watcher, for another
-  table's request), and it hands the stop on without waiting for the
-  call to end. A hook that raises is logged; the kill stands.
+  host code waiting on a worker. `live.on_kill(hook)` does: register
+  it once the work is handed on. The first kill calls it once, on the
+  thread that kills (the table's watcher, for another table's
+  request), and a call already killed calls it at once, so a kill that
+  came first still reaches the work. It hands the stop on without
+  waiting for the call to end. A hook that raises is logged; the kill
+  stands.
 - A coordinator that dies after the claim leaves the row to be found
   lost, still marked landing: the agent is told the change may have
   landed, and the commit tagged `{"tool": "worker"}` says whether it
@@ -434,11 +436,13 @@ table.pin(name, *, pinned=True) -> Child   # spare its branch from the sweep;
                                         # BranchExpired once swept
 
 # for harness and library code
-table.start(tool, command, *, fork=None, scope=None, run=None,
-            on_kill=None) -> LiveCall   # record a call your own loop runs: run it
+table.start(tool, command, *, fork=None, scope=None, run=None) -> LiveCall
+                                        # record a call your own loop runs: run it
                                         # with run_in_place / run_forked (live=),
-                                        # then live.finish(state, ...); on_kill
-                                        # stops what an interrupt doesn't reach
+                                        # then live.finish(state, ...)
+live.on_kill(hook)                      # the first kill calls hook, at once if it
+                                        # came already: stop what an interrupt
+                                        # doesn't reach
 table.inbox -> Inbox | None
 table.lapsed(call, now=None) -> bool    # another table's lease on it went orphan_after
 # rows a runner keeps itself (Sessions, for a delegate's runs):

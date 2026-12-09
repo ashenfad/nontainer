@@ -767,14 +767,28 @@ def test_leases_are_renewed_on_the_beat_whatever_the_polling(store):
 # -- a hook for what an interrupt doesn't reach --------------------------------
 
 
-def test_a_kill_hands_the_stop_to_the_calls_hook_once():
+def test_a_kill_hands_the_stop_to_the_calls_hooks_once():
     table = CallTable()
     stops = []
-    live = table.start("worker", "apply", on_kill=lambda: stops.append(live.id))
+    live = table.start("worker", "apply")
+    live.on_kill(lambda: stops.append("first"))
+    live.on_kill(lambda: stops.append("second"))
     assert table.kill(live.id) and table.kill(live.id)
-    assert stops == [live.id] and live.killed
+    assert stops == ["first", "second"] and live.killed
     live.finish("killed")
-    assert not table.kill(live.id) and stops == [live.id]
+    assert not table.kill(live.id) and stops == ["first", "second"]
+
+
+def test_a_hook_registered_after_the_kill_is_called_at_once():
+    """A kill that came before the work was handed on still reaches it."""
+    table = CallTable()
+    live = table.start("worker", "apply")
+    assert table.kill(live.id)
+    stops = []
+    live.on_kill(lambda: stops.append(1))
+    assert stops == [1]
+    assert table.kill(live.id) and stops == [1]  # once, not again
+    live.finish("killed")
 
 
 def test_another_tables_kill_reaches_a_worker_the_call_waits_on(store, ws):
@@ -785,10 +799,11 @@ def test_another_tables_kill_reaches_a_worker_the_call_waits_on(store, ws):
     owner.attach(ws)
     other = store.calls("s", poll_every=0.05)
     stopped, waiting = threading.Event(), threading.Event()
-    live = owner.start("worker", "apply the worker's files", on_kill=stopped.set)
+    live = owner.start("worker", "apply the worker's files")
 
     def apply(scratch):
         scratch.files.write("/workspace/w.txt", "staged")
+        live.on_kill(stopped.set)  # the work is handed on: it can be stopped
         waiting.set()
         return stopped.wait(10)  # a stand-in for waiting on the worker
 
@@ -808,7 +823,8 @@ def test_another_tables_kill_reaches_a_worker_the_call_waits_on(store, ws):
 def test_a_kill_after_the_landing_is_claimed_reaches_no_hook(ws):
     table = CallTable()
     stops = []
-    live = table.start("worker", "apply", on_kill=lambda: stops.append(1))
+    live = table.start("worker", "apply")
+    live.on_kill(lambda: stops.append(1))
     _, landing = run_forked(
         ws, "worker", lambda f: f.files.write("/workspace/w.txt", "x"), live=live
     )
@@ -822,9 +838,8 @@ def test_a_kill_after_the_landing_is_claimed_reaches_no_hook(ws):
 def test_cancelling_a_turn_hands_the_stop_to_its_calls_hooks():
     table = CallTable()
     stops = []
-    live = table.start(
-        "worker", "apply", scope="turn-a", run="r1", on_kill=lambda: stops.append(1)
-    )
+    live = table.start("worker", "apply", scope="turn-a", run="r1")
+    live.on_kill(lambda: stops.append(1))
     assert table.cancel(scopes=["turn-a"]) == [live.id]
     assert stops == [1] and live.killed
     live.finish("killed")
@@ -836,10 +851,14 @@ def test_a_hook_that_raises_still_kills_the_call(caplog):
     def broken():
         raise RuntimeError("the worker is unreachable")
 
-    live = table.start("worker", "apply", on_kill=broken)
+    live = table.start("worker", "apply")
+    live.on_kill(broken)
     with caplog.at_level("WARNING", logger="nontainer.calltable"):
         assert table.kill(live.id)
-    assert live.killed and "unreachable" in caplog.text
+        assert live.killed and "unreachable" in caplog.text
+        caplog.clear()
+        live.on_kill(broken)  # called at once, and logged the same way
+        assert "unreachable" in caplog.text
     assert live._decide() == "drop"
     live.finish("killed")
 
@@ -849,7 +868,8 @@ def test_a_call_with_a_hook_is_interrupted_until_it_ends(ws):
     killed before its code reaches the sandbox is still stopped."""
     table = CallTable(poll_every=0.05)
     stops = []
-    live = table.start("run_python", "loop", on_kill=lambda: stops.append(1))
+    live = table.start("run_python", "loop")
+    live.on_kill(lambda: stops.append(1))
     assert table.kill(live.id)
     thread, box = _in_background(
         lambda: run_forked(ws, "run_python", lambda f: f.run_python(LOOP), live=live)

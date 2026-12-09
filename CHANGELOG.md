@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## Unreleased
 
 ### Added
-- **`CallTable.start(..., on_kill=)` hands a kill to what the call waits on**, such as an external worker an interrupt of its runtime can't reach; `docs/api/adapters.md` shows a coordinator applying a worker's result so that a kill and the land agree on which came first.
+- **`LiveCall.on_kill(hook)` hands a kill to what the call waits on**, such as an external worker an interrupt of its runtime can't reach, and calls the hook at once for a call already killed; `docs/api/adapters.md` shows a coordinator applying a worker's result so that a kill and the land agree on which came first.
 
 ### Changed
 - **A kill hook that raises is logged, and the kill stands**: before, the error went to whoever killed, or went unseen when the kill came from another table's request.
