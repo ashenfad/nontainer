@@ -63,7 +63,7 @@ import logging
 import posixpath
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
@@ -84,7 +84,7 @@ from .render import (
 if TYPE_CHECKING:
     from ..calls import Landing
     from ..calltable import CallState, CallTable, LiveCall
-    from ..inbox import NoteImage
+    from ..inbox import Note, NoteImage
 
 __all__ = ["DETACH_GRACE", "WAIT_LIMIT", "Tool", "ToolImage", "ToolOutput", "Toolset"]
 
@@ -762,6 +762,11 @@ class Toolset:
         the workspace."""
         self.call_table.attach(workspace)
         self.lock = threading.Lock()
+        # The person's notes an adapter delivered with no turn open, not
+        # yet sent to the model: they count as waiting, as a turn's
+        # unsent notes do.
+        self._loose_unsent: set[str] = set()
+        self._loose_lock = threading.Lock()
         self.apps = apps
         self.vision = vision
         self.split = resolve_tools_mode(workspace, tools) == "split"
@@ -818,12 +823,32 @@ class Toolset:
 
     def _principal_heard(self) -> bool:
         """Whether a note from the person the agent works for waits: one
-        queued in the inbox, or one the open turn delivered that the
-        model has not been sent yet (``Turn.sending``)."""
+        queued in the inbox, or one delivered that the model has not
+        been sent yet, by the open turn (``Turn.sending``) or with no
+        turn open (:meth:`_delivered`)."""
         turn = self.workspace.turns.current
         if turn is not None and turn.unsent:
             return True
+        with self._loose_lock:
+            if self._loose_unsent:
+                return True
         return self.inbox is not None and _principal_waiting(self.inbox)
+
+    def _delivered(self, notes: Iterable[Note]) -> None:
+        """Count ``notes``, delivered with no turn open, as waiting until
+        :meth:`_sent`, as an open turn counts what it delivers: for an
+        adapter that delivers from the inbox itself (the agno toolkit
+        run without a turn)."""
+        ids = {note.id for note in notes if note.kind == "principal"}
+        if ids:
+            with self._loose_lock:
+                self._loose_unsent |= ids
+
+    def _sent(self) -> None:
+        """A model request is going out with every note delivered so
+        far: none of those :meth:`_delivered` counted waits any more."""
+        with self._loose_lock:
+            self._loose_unsent.clear()
 
     # ------------------------------------------------------------------
     # the set
