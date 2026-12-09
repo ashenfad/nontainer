@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 0.22.1 - 2026-12-09
 
 ### Added
 - **`LiveCall.on_kill(hook)` hands a kill to what the call waits on**, such as an external worker an interrupt of its runtime can't reach, and calls the hook at once for a call already killed; `docs/api/adapters.md` shows a coordinator applying a worker's result so that a kill and the land agree on which came first.
