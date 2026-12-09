@@ -718,13 +718,7 @@ class Sessions:
         (:meth:`CallTable.reconcile <nontainer.calltable.CallTable.reconcile>`):
         an ask, a cancel, a wait, the beat of a table running calls, or
         the host."""
-        rows = self._rows()
-        jobs = [
-            _job(child, rows.latest(name))
-            for name, child in rows.children.items()
-            if not child.unsaid
-        ]
-        return sorted(jobs, key=lambda j: (j.started, j.name))
+        return _jobs(self._rows())
 
     def result(self, name: str) -> Answer:
         """The answer for job ``name``: its latest run's.
@@ -2746,6 +2740,28 @@ def _check_table(calls: CallTable, inbox: "Inbox", session: str) -> None:
         )
 
 
+def jobs(table: CallTable, *, unsaid: bool = False) -> list[Job]:
+    """Every job recorded in ``table``, oldest first: each delegate's
+    child as its latest run left it, as :meth:`Sessions.list` gives
+    them. A child an edit unsaid is left out, unless ``unsaid=True``,
+    for a reader that must know what a name is even then.
+
+    For a reader that holds only a session's call table, such as
+    ``store.calls(session)`` for a session no workspace has open: the
+    table is the session's record of its calls and of the delegates
+    they made. A read: it changes nothing."""
+    return _jobs(table.records.rows(), unsaid=unsaid)
+
+
+def _jobs(rows: CallRows, *, unsaid: bool = False) -> list[Job]:
+    found = [
+        _job(child, rows.latest(name))
+        for name, child in rows.children.items()
+        if unsaid or not child.unsaid
+    ]
+    return sorted(found, key=lambda j: (j.started, j.name))
+
+
 def _job(child: Child, row: Call | None) -> Job:
     """Job ``child`` as the caller sees it: the child's record, and its
     latest run's row."""
@@ -2754,6 +2770,7 @@ def _job(child: Child, row: Call | None) -> Job:
             name=child.name,
             task="",
             status="expired" if child.expired else "killed",
+            started=child.touched,
             touched=child.touched,
             pinned=child.pinned,
             origin=child.origin,
@@ -2780,7 +2797,7 @@ def _job(child: Child, row: Call | None) -> Job:
         ref=row.ref,
         started=row.started,
         finished=row.finished,
-        touched=child.touched,
+        touched=max(child.touched, row.finished or 0.0),
         changed=dict(row.changed),
         pinned=child.pinned,
         uncommitted=row.uncommitted,

@@ -166,8 +166,11 @@ every run of a delegate ([sessions](../sessions.md#the-call-table)), is
 a row in the table attached to the workspace (`toolset.call_table`): `t1`, `t2` and on, the tool, the first line of the
 command (a `test_app` run's is a line naming its actions, `click #add,
 screenshot`), when it started and ended, what became of it, and the result
-the agent read. The workspace's `ws-ps` verb reads it, and a host's stop
-button calls it:
+the agent read. Beside the rows it keeps a record of each delegate's
+child (`Child`), changed with them in the same step, so the table is
+the session's record of its calls and of the delegates they made, and
+anyone holding the store can read both (`store.calls(session)`). The
+workspace's `ws-ps` verb reads it, and a host's stop button calls it:
 
 ```
 ws-ps [-a | -n N]            the last 20 calls, the last N, or all kept

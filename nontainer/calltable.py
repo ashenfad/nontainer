@@ -685,7 +685,10 @@ class LiveCall:
 
 
 class CallTable:
-    """The calls one session's tools run: see :mod:`nontainer.calltable`.
+    """One session's record of the calls its tools run and of the
+    delegates they made: see :mod:`nontainer.calltable`. Both live in
+    one set of rows, changed together, and anyone holding the store can
+    read them (``store.calls(session)``) without opening the session.
 
     ``records`` is where the rows live (in memory by default;
     ``store.calls(session)`` builds a table on the store's shared one).

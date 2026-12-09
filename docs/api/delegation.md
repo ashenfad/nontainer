@@ -27,6 +27,9 @@ helper.ask(task, *, name=None, paths=None, inherit=None, fork_from=None,
 await helper.aask(task, ...) -> Job | Answer
 helper.list() -> list[Job]; helper.result(name) -> Answer   # a read; JobRunning
                                                             # while it runs
+jobs(table, *, unsaid=False) -> list[Job]   # list() from a call table alone:
+                                            # store.calls(session); unsaid=True keeps
+                                            # the children an edit unsaid
 helper.cancel(name) -> Job   # stops the run (an async one at once): its
                              # answer discarded, a note says so
 helper.pin(name, *, pinned=True); helper.base(name)   # pinned=False takes a pin back
