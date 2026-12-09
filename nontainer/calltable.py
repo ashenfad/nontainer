@@ -886,10 +886,10 @@ class CallTable:
             self._live.pop(call_id, None)
 
     def closed(self, scope: str | None) -> bool:
-        """Whether :meth:`cancel` closed turn attempt ``scope``, so that
-        a call starting in it is refused. A read, for a runner that
-        checks before it prepares anything; :meth:`admit` checks again
-        in the change that adds the row."""
+        """Whether :meth:`cancel` or :meth:`unsay` closed turn attempt
+        ``scope``, so that a call starting in it is refused. A read, for
+        a runner that checks before it prepares anything; :meth:`admit`
+        checks again in the change that adds the row."""
         return scope is not None and scope in self._records.rows().closed
 
     def admit(
@@ -899,8 +899,8 @@ class CallTable:
         ``scope`` of run ``run``, inside a change of :attr:`records`:
         the run it records (``run``, or the one the turn's loop named
         after the attempt began). Refused with
-        :class:`~nontainer.ScopeClosed` when :meth:`cancel` closed
-        ``scope``, naming ``what`` did not start."""
+        :class:`~nontainer.ScopeClosed` when :meth:`cancel` or
+        :meth:`unsay` closed ``scope``, naming ``what`` did not start."""
         if scope is not None and scope in rows.closed:
             raise ScopeClosed(
                 f"turn attempt {scope!r} was stopped: {what} did not start"
@@ -972,8 +972,8 @@ class CallTable:
         as its child's record. With an inbox, a call the agent is still
         owed a note about stays until a reconcile has told it (the note
         is made from the row), and a told call whose note is still
-        queued stays until a reconcile finds the note gone (a quiet
-        cancel finds the note by the row)."""
+        queued stays until a reconcile finds the note gone (an unsay
+        finds the note by the row)."""
         latest: dict[str, Call] = {}
         for c in rows.calls.values():
             if c.child is not None:
