@@ -638,7 +638,10 @@ class Toolset:
     how it ended (see the module's docstring). It needs
     ``calls="fork"``, since a call in place holds the workspace until it
     ends, and an inbox: a workspace with none to default to (one no store
-    opened) doesn't detach unless given one. A note the loop has
+    opened) doesn't detach unless given one. Nor, unless ``detach`` is
+    given, does a toolset whose attached table tells another inbox, or
+    none: a detached call's end note goes in the toolset's inbox, and a
+    quiet cancel takes it back from the table's. A note the loop has
     delivered still counts as waiting until the model is sent it
     (``Turn.deliver``, ``Turn.sending``). The terminal, python and
     test_app descriptions then tell the agent that a call can come back
@@ -721,6 +724,11 @@ class Toolset:
             # A helper built here tells each answer in its row's note: an
             # attached table that tells no inbox can't hold its runs.
             attached = None
+        if detach is None and attached is not None and attached.inbox is not inbox:
+            # A detached call tells its end in the toolset's inbox, and a
+            # quiet cancel takes the note back from the table's: by
+            # default, calls detach only where the two are one.
+            grace = None
         if grace is not None and inbox is None:
             raise ValueError(
                 "detach needs an inbox: a call detaches when a note from the "

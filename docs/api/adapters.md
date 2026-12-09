@@ -23,10 +23,12 @@ Toolset(
     calls: "in_place" | "fork" = "in_place",  # fork: terminal, run_python and
                                         # test_app run on a fork, landed when
                                         # they end
-    detach: bool | float | None = None, # with fork, unless False: a call comes
-                                        # back as a stand-in once a principal
-                                        # note has waited DETACH_GRACE (1.5)
-                                        # seconds, or the number given
+    detach: bool | float | None = None, # with fork, unless False (or the
+                                        # table tells another inbox): a call
+                                        # comes back as a stand-in once a
+                                        # principal note has waited
+                                        # DETACH_GRACE (1.5) seconds, or the
+                                        # number given
     wait_limit: float | None = WAIT_LIMIT,  # the longest a sessions ask with
                                         # wait=true waits (600 s; None: no limit)
     wakes: bool = False,                # True: a note wakes an idle agent, so
@@ -250,7 +252,9 @@ that forwards runs to a worker) can't be pointed at a fork, so its runs
 go in place, still rows in the table.
 
 **Detaching a call** (`detach=`). With `calls="fork"`, unless
-`detach=False` (it needs an inbox, the session's by default), a `terminal`, `run_python` or
+`detach=False` (it needs an inbox, the session's by default, and by
+default one the attached table tells too, since a quiet cancel takes a
+detached call's end note back from the table's inbox), a `terminal`, `run_python` or
 `test_app` call that runs on a fork runs on a thread of its own while
 the toolset listens to the inbox. Once a `principal` note (the person the agent works for) has
 waited the grace window, the call comes back as a stand-in:
