@@ -276,8 +276,10 @@ def apply(scratch):
 
 try:
     result, landing = run_forked(ws, "worker", apply, live=live)
-except Exception as e:
-    live.finish("failed", output=f"{type(e).__name__}: {e}", error=True)
+except BaseException as e:
+    # a kill that stopped the worker raises here too
+    state = "killed" if live.killed else "failed"
+    live.finish(state, output=f"{type(e).__name__}: {e}", error=True)
     raise
 state = "killed" if live.killed else "held" if landing.held else "done"
 live.finish(state, output="...", commit=landing.commit, held=landing.held)
