@@ -215,13 +215,12 @@ turn.bind(run_id)                        # once, for a loop that mints the id
 turn.run_id, turn.open                   # the run it names; whether it is still open
 turn.scope                               # this attempt's scope ("turn-5c1e…"), which
                                          # its calls carry; closed on a stopped end
-turn.deliver_apart(*, vision=True) -> (text, notes)   # the queued notes, for a
+turn.deliver(*, vision=True) -> (text, notes)   # the queued notes, for a
                                          # message of their own after the round
-await turn.adeliver_apart()              # the same, awaiting on_delivered
-turn.deliver(result, *, vision=True) -> (text, notes)   # a tool result with its
-                                         # queued notes appended, marked
-await turn.adeliver(result)              # the same, awaiting on_delivered
-turn.collect() -> list[Note]             # the notes alone, for a non-text result
+await turn.adeliver()                    # the same, awaiting on_delivered
+turn.sending()                           # a model request is going out: the
+                                         # notes delivered so far are sent
+turn.collect() -> list[Note]             # the notes alone, to place yourself
 turn.opening(*, vision=True) -> str | None   # a WOKEN turn's first message: what
                                          # is waiting, rendered; None when nothing is
 await turn.aopening(*, vision=True)      # the same, awaiting on_delivered
@@ -261,15 +260,15 @@ status that is not a `RunStatus` is refused with `ValueError` and the
 turn stays open; a second end raises `RuntimeError`.
 
 Notes reach the model as tool results land: call
-`turn.deliver_apart()` as each one lands, and it hands back what is
+`turn.deliver()` as each one lands, and it hands back what is
 queued in the inbox, then whatever each of `sources` adds (a delegation
 helper's answers, for one built without an inbox: [sessions.md](../sessions.md#the-helper-nontainersessions)),
 rendered for a message of their own. Send the round's notes in one user
 message after its tool results, the text of each delivery joined: a
 model reads that slot as someone speaking, where text inside a tool
 result can read as the tool's output, or as an injection. A harness
-that can only add text to a tool result calls `turn.deliver(result)`
-instead, which appends the notes marked (see [the
+that can only add text to a tool result renders the notes marked
+itself (`turn.collect()`, then `inbox.render(notes)`; see [the
 inbox](inbox.md#the-inbox-nontainerinbox)). The notes are delivered,
 not settled, until the turn ends; notes that cannot be rendered stay
 queued for the next result, and a tool that raised delivers nothing.
@@ -282,11 +281,12 @@ after the text, or, for a woken turn, with the opening message, whose
 notes stay on `turn.opened`. `vision=False` is for a model that takes
 none: the text then says they were left out.
 
-A harness whose calls can detach (`Toolset(detach=)`) also tells the
-toolset what the model has not been sent yet: `toolset.unread(notes)`
-as notes are delivered, `toolset.read()` before each model request. A
-note delivered with one call's result then still detaches the round's
-next call, as a queued one would.
+The model is sent a round's notes only once its last call ends, so
+until then a note from the person that `deliver` handed back still
+counts as waiting: it detaches the round's next call
+(`Toolset(calls="fork")`) and ends a delegate wait, as a queued one
+would. Call `turn.sending()` as each model request goes out, and none
+counts any more.
 
 A turn started for its delegates' answers or a queued note, rather than
 by a prompt, opens with `turn.opening()`: the notes are delivered from

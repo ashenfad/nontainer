@@ -32,7 +32,7 @@ policy](#the-wake-policy) says when). The inbox imports no agent
 framework, and a harness seldom calls those three itself: a
 [turn](conversation.md#nontainerturns--the-turn-and-what-it-streams)
 (`ws.turn(run_id, inbox=inbox)`) drains and renders at
-`turn.deliver_apart()` and settles at its end. The agno toolkit is one
+`turn.deliver()` and settles at its end. The agno toolkit is one
 such delivery point, `tk.inbox` bound with `tool_hooks=[tk.deliver]`;
 its hooks, which one goes on which tools, and settling on a cancel are
 in [the agno adapter](adapters.md#agno-nontaineradaptersagno-agno-extra).
@@ -42,9 +42,9 @@ results: the slot a model reads as someone speaking. Inside a tool
 result, a person's words can read as the tool's output, and Claude can
 dismiss them as a prompt injection, which is what an early run of
 these notes found. A harness that can only add text to a tool result
-(an MCP server) appends the notes marked instead (`render(notes)`,
-`turn.deliver(result)`): `MARK` before them and a trailer after, so
-`split` finds where the tool's output ended.
+(an MCP server) appends the notes marked instead (`render(notes)`):
+`MARK` before them and a trailer after, so `split` finds where the
+tool's output ended.
 
 The surface:
 
@@ -145,8 +145,8 @@ text (`[2 images (capture 1, capture 2) come with this note]`), and the
 harness hands the model the images themselves beside it, in the order
 `note_images(notes)` gives. `render(notes, vision=False)` is for a model
 that takes no images: the line then says they were left out, so the
-model still knows they exist. `turn.deliver_apart`, `turn.deliver`,
-`turn.opening` and `wake.take` take the same `vision`; a harness sends
+model still knows they exist. `turn.deliver`, `turn.opening` and
+`wake.take` take the same `vision`; a harness sends
 the images on the notes' own message, after the text. A turn keeps the
 notes its opening delivered as `turn.opened`, for a harness that sends
 their images with the opening message. The agno toolkit does both: the

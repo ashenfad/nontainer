@@ -8,7 +8,7 @@ import time
 import pytest
 
 from nontainer import Store
-from nontainer.adapters.tools import END_INLINE, Toolset
+from nontainer.adapters.tools import DETACH_GRACE, END_INLINE, Toolset
 from nontainer.calltable import note_id
 from nontainer.inbox import Inbox, default_frame, split
 
@@ -207,7 +207,8 @@ def test_a_call_owed_a_note_is_not_trimmed_before_it_is_told(ws, inbox, monkeypa
     from nontainer.calltable import CallTable
 
     table = CallTable(store=ws.store, inbox=inbox, keep=0)
-    toolset = _toolset(ws, inbox, call_table=table)
+    table.attach(ws)
+    toolset = _toolset(ws, inbox)
     put = inbox.put
 
     def failing_put(text, **kwargs):
@@ -384,22 +385,42 @@ def test_a_call_that_runs_in_place_never_detaches(ws, inbox):
     assert out.text.strip() == "done"
 
 
-def test_detach_needs_forked_calls_and_an_inbox(ws, inbox):
+def test_detach_needs_forked_calls_and_an_inbox(ws, inbox, plain_ws):
     with pytest.raises(ValueError, match="calls='fork'"):
         Toolset(ws, detach=True, inbox=inbox)
     with pytest.raises(ValueError, match="needs an inbox"):
-        Toolset(ws, calls="fork", detach=True)
+        # no store opened it, so it has no inbox to default to
+        Toolset(plain_ws, calls="fork", detach=True)
     with pytest.raises(ValueError, match="detach must be"):
         Toolset(ws, calls="fork", detach=-1, inbox=inbox)
     assert Toolset(ws, calls="fork", detach=True, inbox=inbox).detach == 1.5
     assert Toolset(ws, calls="fork", detach=False).detach is None
 
 
+def test_forked_calls_detach_over_the_sessions_inbox_by_default(ws, plain_ws):
+    forked = Toolset(ws, calls="fork")
+    assert forked.detach == DETACH_GRACE and forked.inbox is ws.inbox()
+    # the table it made and attached tells the same inbox
+    assert ws._call_table is forked.call_table
+    assert forked.call_table.inbox is ws.inbox()
+    in_place = Toolset(plain_ws)
+    assert in_place.detach is None and in_place.inbox is None
+    # with no inbox to default to, the default doesn't detach
+    assert Toolset(plain_ws, calls="fork").detach is None
+
+
+def test_a_toolset_records_in_the_table_attached(store, ws):
+    table = store.calls("s")
+    table.attach(ws)
+    toolset = Toolset(ws, calls="fork")
+    assert toolset.call_table is table and toolset.inbox is table.inbox
+
+
 # -- what the agent is told ----------------------------------------------------
 
 
 def test_the_descriptions_say_a_call_can_come_back_still_running(ws, inbox):
-    plain = Toolset(ws, calls="fork", tools="split")
+    plain = Toolset(ws, calls="fork", tools="split", detach=False)
     detaching = _toolset(ws, inbox)
     for name in ("terminal", "run_python"):
         assert "still running" not in plain.description(name)

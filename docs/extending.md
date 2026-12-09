@@ -650,10 +650,13 @@ with the run and its status. With the context manager, an exception
 fails the turn and a `CancelledError` cancels it, so those endings hold
 by construction. A hook-based harness, whose run starts and ends in
 different callbacks, uses `ws.turns.begin` and `turn.end`. As each tool
-result lands the harness calls `turn.deliver_apart()`, which hands
-back the notes queued mid-turn, and sends them in a user message after
-the round's tool results (where a model reads them as someone
-speaking, not as a tool's output); the end settles them. Delegate answers arrive among them: the helper is built with the
+result lands the harness calls `turn.deliver()`, which hands back the
+notes queued mid-turn, and sends them in a user message after the
+round's tool results (where a model reads them as someone speaking,
+not as a tool's output); the end settles them. It calls
+`turn.sending()` as each model request goes out: until then a note
+from the person it delivered still counts as waiting, so it detaches
+the round's later calls. Delegate answers arrive among them: the helper is built with the
 turn's inbox and puts them there.
 
 A run ends `completed`, `cancelled` (stopped from outside), `interrupted`
@@ -731,8 +734,7 @@ the first stopped comes back `killed`, and one the second took back
 **Calls in the background (tier 6).** A harness with `detach` runs
 `terminal` calls on forks, recorded on the call table attached to the
 workspace, and detaches one once a note from the person has waited
-while it runs: a `Toolset(calls="fork", detach=..., inbox=...)` does
-both. It also runs woken turns (`session.wake()`), as for delegation.
+while it runs: a `Toolset(calls="fork")` does both. It also runs woken turns (`session.wake()`), as for delegation.
 The runner gives every session a `gate <name>` terminal command that
 blocks until a `call_ends` event opens it (or the scenario ends), so a
 scenario's call runs until its script says; a `queue_note` just before

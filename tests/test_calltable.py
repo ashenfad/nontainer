@@ -166,7 +166,8 @@ def test_summaries_keep_the_first_line_cut_short():
 
 
 def test_only_the_newest_finished_calls_are_kept(ws):
-    toolset = Toolset(ws, call_table=CallTable(keep=2))
+    CallTable(keep=2).attach(ws)
+    toolset = Toolset(ws)
     for n in range(4):
         toolset.terminal(f"echo {n}")
     calls = toolset.call_table.calls()
@@ -337,7 +338,8 @@ def test_a_kill_before_the_call_reaches_its_sandbox_still_stops_it(ws):
     """An interrupt touches only code already running: the table keeps
     interrupting a killed call until it ends."""
     table = CallTable(poll_every=0.05)
-    toolset = Toolset(ws, calls="fork", tools="split", call_table=table)
+    table.attach(ws)
+    toolset = Toolset(ws, calls="fork", tools="split")
     started = threading.Event()
     real_start = table.start
 
@@ -382,7 +384,8 @@ def test_a_shared_table_is_the_same_calls_for_every_table_on_the_store(tmp_path)
     store = Store(tmp_path)
     try:
         with store.open("s") as ws:
-            toolset = Toolset(ws, calls="fork", call_table=store.calls("s"))
+            store.calls("s").attach(ws)
+            toolset = Toolset(ws, calls="fork")
             toolset.terminal("echo shared")
         assert store.calls("s").calls()[0].summary == "echo shared"
     finally:
@@ -398,9 +401,8 @@ def test_a_shared_table_is_the_same_calls_for_every_table_on_the_store(tmp_path)
 
 
 def test_another_table_can_wait_for_and_stop_a_call(store, ws):
-    toolset = Toolset(
-        ws, calls="fork", tools="split", call_table=store.calls("s", poll_every=0.05)
-    )
+    store.calls("s", poll_every=0.05).attach(ws)
+    toolset = Toolset(ws, calls="fork", tools="split")
     other = store.calls("s", poll_every=0.05)
     thread, box = _in_background(lambda: toolset.run_python(LOOP))
     call_id = _running(other)
@@ -527,7 +529,8 @@ def test_a_lost_wait_for_a_delegate_says_it_only_waited(store, ws):
 
 
 def test_a_forked_call_found_lost_keeps_its_change(store, ws):
-    toolset = Toolset(ws, calls="fork", tools="split", call_table=store.calls("s"))
+    store.calls("s").attach(ws)
+    toolset = Toolset(ws, calls="fork", tools="split")
     other = store.calls("s", beat_every=0.01, orphan_after=0.02)
     thread, box = _in_background(
         lambda: toolset.run_python(
@@ -552,7 +555,8 @@ def test_a_forked_call_found_lost_keeps_its_change(store, ws):
 
 def test_a_sweep_deletes_the_sessions_held_and_lost_calls_left(store, ws):
     table = store.calls("s")
-    toolset = Toolset(ws, calls="fork", tools="split", call_table=table)
+    table.attach(ws)
+    toolset = Toolset(ws, calls="fork", tools="split")
     ws.files.write("/workspace/a.txt", "base\n")
     thread, _ = _in_background(
         lambda: toolset.run_python(
@@ -578,7 +582,8 @@ def test_a_table_without_a_store_has_nothing_to_sweep():
 
 def test_deleting_a_session_deletes_its_calls(store):
     with store.open("gone") as ws:
-        Toolset(ws, call_table=store.calls("gone")).terminal("true")
+        store.calls("gone").attach(ws)
+        Toolset(ws).terminal("true")
     assert store.calls("gone").calls()
     store.delete("gone")
     assert store.calls("gone").calls() == []
@@ -637,17 +642,19 @@ def test_the_agno_toolkit_records_into_the_table_it_is_given(ws):
     from nontainer.adapters.agno import WorkspaceTools
 
     table = CallTable()
-    toolkit = WorkspaceTools(ws, call_table=table)
+    table.attach(ws)
+    toolkit = WorkspaceTools(ws)
     assert toolkit.call_table is table
     assert ws.terminal("ws-ps").stdout == "no calls\n"
 
 
-def test_the_mcp_server_records_into_the_table_it_is_given(ws):
+def test_the_mcp_server_records_into_the_table_attached(ws):
     pytest.importorskip("mcp")
     from nontainer.adapters.mcp import build_server
 
     table = CallTable()
-    build_server(ws, call_table=table)
+    table.attach(ws)
+    build_server(ws)
     table.start("terminal", "echo from elsewhere").finish("done")
     assert "echo from elsewhere" in ws.terminal("ws-ps").stdout
 

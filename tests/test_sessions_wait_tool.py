@@ -332,7 +332,7 @@ def test_a_cancelled_mcp_request_ends_the_wait(ws):
     inbox = Inbox()
     table = CallTable(store=ws.store, inbox=inbox)
     helper = Sessions(ws, runner, inbox=inbox, calls=table)
-    server = build_server(ws, sessions=helper, call_table=table)
+    server = build_server(ws, sessions=helper)
 
     async def main() -> float:
         started = time.monotonic()

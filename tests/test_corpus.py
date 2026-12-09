@@ -70,7 +70,7 @@ class ReferenceSession:
     """The contract, and nothing else, on the turn API: each run is a
     turn (``ws.turn``) that runs the clock's replies, writes files
     through the workspace (one commit per call), delivers queued notes
-    as tool results land (``turn.deliver_apart``) in a user message after
+    as tool results land (``turn.deliver``) in a user message after
     the round's results, and ends by handing the turn its
     body (with a closing note when it was cancelled or failed). The turn
     stores it, settles the inbox and commits once, stamped with the
@@ -88,13 +88,13 @@ class ReferenceSession:
         # the session's own shared inbox: where a note put by its name,
         # from this process or another, arrives
         self.inbox = ws.inbox()
-        self.tools = Toolset(
-            ws,
-            calls="fork",
-            detach=GRACE,
-            inbox=self.inbox,
-            call_table=sessions.calls if sessions is not None else None,
-        )
+        # The helper's table, attached to ws, is the one the toolset
+        # records calls on and a stopped turn closes its scope on, so its
+        # delegates stop with its calls.
+        if sessions is not None:
+            sessions.calls.attach(ws)
+        # forks each call and detaches it over the session's inbox
+        self.tools = Toolset(ws, calls="fork", detach=GRACE)
         self._cancelled = False
         self._interrupted = None
         self._run_id = None
@@ -128,7 +128,7 @@ class ReferenceSession:
         calls = 0
         while True:
             request = self._request(messages, events)
-            self.tools.read()  # every note delivered so far goes out now
+            turn.sending()  # every note delivered so far goes out now
             step = self.clock.next(_sent(request))
             if self._cancelled:
                 status, message = "cancelled", "stopped"
@@ -168,12 +168,8 @@ class ReferenceSession:
                     self.ws.files.write(call.args["path"], call.args["content"])
                     self.ws.commit(info={"tool": call.name})
                     output = "ok"
-                text, notes = turn.deliver_apart()
+                text, notes = turn.deliver()
                 if notes:
-                    # still waiting until the model is sent them: a note
-                    # from the person among them detaches the round's
-                    # later calls as a queued one would
-                    self.tools.unread(notes)
                     held.append(text)
                     events.append(
                         Delivered(
@@ -487,7 +483,7 @@ def test_a_harness_that_never_detaches_is_caught(monkeypatch):
     class Deaf(ReferenceSession):
         def __init__(self, ws, clock, budget=None, sessions=None):
             super().__init__(ws, clock, budget, sessions)
-            self.tools = Toolset(ws, calls="fork", inbox=self.inbox)
+            self.tools = Toolset(ws, calls="fork", detach=False)
 
     class DeafHarness(ReferenceHarness):
         def open(self, ws, clock, *, budget=None, sessions=None):

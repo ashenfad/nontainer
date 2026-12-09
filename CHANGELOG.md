@@ -10,6 +10,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - **The harness corpus covers calls in the background (tier 6)**: a call spoken over comes back as a stand-in, lands or holds its change when it ends, can be stopped, wakes the next turn, and is unsaid by a checkout, each told in a note in the shape a host parses. Harnesses opt in with the `detach` capability.
 - **Scenarios can hold a call open until the script ends it**: the runner's `gate <name>` command, the `call_ends` and `stop_call` events, events between turns, woken turns (`wake`), and `Expect.calls`.
+- **`ws.call_table` reads the table attached to the workspace**, the one `CallTable.attach(ws)` sets.
+
+### Changed
+- **Breaking: `turn.deliver()` is the apart delivery**, `deliver_apart` renamed; the old `deliver(result)` that appended notes to a tool result is gone (`turn.collect()` and `inbox.render(notes)` place notes yourself).
+- **Breaking: the turn counts what the model has not been sent**: `turn.collect()` (so `deliver` and `opening`) counts the person's notes as `turn.unsent` until `turn.sending()`, which the loop calls before each model request; `Toolset.unread` and `Toolset.read` are gone.
+- **Breaking: `Toolset(calls="fork")` detaches by default**, after `DETACH_GRACE`, unless `detach=False`; `WorkspaceTools` follows, and `build_server` never detaches.
+- **Breaking: a toolset finds its call table and inbox on the workspace**: the helper's table, else the attached one (`store.calls(session).attach(ws)`), else one in memory; the inbox is the helper's, else the table's, else, where one is needed, `ws.inbox()`. `call_table=` is gone from `Toolset`, `WorkspaceTools` and `build_server`.
 
 ## 0.21.4 - 2026-12-08
 

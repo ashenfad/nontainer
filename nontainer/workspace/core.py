@@ -661,6 +661,14 @@ class Workspace:
         """
         return self._store
 
+    @property
+    def call_table(self) -> Any:
+        """The call table attached to this workspace
+        (:meth:`CallTable.attach <nontainer.calltable.CallTable.attach>`),
+        which its ``ws-ps`` verb reads and a toolset records its calls in;
+        ``None`` until one is."""
+        return self._call_table
+
     def inbox(self) -> "Inbox":
         """This session's shared inbox (``store.inbox(session)``): one
         object per workspace, opened on first use, so every caller in

@@ -506,9 +506,10 @@ class Store(_Publishing, _Changes):
         calls its tools run, as every process and host on this store
         sees them, outliving them all.
 
-        Pass it to the toolset that runs the session's calls,
-        ``Toolset(ws, call_table=store.calls(ws.session))`` (and
-        ``WorkspaceTools``, ``build_server``): another process lists
+        Attach it to the workspace whose calls the toolset runs,
+        ``store.calls(ws.session).attach(ws)``, before building the
+        ``Toolset`` (or ``WorkspaceTools``, ``build_server``): another
+        process lists
         the calls, waits for one, reads its output, and asks a running
         one to stop, and a call whose process died is marked lost, with
         a note in the session's shared inbox (see
