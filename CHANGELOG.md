@@ -18,6 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking: `Toolset(calls="fork")` detaches by default**, after `DETACH_GRACE`, unless `detach=False` or the attached table tells another inbox; `WorkspaceTools` follows, and `build_server` never detaches.
 - **Breaking: a toolset finds its call table and inbox on the workspace**: the helper's table, else the attached one (`store.calls(session).attach(ws)`), else one in memory; the inbox is the helper's, else the table's, else, where one is needed, `ws.inbox()`. `call_table=` is gone from `Toolset`, `WorkspaceTools` and `build_server`.
 
+- **Breaking: `CallTable.unsay(runs)` replaces `cancel(runs=..., quiet=True)`**: `cancel` keeps `scopes` and `stop` for stopping a turn's calls, and an edit that cuts turns unsays their runs.
+
 ### Removed
 - **Breaking: the inbox's and call table's internal steps are private**: `Inbox.claim`, `requeue`, `recover`, `withdraw_all` and `attempt`, `LiveCall.bind`, `release`, `decide`, `moved`, `kill`, `wait`, `done` and `table`, and the inbox's settings as attributes; `Inbox.shared(kv, name)` is `Inbox(store=KvInboxStore(kv, name))`, and `CallTable.child(name)` is `table.children()[name]`.
 - **Breaking: `ws.turn(sources=)` and `Inbox.deliver_now` are gone**: notes reach a turn through its inbox.

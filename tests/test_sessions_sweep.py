@@ -427,7 +427,7 @@ def test_a_job_whose_run_the_agent_has_yet_to_hear_of_is_not_swept(
         assert name in store.sessions()
 
 
-def test_putting_a_job_back_keeps_what_a_quiet_cancel_wrote_meanwhile(
+def test_putting_a_job_back_keeps_what_an_unsay_wrote_meanwhile(
     parent, store, monkeypatch
 ):
     """The sweep marked the job expired, a turn began reading its answer,
@@ -444,7 +444,7 @@ def test_putting_a_job_back_keeps_what_a_quiet_cancel_wrote_meanwhile(
 
         def withdrawing(ids):
             sessions.inbox.drain()  # a turn starts reading after the mark
-            table.cancel(runs=["r1"], quiet=True)  # and its run is cut
+            table.unsay(["r1"])  # and its run is cut
             return withdraw_all(ids)
 
         monkeypatch.setattr(sessions.inbox, "_withdraw_all", withdrawing)

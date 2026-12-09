@@ -218,25 +218,25 @@ ws-ps out ID                 the result read for a call
   the stop came is caught whichever comes first, with no polling. A
   closed scope is forgotten after `orphan_after`. A turn that ends
   cancelled or interrupted does this for its own scope, so a host stops
-  a turn by stopping its loop. `cancel(runs=)` selects by run, every
-  attempt of it, for an edit that cuts turns from the conversation.
+  a turn by stopping its loop.
   `cancel(..., stop="forked")` closes the scopes as usual but stops only
   the calls running on a fork, for a harness that stops a turn's forked
   calls at once and leaves its delegates' runs to the turn's end.
-- **Unsaying** (`quiet=True`). The agent is never told of a call a
-  quiet cancel selects: a running one is killed and puts no note when
-  it ends, a finished one's note is withdrawn if still pending (from
-  the table's inbox; the toolset hands its own to the table it makes),
-  and the row is marked `quiet`, which no reconcile tells of and
-  `ws-ps` does not list. A cancel
-  that isn't quiet leaves a detached call's end note to say it was
-  stopped.
+- **Unsaying** (`table.unsay(runs)`), for an edit that cuts turns
+  from the conversation. It selects by run, every attempt of it, and
+  closes those calls' scopes. The agent is never told of a call it
+  selects: a running one is killed and puts no note when it ends, a
+  finished one's note is withdrawn if still pending (from the table's
+  inbox; the toolset hands its own to the table it makes), and the row
+  is marked `quiet`, which no reconcile tells of and `ws-ps` does not
+  list. A kill or a cancel leaves a detached call's end note to say it
+  was stopped.
 - The `keep` (100) calls that finished last are kept, and every call
   whose work is on a scratch session (`held`, `lost`) until `sweep(idle=)`
   deletes that session, `idle` seconds after the call ended. With an
   inbox, a call whose note is still queued is kept too, until a
-  reconcile finds the note settled or withdrawn (`Call.heard`), so a
-  quiet cancel can still take it back. The same
+  reconcile finds the note settled or withdrawn (`Call.heard`), so an
+  unsay can still take it back. The same
   sweep retires idle delegates' branches
   ([sessions.md](../sessions.md#retention-an-idle-ttl-the-embedder-sweeps)).
 
@@ -253,7 +253,7 @@ go in place, still rows in the table.
 
 **Detaching a call** (`detach=`). With `calls="fork"`, unless
 `detach=False` (it needs an inbox, the session's by default, and by
-default one the attached table tells too, since a quiet cancel takes a
+default one the attached table tells too, since an unsay takes a
 detached call's end note back from the table's inbox), a `terminal`, `run_python` or
 `test_app` call that runs on a fork runs on a thread of its own while
 the toolset listens to the inbox. Once a `principal` note (the person the agent works for) has
@@ -369,10 +369,12 @@ table.output(id) -> str | None          # the result the agent read, once it end
 table.reconcile()                       # mark lapsed calls lost; tell the agent of
                                         # those, and of detached calls not yet told
 table.kill(id) -> bool                  # stop it (a request, for another table's call)
-table.cancel(*, scopes=(), runs=(), quiet=False, stop="all") -> list[str]
-                                        # stop turn attempts' or runs' calls, refuse
-                                        # later starts in them; quiet: unsay them;
-                                        # stop="forked": stop only forked calls
+table.cancel(*, scopes=(), stop="all") -> list[str]
+                                        # stop turn attempts' calls, refuse later
+                                        # starts in them; stop="forked": stop only
+                                        # forked calls
+table.unsay(runs) -> list[str]          # an edit's cut: stop runs' calls without a
+                                        # note, withdraw their notes, unsay children
 table.wait(id, timeout=None) -> Call    # still .running if it did not end in time
 table.sweep(*, idle, spare=(), min_age=3600) -> list[str]
                                         # delete held and lost calls' sessions and
@@ -437,7 +439,7 @@ class Child:                            # a delegate's child, beside its runs
     expired: bool                       # a sweep took its branch
     run: str | None                     # the run that first asked for it
     scope: str | None                   # that turn attempt, for a run named late
-    unsaid: bool                        # a quiet cancel of that run unsaid it
+    unsaid: bool                        # an unsay of that run took it back
 
 note_id(call_id, owner) -> str          # call-t4.<owner>: the id of that note
 ```

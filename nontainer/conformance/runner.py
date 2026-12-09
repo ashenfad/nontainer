@@ -611,7 +611,7 @@ def _unsay(
     ws: Workspace, helper: Any, run_ids: Sequence[str | None], after_turn: int
 ) -> None:
     """Unsay the turns after the ``after_turn``-th, as a host's edit
-    that cuts them does: a quiet cancel of their runs on the session's
+    that cuts them does: ``unsay`` of their runs on the session's
     call table, the ``sessions`` helper's when there is one. A run a
     kept turn also ran under (a resume continues one in place) is not
     cut."""
@@ -619,7 +619,7 @@ def _unsay(
     cut = {r for r in run_ids[after_turn:] if r is not None and r not in kept}
     table = helper.calls if helper is not None else ws.call_table
     if cut and table is not None:
-        table.cancel(runs=sorted(cut), quiet=True)
+        table.unsay(sorted(cut))
 
 
 def _folded(

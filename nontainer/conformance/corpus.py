@@ -204,9 +204,8 @@ class Checkout:
     ended on: the files and the conversation as they stood then.
 
     The turns after it are cut, as a host's edit cuts them, and the
-    runner (the host here) first unsays them: a quiet cancel of their
-    runs on the session's call table (``CallTable.cancel(runs=...,
-    quiet=True)``), by the run ids their ``RunStarted`` events named,
+    runner (the host here) first unsays them on the session's call
+    table (``CallTable.unsay(runs)``), by the run ids their ``RunStarted`` events named,
     leaving out any a kept turn also ran under (a resume continues a
     run in place). A call or delegate they started is stopped without
     a note, and a note one left pending is withdrawn."""
