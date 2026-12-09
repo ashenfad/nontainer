@@ -1439,8 +1439,8 @@ class Job:
     """The child session, and the delegation's handle."""
 
     task: str
-    """The task the job started with, verbatim. Everything asked of it
-    since, until its answer is heard, is in :attr:`asks`."""
+    """The task its latest run was given, verbatim. Everything asked of
+    that run since, until its answer is heard, is in :attr:`asks`."""
 
     status: JobStatus = "running"
     """One of :data:`JobStatus`."""
@@ -1452,7 +1452,9 @@ class Job:
     started: float = 0.0
     """When the job started, unix epoch seconds: the moment the fork
     was taken, or the moment the task was given for a job continuing a
-    child forked earlier."""
+    child forked earlier. A job whose runs the call table no longer
+    keeps (it expired, or its rows were trimmed) reads :attr:`touched`
+    instead."""
 
     finished: float | None = None
     """When the answer landed, or ``None`` while the job runs. A job
@@ -1460,12 +1462,12 @@ class Job:
     still when it finished."""
 
     touched: float = 0.0
-    """When the caller last dealt with this job, unix epoch seconds:
-    the moment it was given its task, moved forward by reading its
-    answer or keeping it. Retention for a delegate's branch is an idle
-    TTL, so what the sweep measures is time since this rather than
-    time since the job ended — a delegate read every turn is in use,
-    however long ago its run finished."""
+    """When the job was last dealt with, unix epoch seconds: the later
+    of the caller's last ask, pin or un-pin (:attr:`Child.touched
+    <nontainer.calltable.Child.touched>`) and the end of its latest
+    run. Retention for a delegate's branch is an idle TTL, and this is
+    what the sweep measures it from: a delegate dealt with every turn
+    is in use, however long ago its first run finished."""
 
     changed: dict[str, tuple[str, ...]] = field(default_factory=dict, hash=False)
     """``{"seed": [...], "elsewhere": [...]}`` once the job is done:

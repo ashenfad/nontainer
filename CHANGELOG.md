@@ -11,8 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The harness corpus covers calls in the background (tier 6)**: a call spoken over comes back as a stand-in, lands or holds its change when it ends, can be stopped, wakes the next turn, and is unsaid by a checkout, each told in a note in the shape a host parses. Harnesses opt in with the `detach` capability.
 - **Scenarios can hold a call open until the script ends it**: the runner's `gate <name>` command, the `call_ends` and `stop_call` events, events between turns, woken turns (`wake`), and `Expect.calls`.
 - **`ws.call_table` reads the table attached to the workspace**, the one `CallTable.attach(ws)` sets.
+- **`nontainer.sessions.jobs(table)` lists a session's jobs from its call table alone**, as `Sessions.list()` does, for a host reading `store.calls(session)` with no workspace open; `unsaid=True` keeps the children an edit unsaid.
 
 ### Changed
+- **A job's `touched` counts from its latest run's end too**, as the retention sweep does, and a job with no run left reads `started` as when it was last dealt with rather than `0`, so `sessions list` places it by that.
 - **Breaking: `turn.deliver()` is the apart delivery**, `deliver_apart` renamed; the old `deliver(result)` that appended notes to a tool result is gone (`turn.collect()` and `inbox.render(notes)` place notes yourself).
 - **Breaking: the turn counts what the model has not been sent**: `turn.collect()` (so `deliver` and `opening`) counts the person's notes as `turn.unsent` until `turn.sending()`, which the loop calls before each model request; `Toolset.unread` and `Toolset.read` are gone.
 - **Breaking: `Toolset(calls="fork")` detaches by default**, after `DETACH_GRACE`, unless `detach=False` or the attached table tells another inbox; `WorkspaceTools` follows, and `build_server` never detaches.

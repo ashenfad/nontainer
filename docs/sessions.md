@@ -21,7 +21,7 @@ convention over `fork`, `diff`, `take` and `merge`, not new
 primitives.
 
 ```python
-from nontainer.sessions import Sessions
+from nontainer.sessions import Sessions, jobs
 
 sessions = Sessions(ws, runner, *, inbox, budget=None, max_workers=4, chain=(), loop=None,
                     calls=None)
@@ -29,6 +29,8 @@ sessions.ask(task, *, name=None, paths=None, inherit=None,
              fork_from=None, resume=None, wait=False, budget=None,
              runner=None) -> Job | Answer
 sessions.list() -> list[Job]         # a read; a dead process's run shows running until a reconcile
+jobs(table, *, unsaid=False) -> list[Job]  # the same read from a call table alone (store.calls(session));
+                                     # unsaid=True keeps the children an edit unsaid
 sessions.result(name) -> Answer      # a read; JobRunning while it runs
 sessions.collect(name) -> Answer     # result(), its pending note taken back: for a caller that hands it on
 sessions.cancel(name) -> Job        # stops the run: its answer discarded, a note says so

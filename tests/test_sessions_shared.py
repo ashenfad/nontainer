@@ -19,7 +19,8 @@ import pytest
 from delegate_notes import age, answered, answers, ghost, heard, latest
 
 from nontainer import BranchExpired, SessionsError, Store
-from nontainer.sessions import Sessions, render_answer, render_jobs, run_action
+from nontainer.calltable import CallTable, Child
+from nontainer.sessions import Sessions, jobs, render_answer, render_jobs, run_action
 from nontainer.wsgit import register_wsgit
 from nontainer.wsps import _list as _wsps_list
 
@@ -126,6 +127,50 @@ def test_a_restarted_helper_finds_its_jobs_and_answers(helpers, store):
     assert answers(third) == []  # heard once, across restarts
     assert third._outstanding() == []
     assert str(third.result(job.name)) == "found it"
+
+
+def test_jobs_reads_a_sessions_delegates_from_the_store_alone(helpers, store):
+    first = helpers(Gated(store, "found it"))
+    job = first.ask("look")
+    landed(first, job.name)
+    first.close()
+
+    [seen] = jobs(store.calls("analyst"))
+    assert (seen.name, seen.status) == (job.name, "answered")
+    assert [seen] == helpers().list()
+
+
+def test_a_jobs_idle_time_counts_from_its_runs_end(helpers, store):
+    helper = helpers(Gated(store))
+    job = landed(helper, helper.ask("look").name)
+    child = store.calls("analyst").children()[job.name]
+    assert job.finished is not None
+    assert job.touched == max(child.touched, job.finished) == job.finished
+
+
+def test_jobs_keeps_an_unsaid_child_only_when_asked():
+    table = CallTable()
+
+    def add(rows, read):
+        rows.children["s.kept"] = Child("s.kept", touched=1.0)
+        rows.children["s.cut"] = Child("s.cut", touched=2.0, unsaid=True)
+        return None, {}, set()
+
+    table.records.change(add)
+    assert [j.name for j in jobs(table)] == ["s.kept"]
+    assert [j.name for j in jobs(table, unsaid=True)] == ["s.kept", "s.cut"]
+
+
+def test_a_job_with_no_run_left_reads_when_it_was_last_dealt_with():
+    table = CallTable()
+
+    def add(rows, read):
+        rows.children["s.kid"] = Child("s.kid", touched=42.0, expired=True)
+        return None, {}, set()
+
+    table.records.change(add)
+    [job] = jobs(table)
+    assert (job.status, job.started, job.touched) == ("expired", 42.0, 42.0)
 
 
 def test_an_answer_is_heard_once_across_helpers(helpers, store):

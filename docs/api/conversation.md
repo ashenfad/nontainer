@@ -322,7 +322,7 @@ Usage(input_tokens, cached_tokens)
 Compacted(through, runs, first, summary, tokens_before, tokens_after)
 RunEnded(status: RunStatus, message)       # last, always
 
-DeliveredNote(id, text, kind, label, job, answer)  # answer: a delegate's Answer
+DeliveredNote(id, text, kind, label, call, answer)  # answer: a delegate's Answer
 DeliveredNote.of(note), Compacted.of(fold)  # from an inbox Note, a compaction Fold
 
 TurnEvent = Union[...]                     # the nine above (TURN_EVENTS)
