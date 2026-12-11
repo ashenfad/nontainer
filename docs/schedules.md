@@ -53,3 +53,29 @@ time zone defaults to `UTC` and applies to new schedules without `--tz`.
 The clock offers the latest due occurrence first after downtime. For each recurring schedule it retains up to 50 older missed occurrences from the preceding day. The wake callback also signals notes delivered during crash recovery. At host startup, check the shared inbox for notes that were already delivered before the last shutdown. Hosts that open workspaces in another process should reopen the session before reading a remote land. A resident handle can continue to see its earlier snapshot.
 
 The roadmap describes subsequent work for delegates, Studio clients and external schedulers. [Schedules roadmap](roadmap/schedules.md)
+
+### Reading schedule status
+
+Use the same registry as the clock to populate a host's schedules panel.
+
+```python
+snapshot = registry.statuses("reports")
+for name, status in snapshot.schedules.items():
+    print(name, status.state, status.next_due, status.last)
+for error in snapshot.errors.values():
+    print(error.path, error.message)
+```
+
+The snapshot includes the source commit, valid definitions with effective state,
+holds, next nominal due times, the most recent outcome, and today's UTC counts.
+Invalid definitions appear in `errors`. Pass the workspace's custom `root` if it
+uses one. The registry reads history, controls, and any one-shot claims in a
+single batch and retries if the branch moved during the read. Runtime state uses
+the backend's batch-read consistency. A missing session
+returns an empty snapshot with a `None` commit.
+
+`FireRecord.due` is the nominal occurrence time. `started` records when the fire
+was admitted, and `finished` records when it finished or its loss was observed.
+A land recovered after a crash uses the landed commit's timestamp. A skipped or
+missed occurrence has no `started` value. History written before timestamps
+were recorded returns `None` for both fields.

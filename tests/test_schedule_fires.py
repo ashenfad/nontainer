@@ -136,6 +136,10 @@ def test_self_ending_fire_recovers_exactly_once(
         row = restarted.calls("home").get(occurrence)
         assert row.recorded and row.noted
         assert (row.commit is None) is file_stays
+        assert record.started == row.started
+        assert record.finished == row.finished
+        if point == "after_land":
+            assert record.finished == next(restarted.repo.log(commit=row.commit)).time
 
         with restarted.open("home") as ws:
             assert ws.files.exists("cron/build.cron") is file_stays
