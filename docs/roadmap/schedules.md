@@ -3,7 +3,7 @@
 This design gives agents in nontainer and world terminal verbs to run
 work later or on a cadence. A scheduled command can also wake the agent.
 
-> **Implementation branch:** [Scheduled commands](../schedules.md) describes the Python v1 API on this branch.
+> [Scheduled commands](../schedules.md) describes the shipped Python v1 API.
 >
 > [Schedules for published apps](app-schedules.md) is a companion proposal.
 > It can proceed independently of the workspace delegates in round 2.
