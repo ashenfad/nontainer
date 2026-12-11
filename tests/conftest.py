@@ -39,6 +39,7 @@ def plain_ws(tmp_path):
 # dbname=nontainer_test); it is dropped and recreated. Under pytest-xdist
 # each worker takes a database of its own (nontainer_test_gw0, ...): one
 # worker dropping a database the others are using would sever them.
+_postgres_dsn = None
 if os.environ.get("NONTAINER_TEST_KV") == "postgres":
     import sys
 
@@ -52,7 +53,7 @@ if os.environ.get("NONTAINER_TEST_KV") == "postgres":
     _basename = psycopg.conninfo.conninfo_to_dict(_base)["dbname"]
     _worker = os.environ.get("PYTEST_XDIST_WORKER")
     _dbname = f"{_basename}_{_worker}" if _worker else _basename
-    _dsn = psycopg.conninfo.make_conninfo(_base, dbname=_dbname)
+    _postgres_dsn = psycopg.conninfo.make_conninfo(_base, dbname=_dbname)
     _admin = psycopg.conninfo.make_conninfo(_base, dbname="postgres")
     with psycopg.connect(_admin, autocommit=True) as _c:
         _c.execute(f'DROP DATABASE IF EXISTS "{_dbname}" WITH (FORCE)')
@@ -70,7 +71,7 @@ if os.environ.get("NONTAINER_TEST_KV") == "postgres":
     # Several workers share the server's connection limit (100 by
     # default), so each keeps its pool well under a share of it.
     _pool = ConnectionPool(
-        _dsn,
+        _postgres_dsn,
         min_size=2,
         max_size=16 if _worker else 32,
         kwargs={"autocommit": True},
@@ -94,6 +95,12 @@ if os.environ.get("NONTAINER_TEST_KV") == "postgres":
         for item in items:
             if "disk_only" in item.keywords:
                 item.add_marker(skip)
+
+
+@pytest.fixture
+def store_postgres_dsn():
+    """Connection settings for subprocesses that do not load this conftest."""
+    return _postgres_dsn
 
 
 def pytest_configure(config):
