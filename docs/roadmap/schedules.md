@@ -92,7 +92,7 @@ schedule, glob a `*`, and read the command's own flags as the schedule's.
   - **Every add echoes what it parsed:** the name, the file, the schedule,
     the zone, the next three fires in local time with how far off each is,
     and whether fires can write files. A wrong parse shows at once.
-  - **It also reads the registry's hold for the name,** so a schedule the
+  - **It also reads the registry's hold for the file it wrote,** so a schedule the
     embedder won't run says so at once: a `Hold` carries a reason ("held:
     one-shots aren't supported here", "awaiting approval"). An embedder
     can no longer refuse at add time, since the verb writes a file; this
@@ -350,6 +350,12 @@ These go in the help text and the skill.
   refuses a changed note under one id today. It finds the pending note by
   `Note.origin`, not a fixed id: a settled note's id is remembered for
   seven days.
+  - **Each fire id folded in is a receipt.** The replace op takes the fire
+    id, and the inbox keeps it for the time it keeps a settled note's id
+    (`SETTLED_TTL`, seven days), after the note is taken too. A repeat put
+    for a fire already delivered, pending or taken, is a no-op. Call notes
+    get this from their id being the call's; merging per schedule needs
+    the receipt instead.
 - **A delegate's answer** puts a note, as today. With `--allow-nothing` a
   "nothing" answer puts none.
 - **At the start of a turn,** the wake hint points at what changed since the
@@ -478,6 +484,13 @@ the session's branch.
     reconcile sees every change. It doesn't cover the scripts the line
     calls, which are the agent's workspace code; approving `python
     check.py` approves whatever `check.py` says when it runs.
+    - **The check is made against the file a fire runs.** The reconcile
+      can lag: approve version A, and the agent commits B, and a clock may
+      start a fire on B before the reconcile holds it again. So `hold`
+      takes the file's revision (a hash of its contents), and `run_fire`
+      asks it with the revision at the fork's base, where it decides. A
+      registry that requires approval holds any revision it hasn't
+      approved. A fire already running on A still finishes.
 
   A schedule fires when its file says it's active and the registry isn't
   holding it. `ws-cron ls` shows holds with who keeps them.
@@ -685,7 +698,7 @@ record(fire, result)               # every fire's end, lost ones included
 started(fire, external)            # a fire's own outside reference (a Job), while it runs
 fires(session, name, n) -> [FireRecord]       # the last N
 status(session, name) -> next, last, counts   # counts per day; an outside registry fills in what it knows
-hold(session, name) -> Hold | None            # the embedder's own holds; the default has none
+hold(session, name, revision) -> Hold | None  # the embedder's own holds, for this version of the file; the default has none
 pause_session(session) / resume_session(session)   # the kill switch
 kill(fire)                         # tells the embedder; the row's kill is nontainer's
 drop(sessions)                     # forgets these sessions' runtime state and kills their fires
@@ -777,11 +790,12 @@ The steps:
    under the same id.
 
    **A row outlives the window its fire could start in.** Dedup holds only
-   while the row is kept, so retention never drops a row whose fire could
-   still start: a scheduled fire must start before its deadline, which
-   falls before the next due time, so the last N rows (N of at least 2)
-   cover it; a one-shot's row is kept at least as long as its `--late`
-   window, which is capped at the day rows of removed schedules are kept.
+   while the row is kept, so retention is by time, not count: a row is
+   kept until its fire can no longer start (for a scheduled fire, its
+   deadline, before the next due time; for a one-shot, its `--late`
+   window, capped at a day) and its recording and note are settled.
+   Manual runs don't push scheduled rows out. `ws-cron log` shows the last
+   N; that's display only.
 
    Fire rows of fast schedules lapse sooner than the table's 300 s, so a
    lost fire doesn't block the next one. That's new machinery, not a
@@ -804,7 +818,8 @@ The steps:
    - **The fork comes first, and the decision is made from its base
      commit**. `run_fire`
      reads the schedule from the commit the fork was taken at, decides
-     there, and runs that line. The line and the files it names always
+     there (the file's state and the registry's hold for that revision of
+     it), and runs that line. The line and the files it names always
      come from one snapshot, and a stop that landed before the fork is
      always honoured; a stop found there ends the row `skipped`. Step 0
      stays as the cheap exit before anything is opened.
@@ -820,9 +835,12 @@ The steps:
    note is put, and the row ends `killed`. Then a
    fork that changed nothing lands nothing (`ws.land` returns
    `None`), and a frozen fork has nothing to land. The commit's info is
-   `{"tool": "ws-cron", "schedule", "due"}`. Before the land, the fire's
-   pending note (its buffered texts, per `notify`) is written onto its row,
-   so a crash after the land can't lose it. When the land itself removes
+   `{"tool": "ws-cron", "schedule", "due", "fire"}`: the fire id is how
+   recovery finds the land, as `land_call`'s operation id is. Before the
+   land, the fire's pending note (its buffered texts, per `notify`) is
+   written onto its row, so a crash after the land can't lose it. A fire
+   that changed nothing has no commit to find, so its row is marked ended
+   before its note is put. When the land itself removes
    the schedule's own file (a schedule ending itself), the fire still puts
    its note, marked final on the row, so its last word ("build passed")
    isn't dropped with the schedule. A conflict fails the fire:
@@ -948,9 +966,17 @@ What a fire's rules come to:
       for every row not yet recorded, and put the note stored on every
       row not yet noted, even after the schedule's file is gone (a final
       note stays final);
+    - **a lost row with a stored note is first checked for its land:**
+      recovery looks for the fire id in the info of the session's commits
+      after the row's base. Found, the fire landed: it's recorded `ok` and
+      its note goes out once. Not found, it died before landing: it's
+      recorded lost, its buffered text is dropped (a schedule ending
+      itself never ended, and its file is still there), and only a loss
+      note goes out, per `notify`;
     - both are idempotent by fire id: `registry.record` upserts, and the
-      schedule's pending note keeps the fire ids folded into it, so a
-      repeat is a no-op;
+      inbox keeps a receipt for every fire id it folded into a note, after
+      a turn takes the note too, so a repeat neither queues a note nor
+      wakes the agent again;
     - the command never runs again for it.
 
     Counts, `ws-cron log` and an opt-in auto-pause see every loss; the
@@ -1296,7 +1322,8 @@ in rounds, each adding a layer without reworking the one before.
    2. `ws-at` and `ws-cron add|ls|log|run|rm|pause|resume` over `cron/`
       files; the rules that fires and delegates can't schedule; `home` and
       adopting with `resume`; sweeping settled one-shots;
-   3. `Wake`: no budget by default (documented as unbounded),
+   3. `Wake`: no budget by default (documented as unbounded, and a
+      `Breaking:` line in the CHANGELOG naming the previous default of 10),
       `regain_every`, a "not yet" decision with a time, and a failed woken
       turn putting its notes back, marked re-delivered, with a backoff, up
       to 3 in a row;
@@ -1315,9 +1342,14 @@ in rounds, each adding a layer without reworking the one before.
 4. **A live headless probe** of the help text, with a hostile `ws-wake`
    payload.
 5. **The first shared conformance scenario:** the self-ending build
-   watcher, an edit from a turn while it runs, and a forced restart
-   between the land and the note. It should end with one final alert,
-   one recorded outcome, the edit kept, and the command not run again.
+   watcher, with an edit from a turn while it runs, restarted at each
+   crash point. In every case the command runs once and the edit is kept.
+
+   | Crash point | Expected after restart |
+   |---|---|
+   | After the note is stored on the row, before the land | the file stays; the fire is recorded lost, with no success alert |
+   | After the land, before the note is put | the deletion stays; one final alert |
+   | After a turn takes the note, before the row is marked `noted` | no second note and no second wake |
 
 ### Round 2: delegates and operations
 
