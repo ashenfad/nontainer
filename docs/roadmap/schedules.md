@@ -210,7 +210,9 @@ at a commit, from any process.
     latest of them);
   - `$CRON_LAST`: the last successful fire's due time, empty before the
     first;
-  - `$CRON_FIRE`: this fire's id, a key for anything it writes outside;
+  - `$CRON_FIRE`: a key for anything this fire writes outside: the
+    session and the fire id, `<session>/<name>.<due ms>`, so two
+    sessions' schedules with one name and due time never share it;
   - `$CRON_MISSED`: how many missed fires this one stands for.
 - **The session's own env.** That means the same grants, host objects and
   commands a turn has, unless the embedder built a narrower one for fires
@@ -413,7 +415,11 @@ These go in the help text and the skill.
   - `cancelled` and `interrupted` stay as they are, with waking off until
     the person speaks;
   - a woken turn that ends `failed` puts back the notes it opened with, as
-    a failed store already does, so the alert isn't lost;
+    a failed store already does, so the alert isn't lost. They come back
+    marked as re-delivered, with what the failed turn did ("an earlier
+    turn that saw this failed after 3 tool calls"): a turn that acted
+    outside before failing could otherwise be repeated, and the mark
+    tells the agent to check first;
   - the next try waits a backoff: 1, then 5, then 15 minutes;
   - after 3 failed turns in a row, waking turns off until the person
     speaks, and says so once.
@@ -467,7 +473,11 @@ the session's branch.
     survives the agent removing and re-adding the schedule;
   - **"held until approved"** for any schedule that becomes active: new,
     resumed, or restored by a rewind. The embedder doesn't need to know
-    why, so nontainer exposes nothing extra.
+    why, so nontainer exposes nothing extra. An approval covers one
+    version of the file: any edit to it holds it again, since the
+    reconcile sees every change. It doesn't cover the scripts the line
+    calls, which are the agent's workspace code; approving `python
+    check.py` approves whatever `check.py` says when it runs.
 
   A schedule fires when its file says it's active and the registry isn't
   holding it. `ws-cron ls` shows holds with who keeps them.
@@ -726,6 +736,8 @@ The steps:
    - it's `stale`: `due` isn't one of the times its current `when` gives,
      because the schedule changed after the clock planned this fire.
 
+   A paused or held one-shot at its time is the exception: it gets a
+   `waiting` row instead, so it can still run if resumed in its window.
    Either way nothing is opened, and the outcome is claimed as a row before
    it's recorded (step 1), so several hosts record it once and a restart
    doesn't look back and run it.
@@ -733,10 +745,13 @@ The steps:
      running what's been stopped, or recreating a deleted session.
      `Store.open` creates a session that doesn't exist, so `open` must
      open existing sessions only.
-   - **`due`:** when it's omitted (a CronJob pod isn't told its scheduled
-     time), `run_fire` derives the nominal time from the spec and the
-     clock: the latest due time not after now, and never before `since`.
-     Jitter never enters the fire id.
+   - **`due`:** a clock passes the nominal due time, never the time it
+     happens to call. An outside clock passes the time it was asked to
+     run for: a Kubernetes Job carries its CronJob's scheduled time
+     (`batch.kubernetes.io/cronjob-scheduled-timestamp`). Omitted, `run_fire`
+     derives the latest due time not after now (never before `since`),
+     which is best effort only: a retry that crosses a due boundary gets
+     a new fire id and runs again. Jitter never enters the fire id.
 1. **Claim.** One compare-and-swap on the session's call table
    (`store.calls(session)`, with no session open) that:
    - marks this schedule's lapsed fire rows lost;
@@ -756,7 +771,17 @@ The steps:
    ok, failed, killed,
    skipped (step 0, overlap, queue full) and missed alike. A second host,
    or a restart's look-back, finds the fire settled and runs nothing. Fire
-   rows gain one end state, `skipped`, which only they use.
+   rows gain one end state, `skipped`, which only they use, and one state
+   that isn't an end, `waiting`, for a one-shot blocked at its time (see
+   one-shots below): a later claim may turn a `waiting` row into a run
+   under the same id.
+
+   **A row outlives the window its fire could start in.** Dedup holds only
+   while the row is kept, so retention never drops a row whose fire could
+   still start: a scheduled fire must start before its deadline, which
+   falls before the next due time, so the last N rows (N of at least 2)
+   cover it; a one-shot's row is kept at least as long as its `--late`
+   window, which is capped at the day rows of removed schedules are kept.
 
    Fire rows of fast schedules lapse sooner than the table's 300 s, so a
    lost fire doesn't block the next one. That's new machinery, not a
@@ -783,15 +808,24 @@ The steps:
      come from one snapshot, and a stop that landed before the fork is
      always honoured; a stop found there ends the row `skipped`. Step 0
      stays as the cheap exit before anything is opened.
+   - **Only a stop reaches a fire already running.** At the land, the
+     re-read checks that the schedule is still there, active and home;
+     any other edit, such as a new command line, takes effect from the
+     next fire, as editing a crontab doesn't kill a running job. The row
+     records the line the fire ran, and its note says so when that line
+     isn't the file's current one ("ran the earlier line: `python
+     old.py`").
 5. **Land.** First, under the session lock, `run_fire` reads the file at
    the head again: if it's gone, paused or not home, nothing lands, no
    note is put, and the row ends `killed`. Then a
    fork that changed nothing lands nothing (`ws.land` returns
    `None`), and a frozen fork has nothing to land. The commit's info is
-   `{"tool": "ws-cron", "schedule", "due"}`. When the land itself removes
+   `{"tool": "ws-cron", "schedule", "due"}`. Before the land, the fire's
+   pending note (its buffered texts, per `notify`) is written onto its row,
+   so a crash after the land can't lose it. When the land itself removes
    the schedule's own file (a schedule ending itself), the fire still puts
-   its note, marked final, so its last word ("build passed") isn't dropped
-   with the schedule. A conflict fails the fire:
+   its note, marked final on the row, so its last word ("build passed")
+   isn't dropped with the schedule. A conflict fails the fire:
    - the latest conflicting change stays held on its scratch session, and
      older held ones are dropped;
    - the note names the paths and the commits that changed them.
@@ -893,22 +927,34 @@ What a fire's rules come to:
     ls` and `ws-at -l` mark it `done`; an agent that keeps setting
     reminders never has more than a handful.
   - The clock runs a due one-shot once and then ignores its file. A
-    paused or held past-due one is skipped once, not on every tick:
-    resumed within its window it runs, later it's recorded as missed with
-    a note.
+    paused or held one at its time gets one `waiting` row, not a skip on
+    every tick and not an end state: resumed within its `--late` window,
+    the claim turns the row into the run, under the same id; once the
+    window passes, the row ends `missed`, with one note. A `waiting` row
+    doesn't make the file settled.
   - A restored one-shot whose time hasn't come is pending again, which is
     the undo a rewind past `ws-at -r` should give. Its history stays in
     the registry, so `ws-cron log NAME` shows the fire after the file is
     gone.
 - **Lost fires** (a process or pod died): the row's lease lapses, and
   whichever table reconciles marks it lost.
-  - **Recording is owed, not pushed**. Any table object can mark a row lost,
-    including one a
-    dashboard opened that has never heard of the registry, so a hook
-    would miss some. A fire row carries `recorded`, as a call row carries
-    `noted`: `run_fire`'s claim and the `reconcile` helper call
-    `registry.record` for every row that's owed. Counts, `ws-cron log` and
-    an opt-in auto-pause see every loss.
+  - **Recording and delivery are owed, not pushed**. Any table object can
+    mark a row lost, including one a dashboard opened that has never heard
+    of the registry, so a hook would miss some, and a process can die
+    between landing a fire and putting its note, or between recording it
+    and saying so. A fire row carries `recorded` and `noted`, as a call row
+    carries `noted`:
+    - `run_fire`'s claim and the `reconcile` helper call `registry.record`
+      for every row not yet recorded, and put the note stored on every
+      row not yet noted, even after the schedule's file is gone (a final
+      note stays final);
+    - both are idempotent by fire id: `registry.record` upserts, and the
+      schedule's pending note keeps the fire ids folded into it, so a
+      repeat is a no-op;
+    - the command never runs again for it.
+
+    Counts, `ws-cron log` and an opt-in auto-pause see every loss; the
+    target is one final alert and one recorded outcome per fire.
   - Its note goes through the fire path: label `ws-cron`, `notify`
     respected, held for the next turn.
 - **Kills:**
@@ -929,8 +975,10 @@ What a fire's rules come to:
 
 ### The model-free call
 
-`Toolset.run(tool, args, *, scope, run)` works for any tool, and
-`run_background` is the same on a thread. The model's call path (`_call`
+`Toolset.run(tool, args, *, scope, run)` runs a tool with no model, and
+`run_background` is the same on a thread. v1 needs it for the terminal
+only, so it's built for that one tool, and generalized when a second
+caller wants another. The model's call path (`_call`
 in nontainer, `#record` in world) can't be reused as it is:
 - it holds `Toolset.lock` for the whole call, so a fire through the
   session's live toolset would block the agent's own calls;
@@ -1010,6 +1058,11 @@ Where each embedder's clock runs:
       every few minutes with a 15-minute lease is a modest number of
       GitHub calls. Whether the token may write refs outside branches is
       checked in round 3.
+    - **At most once holds per device; across a handoff it's best
+      effort.** A fire that wrote only outside the workspace leaves
+      nothing to sync, so the next holder may not see its row and can
+      run it again. Outside writes key on `$CRON_FIRE`, which names the
+      session, to make a repeat harmless.
     - A device that can't reach the repo can't take or renew the lease;
       a holder that goes offline keeps running until its lease lapses,
       and a double is possible only then.
@@ -1216,8 +1269,8 @@ in rounds, each adding a layer without reworking the one before.
       and the home session's name through the scratch session's call id
       and the call table; a delegate marker `Sessions._fork` writes on a
       child;
-   2. `Toolset.run` / `run_background`, model-free, for any tool, with
-      read-only fires on a frozen fork at the head;
+   2. `Toolset.run` / `run_background`, model-free, for the terminal
+      only, with read-only fires on a frozen fork at the head;
    3. the claim: one compare-and-swap in the call table (reconcile, dedup
       by key, overlap against the schedule's other fire rows, insert), and
       the `recorded` flag, so every ended fire row is recorded;
@@ -1229,7 +1282,9 @@ in rounds, each adding a layer without reworking the one before.
    6. the file format (`home`, `since`), `store.schedules` and the
       `reconcile` helper; noticing changes by comparing heads;
    7. the thin registry (`record`, `fires`, `status`, `hold`,
-      `pause_session`, `drop`, `reconciled`), and `run_fire` / `FireResult`
+      `pause_session`, `drop`, `reconciled`), nontainer-studio's internal
+      shape until a second embedder, frozen in round 4; `run_fire` /
+      `FireResult`
       with its re-reads, the
       decision from the fork's base, and `manual=True`;
    8. the default `Scheduler`: head comparison over the sessions the
@@ -1243,7 +1298,8 @@ in rounds, each adding a layer without reworking the one before.
       adopting with `resume`; sweeping settled one-shots;
    3. `Wake`: no budget by default (documented as unbounded),
       `regain_every`, a "not yet" decision with a time, and a failed woken
-      turn putting its notes back, with a backoff, up to 3 in a row;
+      turn putting its notes back, marked re-delivered, with a backoff, up
+      to 3 in a row;
    4. the `ws-cron` frame;
    5. the help text and the skill, and `ws-git`'s dirty-tree refusal
       noting that schedules' paths count and dropping them deletes data.
@@ -1258,6 +1314,10 @@ in rounds, each adding a layer without reworking the one before.
    without the agent.
 4. **A live headless probe** of the help text, with a hostile `ws-wake`
    payload.
+5. **The first shared conformance scenario:** the self-ending build
+   watcher, an edit from a turn while it runs, and a forced restart
+   between the land and the note. It should end with one final alert,
+   one recorded outcome, the edit kept, and the command not run again.
 
 ### Round 2: delegates and operations
 
@@ -1349,7 +1409,15 @@ in rounds, each adding a layer without reworking the one before.
 
 1. **To check:** is a second writable open of one session, landing from
    another process, supported? The #429 coordinator lands in the session's
-   own process, and a fire on a pod wouldn't.
+   own process, and a fire on a pod wouldn't. A probe in review (two
+   processes on one Disk store) found the guarded land works: the second
+   process landed a fork with `expect_head=base` while the resident
+   process held a pending edit, and reopening showed both. The resident
+   handle's next read missed the landed file, though. Left to check:
+   whether an open session woken by the fire sees the land on its first
+   read while keeping pending edits, and the Postgres backend.
+   nontainer-studio runs fires in the session's own process, so v1
+   doesn't depend on it.
 
 ## Appendix: the evidence
 
