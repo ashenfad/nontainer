@@ -5,8 +5,9 @@ work later or on a cadence. A scheduled command can also wake the agent.
 
 > [Scheduled commands](../schedules.md) describes the shipped Python v1 API.
 >
-> [Schedules for published apps](app-schedules.md) is a companion proposal.
-> It can proceed independently of the workspace delegates in round 2.
+> [Schedules for published apps](app-schedules.md) come next in the
+> [build order](#build-order). A headless app can run independently of
+> the session that built it.
 >
 > **Design review, 2026-12-10.** Two rounds of
 > review are folded in, the second after schedules became files in
@@ -14,6 +15,8 @@ work later or on a cadence. A scheduled command can also wake the agent.
 > prototype and the measurements behind the design are in the appendix.
 
 ## The idea in brief
+
+For a workspace, the session owns the schedule and the shell runs it.
 
 - **A schedule is a file.** Each one is a file in the workspace's `cron/`
   directory holding a command line, by convention, as an app is `app/`.
@@ -509,8 +512,9 @@ the session's branch.
   the morning briefing"'`. Its note is `mechanism`, subject to the wake
   budget and a Stop like any other, so after a Stop the briefing waits for
   the person's next message.
-- **Later, not v1:** schedules the person owns, and schedules published to
-  outlive their session (see the roadmap).
+- **Other owners.** A [published app](app-schedules.md) can own work
+  that outlives the session. Schedules the person owns remain a
+  [future direction](#roadmap-not-now).
 
 ## How a fire runs
 
@@ -1268,7 +1272,7 @@ Only `--resume NAME` continues one.
 
 ## `ws-git` additions
 
-- **A dirty tree blocks only what it would touch** (round 2). Today, once the
+- **A dirty tree blocks only what it would touch** (round 2.1). Today, once the
   agent has a `ws-git` commit, `merge`,
   `revert` and `cherry-pick` refuse over any staged or unstaged path, so
   an hourly collector's `data/prices/` blocks merging a delegate's change
@@ -1295,9 +1299,19 @@ Only `--resume NAME` continues one.
 
 ## Build order
 
-v1 is scripts and `ws-wake`, end to end in nontainer
-and nontainer-studio. Delegates, the browser and outside embedders follow
-in rounds, each adding a layer without reworking the one before.
+These numbers describe implementation order, independent of package
+versions. Finish the workspace release, then test scheduling in a second
+environment before tackling delegate lifetimes and cancellation.
+
+| Milestone | Deliverable |
+| --- | --- |
+| 1.0 | Release workspace schedules and finish the [Studio integration](https://github.com/ashenfad/nontainer-studio/pull/130). |
+| 1.1 | Run a headless app on a frozen publication, then add durable scheduling and a clock in nontainer. |
+| 1.2 | Publish, test and manage scheduled apps in Studio. |
+| 2.0 | Delegate from workspace schedules with `ws-sessions`. |
+| 2.1 | Extend workspace schedule controls and `ws-git` operations. |
+| 3 | Bring workspace scheduling to the browser. |
+| 4 | Validate outside embedders and stabilize the protocol. |
 
 ### v1
 
@@ -1362,12 +1376,35 @@ in rounds, each adding a layer without reworking the one before.
    | After the land, before the note is put | the deletion stays; one final alert |
    | After a turn takes the note, before the row is marked `noted` | no second note and no second wake |
 
-### Round 2: delegates and operations
+### 1.1 and 1.2 — published apps
 
-- `ws-sessions` as a verb, bound to the home session; `AnswerStatus
-  "nothing"`, `allow_nothing` and `--allow-nothing`;
-- a fire including its delegates, their retention with the fire row,
-  `Child.fire`, and `origin` to the runner;
+**Publish an app to run an automation independently.** A headless app
+can contain just `app/api/_cron.py` and a private POST handler. It needs
+no frontend, public endpoint, agent harness or surviving session. This
+retires the proposal to publish standalone schedules. A workspace's
+`cron/` files stay with the session. Publishing never promotes its
+commands or makes a second set of jobs.
+
+Follow the [five implementation steps](app-schedules.md#implementation-order).
+In nontainer, prove private dispatch first, then build the registry and
+clock. In Studio, connect the deployment lifecycle and controls before
+teaching agents how to build and test these apps. Reuse the timing rules
+and extract common code where the two implementations demonstrate a need.
+Keep the external protocol open until round 4.
+
+Alongside 1.2, try a nightly briefing independently with agex and Agno.
+The model-free app works without that experiment or workspace delegation.
+
+### Round 2.0: workspace delegation
+
+- Bind `ws-sessions` to the home session. Add the `"nothing"` answer
+  status, `allow_nothing` and `--allow-nothing`.
+- Include delegates in the fire and retain them with its row. Add
+  `Child.fire` and pass `origin` to the runner. Verify a quiet answer,
+  cancellation and a deadline with both Agno and agex.
+
+### Round 2.1: workspace operations
+
 - `ws-cron set|kill`;
 - `--overlap allow|replace`, `notify=change`, `--jitter`;
 - `ws-git merge`, `revert` and `cherry-pick` refusing only over the paths
@@ -1412,16 +1449,12 @@ in rounds, each adding a layer without reworking the one before.
     change the agent asks for come back `pending`, for the person to
     approve;
   - everything a run produces stays `mechanism`, whoever set it.
-- **[Schedules for published apps](app-schedules.md).** The app declares
-  jobs in its published tree and the clock invokes routes on its frozen
-  snapshot. Its live data can change the list. The authoring session can
-  go away. Publishing a workspace's `cron/` files as standalone jobs
-  remains a separate question.
-
 - **`sh(cmd)` in `run_python` and `run_ts`,** a nested terminal call, so a
-  script can call verbs mid-run. Shell composition covers it until a real
-  script needs more. Two nested-call bugs come first (found during #416,
-  unfiled):
+  script can call verbs mid-run. A future app handler could use it to
+  wrap a pipeline over published scripts, subject to the frozen filesystem,
+  deployment grants, deadline and cancellation. Session verbs stay out of
+  scope. App scheduling has no dependency on `sh()`. Two nested-call
+  bugs come first (found during #416, unfiled):
   - a nested call commits partway through the enclosing call, under the
     nested tool's name;
   - a nested `run_python` deadlocks under `isolation="process"`.

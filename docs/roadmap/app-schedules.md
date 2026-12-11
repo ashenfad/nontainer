@@ -1,14 +1,37 @@
 # Schedules for published apps
 
-**Draft for review.** The APIs below are proposals. The first test is a
-published app that rolls up yesterday's events at 02:00 with no browser,
-no agent harness and no surviving authoring session. A second test lets
-a visitor reschedule a reminder without republishing the app.
+**Proposal for milestones 1.1 and 1.2** in the [scheduling roadmap](schedules.md#build-order).
+An [app](../apps.md) declares its schedules and handles an internal POST
+when one falls due. The host keeps time and records what ran.
 
-A [workspace schedule](schedules.md) runs a command for a session. An
-[app](../apps.md) can outlive that session. Give the app two jobs of its
-own. It describes the schedules it wants, and it handles a POST when one
-falls due. The host keeps time and records what ran.
+## A headless app
+
+An automation that rolls up yesterday's events at 02:00 can publish
+just these two files.
+
+```text
+app/
+└── api/
+    ├── _cron.py
+    └── _rollup.py
+```
+
+`_cron.py` returns one daily entry targeting `_rollup`. Its private
+handler writes the result through the deployment's database grant.
+There is no `index.html`, public API or need to issue a visitor link.
+The automation keeps running after its authoring session is deleted.
+The host can manage it entirely by deployment ID.
+
+The same publication can grow a dashboard. Add `app/index.html` and
+`app/api/daily.py` in a later version to show the results. Keep the
+deployment ID, database, schedule IDs, claims, holds and run history.
+Rolling back to the headless version removes the dashboard and keeps
+the rollup. Serving a page, accepting public requests and running
+scheduled work are independent capabilities of one publication.
+
+This is how an author publishes a background job. The workspace's
+`cron/` files remain local to the session. There is no standalone
+schedule publication or automatic conversion of terminal commands.
 
 ## Who owns what
 
@@ -18,8 +41,9 @@ falls due. The host keeps time and records what ran.
 | Invoke and validate discovery, dispatch an internal POST and supply `req.cron` | Observe data changes, run the clock and choose refresh and resource limits |
 | Compute due times, reconcile definitions and provide a default shared registry | Give all clocks the same registry, manage holds and show outcomes |
 
-The host resolves the same version it serves to visitors. Studio uses its
-deployment manifest for that choice. Two deployments of one publication
+The host chooses the active version for each deployment. If it serves
+visitors, they see that same version. Studio uses its deployment
+manifest for that choice. Two deployments of one publication
 can use different databases. Give each a stable ID independent of its
 version, URL and authoring session.
 
@@ -37,23 +61,16 @@ reusable clock loop can follow once the app path works.
 
 ## What the app author writes
 
+The two modules below are the entire headless app. The deployment
+supplies a database with `events(day)` and `daily(day, total)` tables.
+
 ```python
 # app/api/_cron.py
-from host import db
-
 def get():
-    jobs = [{
+    return [{
         "id": "daily", "cron": "0 2 * * *", "tz": "UTC",
         "route": "_rollup", "late": "6h",
     }]
-    for key, due in db.query("SELECT id, due FROM reminders WHERE active = 1"):
-        jobs.append({
-            "id": f"reminder-{key}",
-            "at": due,
-            "route": "_remind",
-            "body": {"id": key},
-        })
-    return jobs
 ```
 
 `get()` returns the complete list. Each entry has a stable app-local
@@ -91,6 +108,24 @@ Dates are UTC `YYYY-MM-DD` strings. The app finalizes days in order and
 returns on Monday at 03:00, Monday's 02:00 POST writes Saturday and
 Sunday, including a zero for a quiet day. A partial run resumes from the
 last committed day. The nominal due time fixes the end of the range.
+
+### Editable reminders
+
+An app with a reminders table and a private `_remind` handler can also
+derive its schedules from live rows. A visitor reschedules a reminder by
+editing the data. No new version is needed.
+
+```python
+# app/api/_cron.py
+from host import db
+
+def get():
+    return [
+        {"id": f"reminder-{key}", "at": due,
+         "route": "_remind", "body": {"id": key}}
+        for key, due in db.query("SELECT id, due FROM reminders WHERE active = 1")
+    ]
+```
 
 ## Routes and authority
 
@@ -271,21 +306,57 @@ extends it to `1h`. Dropping the claim at 12:01 would allow a second
 POST. A completed one-shot can stay in `get()` indefinitely. To request
 a new occurrence, change its ID or due time.
 
-## First implementation and review gates
+## Implementation order
 
-| Step | Evidence to bring back |
-| --- | --- |
-| 1. Dispatch a single occurrence with a fake clock | Publish only `_cron.py` and `_rollup.py` under `api/`. Delete the session. Observe one database row, zero session branches created, and HTTP 404 for both private routes. A public POST cannot forge cron metadata. |
-| 2. Reconcile live data | Move or cancel a reminder without a hint. Verify one fresh read per due batch and no stale POST. Race a change with discovery. Test a bad row, duplicate IDs and an over-limit list separately. Check the 09:01 reminder and 09:00 digest examples. |
-| 3. Exercise deployment lifetime | Race two clocks on the same occurrence and on overlapping occurrences. Compact a claim, extend the window and roll back. Expect one POST. Compare restart with re-enable, test holds, unpublish mid-run and verify isolation across two databases. |
-| 4. Try the Studio authoring loop | Inspect schedules and simulate a due time against a test database. No background clock in preview by default. Show a discovery error separately from a failed POST. |
+Each step is a separately testable PR. Start with a single occurrence.
+The first three steps need no browser, agent harness or Studio process.
 
-**Start with step 1.** Today [static publications](../apps.md#static-publications-files-only-and-no-executor)
+### 1.1 in nontainer
+
+**A. Discover and dispatch a private route.** Publish the two-file
+headless app, delete the session and supply one due time directly.
+Discover the daily entry and invoke its POST. Expect one database row
+and no new session branches. Verify HTTP 404 for both private modules.
+In a separate app, verify a public POST cannot forge cron metadata.
+
+Today [static publications](../apps.md#static-publications-files-only-and-no-executor)
 get no executor when every module is private. Try an explicit execution
-opt-in for the scheduler's frozen open. Keep ordinary static serving cheap.
-Existing private helper modules must never start running merely because
-a host upgrades. Check the test dispatcher too, since it currently excludes
-private modules.
+opt-in for the scheduler's frozen open. Keep the ordinary open static.
+Upgrading the host alone must never activate private helper modules.
+Check the test dispatcher too, since it currently excludes private modules.
+
+**B. Reconcile definitions and claim occurrences.** Add the deployment
+registry, validation, activation cutoffs and atomic admission. Test a bad
+row, duplicate IDs and an over-limit list separately. Race two clocks on
+the same occurrence and on overlapping occurrences. Compact a claim,
+extend the window and roll back. Expect one POST. Verify isolation across
+two deployments of the same version with separate databases.
+
+**C. Drive the clock.** Add change hints, periodic refresh, recovery
+and execution limits. With a fake clock, move or cancel a reminder
+without a hint. Verify one fresh read per due batch and no stale POST.
+Race a change with discovery. Check the 09:01 reminder and 09:00 digest
+examples. Compare restart with re-enable, test holds and cancel mid-run.
+
+### 1.2 in nontainer-studio
+
+**D. Manage the deployment.** Connect publication, version changes,
+unpublish and live database invalidation to the clock. Publish a headless
+app without a placeholder page. Show **View runs** with next due times,
+holds and failures in place of an empty preview or a link to a missing
+page. Verify a rollup after session deletion and cancellation on
+unpublish. In a second test, add a dashboard and roll back. Verify that
+the database and history survive and the same occurrence runs only once.
+
+**E. Teach and test the authoring loop.** Add headless and interactive
+examples to the building-apps skill. Let the author inspect definitions,
+simulate a due time against a test database and distinguish discovery
+errors from failed POSTs. Keep the background clock off in preview by
+default. Verify both examples without changing live data.
+
+The first release runs handlers directly. A future `sh()` could let a
+handler wrap a published pipeline under the same grants and limits.
+None of these steps depends on nested shell execution.
 
 ## Where agents fit
 
@@ -296,11 +367,12 @@ cost as part of the fire. The host must opt into unattended model use.
 
 Two independent experiments follow from that example.
 
-- **Studio.** Run the briefing first with agex's existing scratch tasks,
-  then with an Agno implementation that can run without agex installed.
+- **Alongside 1.2 in Studio.** Run the briefing with agex's existing
+  scratch tasks, then with an Agno implementation that can run without
+  agex installed.
   Compare validation, grants, cancellation and cost reporting. Use the
   results to decide what, if anything, belongs in a shared task API.
-- **Workspace round 2.** Continue [scheduled delegation](schedules.md#round-2-delegates-and-operations)
+- **Workspace round 2.0.** Continue [scheduled delegation](schedules.md#round-20-workspace-delegation)
   against both harnesses. A fresh delegate still forks a session. A
   published app has no parent to fork or resume. Neither experiment
   blocks the model-free app schedule.
