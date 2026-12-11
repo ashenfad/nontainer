@@ -5,6 +5,9 @@ work later or on a cadence. A scheduled command can also wake the agent.
 
 > **Implementation branch:** [Scheduled commands](../schedules.md) describes the Python v1 API on this branch.
 >
+> [Schedules for published apps](app-schedules.md) is a companion proposal.
+> It can proceed independently of the workspace delegates in round 2.
+>
 > **Design review, 2026-12-10.** Two rounds of
 > review are folded in, the second after schedules became files in
 > `cron/`. One check is left under "Still open". The prior art, a
@@ -1409,15 +1412,11 @@ in rounds, each adding a layer without reworking the one before.
     change the agent asks for come back `pending`, for the person to
     approve;
   - everything a run produces stays `mechanism`, whoever set it.
-- **Publishing a schedule,** so it outlives its session, as a published
-  app does. Its schedules would run against the frozen snapshot, kept
-  alive by a store-scoped tag and ended by `unpublish`, so they can only
-  read that snapshot and write outside (a database, a notify grant). With
-  no agent behind them, their notes have nowhere to go: they're scheduled
-  jobs. It doesn't fall out of the files for free: a publication holds
-  only the paths published (`app/` by default), and its branch lives
-  under `@store/`, which no `home` can name, so it needs a path choice
-  and a home rule of its own.
+- **[Schedules for published apps](app-schedules.md).** The app declares
+  jobs in its published tree and the clock invokes routes on its frozen
+  snapshot. Its live data can change the list. The authoring session can
+  go away. Publishing a workspace's `cron/` files as standalone jobs
+  remains a separate question.
 
 - **`sh(cmd)` in `run_python` and `run_ts`,** a nested terminal call, so a
   script can call verbs mid-run. Shell composition covers it until a real
