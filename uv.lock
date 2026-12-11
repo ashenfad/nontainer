@@ -1001,7 +1001,7 @@ requires-dist = [
     { name = "sandtrap", extras = ["render"], specifier = ">=0.5.8" },
     { name = "sqlalchemy", marker = "extra == 'dev'" },
     { name = "starlette", marker = "extra == 'apps'", specifier = ">=0.37" },
-    { name = "termish", specifier = ">=0.2.4" },
+    { name = "termish", specifier = ">=0.2.4,<0.3" },
 ]
 provides-extras = ["agentfs", "apps", "agno", "mcp", "postgres", "dud", "dev"]
 

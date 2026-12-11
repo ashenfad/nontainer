@@ -64,7 +64,6 @@ import posixpath
 import threading
 import time
 from collections.abc import Callable, Iterable, Mapping
-from concurrent.futures import Future
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
@@ -1135,53 +1134,6 @@ class Toolset:
             )
             return False
         return True
-
-    def run(self, tool: str, args: Mapping[str, Any], *, scope: str, run: str):
-        """Run a terminal call on a fork in an explicit scope, returning (result, landing)."""
-        from ..calls import run_forked, scratch_name
-
-        if tool != "terminal":
-            raise ValueError("model-free calls currently support terminal only")
-        command = args["command"]
-        cwd = args.get("cwd")
-        ws = self.workspace
-        live = self.call_table.start(
-            tool, command, fork=scratch_name(ws), scope=scope, run=run
-        )
-        try:
-            result, landing = run_forked(
-                ws, tool, lambda scratch: scratch.terminal(command, cwd=cwd), live=live
-            )
-        except BaseException as exc:
-            live.finish(
-                "killed" if live.killed else "failed", output=str(exc), error=True
-            )
-            raise
-        state = "killed" if landing.killed else "held" if landing.held else "done"
-        live.finish(
-            state,
-            output=render_terminal(result),
-            error=not result or not landing.landed,
-            commit=landing.commit,
-            held=landing.held,
-        )
-        return result, landing
-
-    def run_background(
-        self, tool: str, args: Mapping[str, Any], *, scope: str, run: str
-    ) -> Future:
-        """Submit a model-free call on its own thread, using the given scope."""
-        future = Future()
-
-        def start():
-            if future.set_running_or_notify_cancel():
-                try:
-                    future.set_result(self.run(tool, args, scope=scope, run=run))
-                except BaseException as exc:
-                    future.set_exception(exc)
-
-        threading.Thread(target=start, name=f"workspace-call-{tool}").start()
-        return future
 
     def terminal(self, command: str, cwd: str | None = None) -> ToolOutput:
         """Run a shell script in the persistent workspace, starting at

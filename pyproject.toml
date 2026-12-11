@@ -25,7 +25,8 @@ requires-python = ">=3.11"
 dependencies = [
     # The termish, monkeyfs, sandtrap and kvgit floors are the releases
     # whose features nontainer uses; the CHANGELOG says which needed what.
-    "termish>=0.2.4",
+    # Scheduled pipefail uses the 0.2.x pipeline interpreter internals.
+    "termish>=0.2.4,<0.3",
     "monkeyfs>=0.3.0",
     "sandtrap[render]>=0.5.8",
     # Capped below 0.6: a new kvgit minor version may change the

@@ -75,7 +75,7 @@ def test_self_ending_fire_recovers_exactly_once(
             _define(
                 ws,
                 "finish-build && echo report > build.txt && rm cron/build.cron"
-                " && ws-wake 'build passed'",
+                " && echo 'build report' && ws-wake 'build passed'",
             )
             registry = ScheduleRegistry(store)
 
@@ -130,7 +130,9 @@ def test_self_ending_fire_recovers_exactly_once(
             restarted, "home", registry=registry, now=due + 15
         ) is (wanted_note is not None)
         assert not fires.recover_fires(restarted, "home", registry=registry)
-        assert [row.state for row in registry.fires("home", "build")] == [wanted_state]
+        (record,) = registry.fires("home", "build")
+        assert record.state == wanted_state
+        assert record.output_tail == ("" if file_stays else "build report")
         row = restarted.calls("home").get(occurrence)
         assert row.recorded and row.noted
         assert (row.commit is None) is file_stays
@@ -557,45 +559,69 @@ def test_add_does_not_sweep_a_running_one_shot_past_its_late_window(tmp_path):
             assert ws.files.read("report.txt") == b"done\n"
 
 
-def test_one_shot_honors_an_explicit_two_day_window(tmp_path):
-    due = int(time.time()) - 27 * 3600
-    when = "@at " + time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(due))
+def test_one_shot_late_window_accepts_at_most_a_day():
+    from nontainer.schedule_specs import parse_schedule
+
+    when = "@at 2026-12-11T00:00:00Z echo later"
+    spec = parse_schedule("build", f"# late=1d\n{when}", "home")
+    assert spec.late == 86400
+    with pytest.raises(ValueError, match="late cannot exceed 1d"):
+        parse_schedule("build", f"# late=48h\n{when}", "home")
+
+
+@pytest.mark.parametrize("one_shot", [False, True], ids=["cadence", "late-window"])
+def test_compact_claim_blocks_late_delivery_after_edit(tmp_path, one_shot):
+    due = _due()
+    occurrence = fires.fire_id("build", due)
+    when = (
+        "@at " + time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(due))
+        if one_shot
+        else "* * * * *"
+    )
     with Store(tmp_path / "store") as store, store.open("home") as ws:
         registry = ScheduleRegistry(store)
-        _define(ws, "echo late", when, options="late=48h paused=true")
-        spec = store.schedules("home")[1]["build"]
-        assert not fires.one_shot_settled(store, "home", spec, now=due + 30 * 3600)
-
-        held = fires.run_fire(
-            store,
-            "home",
-            "build",
-            registry=registry,
-            open=lambda *_: pytest.fail("held fire opened a workspace"),
-            due=due,
-            now=due + 30 * 3600,
-            skip="queue full",
-        )
-        assert held.state == "skipped" and held.error == "schedule paused"
-        occurrence = fires.fire_id("build", due)
-        assert store.calls("home").get(occurrence).state == "waiting"
-        assert not fires.recover_fires(
-            store, "home", registry=registry, now=due + 47 * 3600
-        )
-
-        _define(ws, "echo late", when, options="late=48h")
+        _define(ws, "echo output", when, options="late=1m" if one_shot else "")
         result = fires.run_fire(
             store,
             "home",
             "build",
+            due=due,
+            now=due,
             registry=registry,
             open=lambda *_: nullcontext(ws),
-            due=due,
-            now=due + 47 * 3600,
         )
-        assert result.state == "ok" and result.output_tail == "late"
-        row = store.calls("home").get(occurrence)
-        assert row.fire["expires"] >= due + 48 * 3600
+        assert result.state == "ok" and result.output_tail == "output"
+        table = store.calls("home")
+        row = table.get(occurrence)
+        assert "draft" not in row.fire and "output_tail" not in row.fire["result"]
+        assert table.output(occurrence) == "output"
+
+        fires.recover_fires(store, "home", registry=registry, now=due + 65)
+        assert occurrence not in table.records.rows().calls
+        assert table.records.rows().fire_claims[occurrence] == due + 86400
+        assert table.records.outputs([occurrence]) == {}
+
+        if one_shot:
+            _define(ws, "echo must-not-run", when, options="late=1h")
+            spec = store.schedules("home")[1]["build"]
+            assert fires.one_shot_settled(store, "home", spec, now=due + 70)
+        else:
+            _define(ws, "echo must-not-run", "@hourly")
+        result = fires.run_fire(
+            store,
+            "home",
+            "build",
+            due=due,
+            now=due + 70,
+            registry=registry,
+            open=lambda *_: pytest.fail("compacted occurrence started again"),
+        )
+        assert result.state == "duplicate"
+        assert [row.output_tail for row in registry.fires("home", "build")] == [
+            "output"
+        ]
+        fires.recover_fires(store, "home", registry=registry, now=due + 86401)
+        assert not table.records.rows().fire_claims
 
 
 def test_delegate_cannot_run_even_a_hand_written_matching_definition(tmp_path):

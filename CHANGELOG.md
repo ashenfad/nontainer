@@ -9,13 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Schedule one-shot and recurring terminal commands with `ws-at` and `ws-cron`. A host can run the clock for selected kvgit sessions, apply holds or require approval for a definition revision, and deliver `ws-wake` notes to the agent's next turn. [Scheduled terminal commands](docs/schedules.md)
+- **Scheduled terminal commands** add one-shot and recurring jobs, host controls, and wake notes. [Scheduled terminal commands](docs/schedules.md)
 
 ### Changed
 
-- **Breaking change.** `Wake()` has an unbounded budget. Pass `budget=10` for the former limit. `regain_every` gives a spent wake back after each interval. A failed woken turn requeues its opening notes and backs off. Three consecutive failures turn waking off until the principal speaks.
-- **Breaking change.** A woken turn started with `Wake.take` settles its opening notes through `Wake.ended`. This lets the policy put them back when the turn fails. Pass the count of tool calls to `Wake.ended` to record it on the re-delivered notes.
-- **Breaking change.** Agno's `WorkspaceTools` defaults to the shared inbox for live sessions that support schedules. Pass `inbox=Inbox()` to use a private queue.
+- **Breaking: `Wake()` has an unbounded budget**. Pass `budget=10` for the former limit.
+- **Breaking: `Wake.ended` settles or requeues the opening notes from `Wake.take`**.
+- **Breaking: Agno's `WorkspaceTools` defaults to the shared inbox on stores that support schedules**. Pass `inbox=Inbox()` for a private queue.
+- **Storage: call tables gain scheduled fire rows and compact claims**. Upgrade all writers sharing a store, since 0.22.2 cannot read fire rows or preserve compact claims.
 
 ## 0.22.2 - 2026-12-09
 

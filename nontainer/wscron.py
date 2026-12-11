@@ -57,7 +57,7 @@ usage: ws-at [options] TIME 'COMMAND'
 Use a time like 2026-12-11T09:00 or a relative delay like +20m.
 Options: --name NAME --tz ZONE --notify fail|none --overlap skip
          --timeout DURATION --writes --late DURATION
-A one-shot accepts a missed fire for one hour by default.
+A one-shot accepts a missed fire for one hour by default, up to one day.
 """
 _COMMON_OPTIONS = {"name", "tz", "notify", "overlap", "timeout"}
 _DEFAULT_LOG_LIMIT = 20
@@ -460,9 +460,7 @@ class _ScheduleCommand:
         records = self.registry.fires(self.home, name, None if failed else limit)
         if failed:
             records = [
-                item
-                for item in records
-                if item.state in {"failed", "error", "lost", "timeout", "conflict"}
+                item for item in records if item.state in {"failed", "lost", "killed"}
             ][:limit]
         if not records:
             return f"no fires for {name}\n"

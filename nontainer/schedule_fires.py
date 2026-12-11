@@ -173,8 +173,8 @@ def _occurrence(
     if manual:
         expires = max(deadline, now + _DAY)
     elif spec is not None and spec.at is not None:
-        # A running one-shot may outlive its permissible start window.
-        expires = max(deadline, spec.at + spec.late)
+        # An edit may extend the late window within the one-day cap.
+        expires = spec.at + _DAY
     else:
         expires = max(deadline, when + _DAY)
     return Fire(
@@ -192,6 +192,18 @@ def _occurrence(
         notify="none" if spec is None else spec.notify,
         overlap="skip" if spec is None else spec.overlap,
     )
+
+
+def _compact_after(fire: Fire, spec: ScheduleSpec | None) -> float:
+    """When a settled full row can give way to its occurrence id."""
+    if fire.manual:
+        return fire.expires
+    if spec is None:
+        return fire.started
+    if spec.at is not None:
+        return min(fire.expires, spec.at + spec.late)
+    next_due = spec.next_after(fire.due)
+    return min(fire.expires, next_due) if next_due is not None else fire.expires
 
 
 def _decision(
@@ -313,6 +325,7 @@ def run_fire(
             "lease": lease,
             "result": None if verdict is None else asdict(verdict),
             "root": root,
+            "compact_after": _compact_after(fire, spec),
             "waiting_until": spec.at + spec.late if waiting else None,
         },
     )
@@ -332,7 +345,7 @@ def run_fire(
         )
         if chosen is None:
             return FireResult("duplicate", missed=missed, wake=waking)
-        result = _result(chosen)
+        result = _result(table, chosen)
         if waiting:
             return replace(result, wake=waking)
         if result.state == "missed":
@@ -340,9 +353,9 @@ def run_fire(
             if original.fire and original.fire.get("was_waiting"):
                 result = replace(result, error="one-shot expired while paused or held")
                 _put_result(
-                    table, original, result, note=_note(fire, result, (), force=True)
+                    table, chosen, result, note=_note(fire, result, (), force=True)
                 )
-        waking |= _publish(store, table, table.get(fire.id), registry, inbox)
+        waking |= _publish(store, table, _current_row(table, fire.id), registry, inbox)
         return replace(result, wake=waking)
 
     timeout = threading.Event()
@@ -380,7 +393,7 @@ def run_fire(
             current = table.get(fire.id)
             if not current.running and current.state != "lost":
                 _log.warning("closing fire %s failed", fire.id, exc_info=True)
-                result = _result(current)
+                result = _result(table, current)
             elif current.landing:
                 raise  # Its outcome is owed and recovery consults commit history.
             else:
@@ -388,12 +401,18 @@ def run_fire(
                     "failed", error=str(error), missed=missed
                 )
                 _end(table, live, result)
-        settled = table.get(fire.id)
+        settled = _current_row(table, fire.id)
+        if settled is None:
+            return replace(
+                result, wake=waking
+            )  # Another clock settled and compacted it.
         if settled.state == "lost":
             waking |= _recover(store, table, registry, inbox, now=now)
-            settled = table.get(fire.id)
+            settled = _current_row(table, fire.id)
+            if settled is None:
+                return replace(result, wake=waking)
         if settled.fire is not None and settled.fire["result"] is not None:
-            result = _result(settled)
+            result = _result(table, settled)
         waking |= _publish(store, table, settled, registry, inbox)
         if settled.state == "held":
             _discard_older_holds(store, table)
@@ -463,7 +482,13 @@ def _execute(
                 ),
                 base=base,
             )
-        if not _update(table, live, **asdict(fire), root=ws.root):
+        if not _update(
+            table,
+            live,
+            **asdict(fire),
+            root=ws.root,
+            compact_after=_compact_after(fire, spec),
+        ):
             return FireResult(
                 "lost", base=base, error="fire lease lapsed", missed=fire.missed
             )
@@ -505,7 +530,7 @@ def _execute(
                 exit=outcome.exit_code,
                 base=base,
                 output_tail=tail,
-                summary=tail.splitlines()[-1] if tail else "",
+                summary=summarize(tail.splitlines()[-1]) if tail else "",
                 error=None if outcome else f"command exited {outcome.exit_code}",
                 missed=fire.missed,
             )
@@ -631,7 +656,13 @@ def _land_and_finish(
                 changed=result.output_tail != prior_tail,
                 earlier=current.command != fire.command,
             )
-            if not _update(table, live, draft=asdict(result), note=note):
+            if not _update(
+                table,
+                live,
+                draft=_result_metadata(result),
+                note=note,
+                output=result.output_tail,
+            ):
                 return replace(result, state="lost", error="fire lease lapsed")
             if not claim:
                 verdict = live._decide()
@@ -702,29 +733,46 @@ def _land_and_finish(
     return result
 
 
+def _current_row(table: CallTable, call_id: str) -> Call | None:
+    try:
+        return table.get(call_id)
+    except KeyError:
+        return None
+
+
 def _fire(row: Call) -> Fire:
     assert row.fire is not None
     return Fire(**{key: row.fire[key] for key in Fire.__dataclass_fields__})
 
 
-def _result(row: Call) -> FireResult:
+def _result(table: CallTable, row: Call) -> FireResult:
     assert row.fire is not None
     data = dict(row.fire["result"])
+    if "output_tail" not in data:
+        data["output_tail"] = table.records.outputs([row.id]).get(row.id, "")
     data["outstanding"] = tuple(data.get("outstanding", ()))
     data.setdefault("missed", row.fire["missed"])
     return FireResult(**data)
 
 
-def _update(table: CallTable, live: LiveCall, **change: Any) -> bool:
+def _update(
+    table: CallTable, live: LiveCall, *, output: str | None = None, **change: Any
+) -> bool:
     def update(rows, read):
         row = rows.calls.get(live.id)
         if row is None or not row.running or row.owner != table.owner:
             return False, {}, set()
         summary = summarize(change["command"]) if "command" in change else row.summary
         rows.calls[live.id] = replace(row, summary=summary, fire={**row.fire, **change})
-        return True, {}, set()
+        return True, {} if output is None else {row.id: output}, set()
 
     return table.records.change(update)
+
+
+def _result_metadata(result: FireResult) -> dict[str, Any]:
+    data = asdict(result)
+    del data["output_tail"]
+    return data
 
 
 def _put_result(
@@ -751,6 +799,8 @@ def _put_result(
         current = rows.calls.get(row.id)
         if current != row:
             return False, {}, set()
+        fire = {**row.fire, "result": _result_metadata(result), "note": note}
+        fire.pop("draft", None)
         rows.calls[row.id] = replace(
             row,
             state=state,
@@ -758,7 +808,7 @@ def _put_result(
             error=result.state in ("failed", "lost"),
             commit=result.commit,
             fork=held,
-            fire={**row.fire, "result": asdict(result), "note": note},
+            fire=fire,
         )
         return True, {row.id: result.output_tail}, set()
 
@@ -839,13 +889,14 @@ def _note(
 
 
 def _publish(
-    store: Store, table: CallTable, row: Call, registry: Any, inbox: Inbox
+    store: Store, table: CallTable, row: Call | None, registry: Any, inbox: Inbox
 ) -> bool:
     """Drain the registry and inbox work owed by a settled row."""
     from .inbox import NoteImage
 
     if (
-        row.fire is None
+        row is None
+        or row.fire is None
         or row.running
         or row.state == "waiting"
         or (row.recorded and row.noted)
@@ -857,7 +908,7 @@ def _publish(
     fire = _fire(row)
     if not row.recorded:
         try:
-            registry.record(fire, replace(_result(row), finished=row.finished))
+            registry.record(fire, replace(_result(table, row), finished=row.finished))
         except Exception:
             _log.warning("recording fire %s failed", fire.id, exc_info=True)
         else:
@@ -897,7 +948,10 @@ def _delivered(table: CallTable, row: Call, **flags: bool) -> None:
             and current.state == row.state
             and current.fire == row.fire
         ):
-            rows.calls[row.id] = replace(current, **flags)
+            fire = dict(current.fire)
+            if flags.get("noted"):
+                fire.pop("note", None)
+            rows.calls[row.id] = replace(current, fire=fire, **flags)
         return None, {}, set()
 
     table.records.change(mark)
@@ -925,15 +979,33 @@ def _recover(
     store: Store,
     table: CallTable,
     registry: Any,
-    inbox: Inbox,
+    inbox: Inbox | None,
     *,
     now: float,
     exclude: str | None = None,
+    root: str | None = None,
 ) -> bool:
-    table.reconcile()
+    snapshot = table.records.rows()
+    wall_time = time.time()
+    if any(
+        row.fire is not None and table.lapsed(row, wall_time)
+        for row in snapshot.calls.values()
+    ):
+        table.reconcile()
+        snapshot = table.records.rows()
     waking = False
-    for row in table.calls():
+    trim = any(expires < now for expires in snapshot.fire_claims.values())
+    held_names = set()
+    discard_holds = False
+    for row in snapshot.calls.values():
         if row.fire is None or row.id == exclude:
+            continue
+        if row.state == "held" and row.fork is not None:
+            name = row.fire["name"]
+            discard_holds |= name in held_names
+            held_names.add(name)
+        trim |= _compactable(row, now)
+        if row.running or (row.recorded and row.noted):
             continue
         fire = _fire(row)
         if row.state == "waiting":
@@ -948,7 +1020,7 @@ def _recover(
                 table, row, result, note=_note(fire, result, (), force=True), now=now
             ):
                 continue
-            row = table.get(row.id)
+            row = _current_row(table, row.id)
         elif row.state == "lost" and row.fire["result"] is None:
             draft = row.fire.get("draft")
             commit = (
@@ -957,7 +1029,12 @@ def _recover(
                 else None
             )
             if commit is not None:
-                result = replace(FireResult(**draft), commit=commit)
+                data = dict(draft)
+                if "output_tail" not in data:
+                    data["output_tail"] = table.records.outputs([row.id]).get(
+                        row.id, ""
+                    )
+                result = replace(FireResult(**data), commit=commit)
                 note = row.fire.get("note")
             else:
                 result = FireResult(
@@ -978,10 +1055,15 @@ def _recover(
                 continue
             if commit is not None and row.fork is not None:
                 _drop_fork(store, row.fork)
-            row = table.get(row.id)
-        waking |= _publish(store, table, row, registry, inbox)
-    _discard_older_holds(store, table)
-    _trim(table, now)
+            row = _current_row(table, row.id)
+        if row is not None:
+            if inbox is None:
+                inbox = store.inbox(fire.session, root=root)
+            waking |= _publish(store, table, row, registry, inbox)
+    if discard_holds:
+        _discard_older_holds(store, table)
+    if trim:
+        _trim(table, now, exclude=exclude)
     return waking
 
 
@@ -1004,8 +1086,9 @@ def recover_fires(
         store,
         store.calls(session),
         registry,
-        store.inbox(session, root=root) if inbox is None else inbox,
+        inbox,
         now=time.time() if now is None else now,
+        root=root,
     )
 
 
@@ -1041,20 +1124,31 @@ def _discard_older_holds(store: Store, table: CallTable) -> None:
             table.records.change(clear)
 
 
-def _trim(table: CallTable, now: float) -> None:
+def _compactable(row: Call, now: float) -> bool:
+    return (
+        row.fire is not None
+        and row.recorded
+        and row.noted
+        and row.fork is None
+        and now >= row.fire.get("compact_after", row.fire["expires"])
+    )
+
+
+def _trim(table: CallTable, now: float, *, exclude: str | None = None) -> None:
     def trim(rows, read):
-        doomed = {
+        for id, expires in list(rows.fire_claims.items()):
+            if now > expires:
+                del rows.fire_claims[id]
+        removed = {
             row.id
             for row in rows.calls.values()
-            if row.fire is not None
-            and row.recorded
-            and row.noted
-            and row.fork is None
-            and now >= row.fire["expires"]
+            if row.id != exclude and _compactable(row, now)
         }
-        for call_id in doomed:
-            del rows.calls[call_id]
-        return None, {}, doomed
+        for id in removed:
+            row = rows.calls.pop(id)
+            if now <= row.fire["expires"]:
+                rows.fire_claims[id] = row.fire["expires"]
+        return None, {}, removed
 
     table.records.change(trim)
 
@@ -1107,11 +1201,11 @@ def one_shot_settled(
     if schedule.at is None:
         return False
     if store is not None and store.exists(session):
-        try:
-            row = store.calls(session).get(fire_id(schedule.name, schedule.at))
-        except KeyError:
-            pass
-        else:
+        rows = store.calls(session).records.rows()
+        id = fire_id(schedule.name, schedule.at)
+        if id in rows.fire_claims:
+            return True
+        if row := rows.calls.get(id):
             return not row.running and row.state != "waiting"
     now = time.time() if now is None else now
     return now > schedule.at + schedule.late

@@ -60,22 +60,6 @@ def test_controls_and_counts_survive_restart_and_clear_with_session(tmp_path):
         assert registry.fires("demo", "report") == []
 
 
-def test_background_terminal_does_not_join_live_turn():
-    with Store(memory=True) as store, store.open("demo") as ws:
-        tools = Toolset(ws)
-        with ws.turn("live"):
-            future = tools.run_background(
-                "terminal",
-                {"command": "echo independent > x"},
-                scope="host-job",
-                run="host-run",
-            )
-            result, land = future.result(timeout=5)
-            assert result.exit_code == 0 and land.commit
-            (row,) = tools.call_table.calls()
-            assert (row.scope, row.run) == ("host-job", "host-run")
-
-
 def test_existing_only_open_cannot_create_an_absent_schedule_session():
     import pytest
 

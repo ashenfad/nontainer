@@ -64,8 +64,8 @@ schedule, glob a `*`, and read the command's own flags as the schedule's.
     second, and the one-shot fires within one clock tick of it (a few
     seconds). Cron
     schedules stay per minute.
-  - `--late` (default an hour) is how late a missed one-shot may still
-    run; it's written into the file like the other options.
+  - `--late` sets how long a missed one-shot may still run. It defaults
+    to an hour and accepts up to one day.
   - `ws-at -l` lists pending runs (settled ones marked `done`) and `ws-at
     -r NAME` removes one, as `atq` / `atrm` do.
   - It has a default `--timeout` of an hour, so a hung one-shot doesn't
@@ -791,12 +791,13 @@ The steps:
    under the same id.
 
    **A row outlives the window its fire could start in.** Dedup holds only
-   while the row is kept, so retention is by time, not count: a row is
-   kept until its fire can no longer start (for a scheduled fire, its
-   deadline, before the next due time; for a one-shot, its `--late`
-   window, capped at a day) and its recording and note are settled.
-   Manual runs don't push scheduled rows out. `ws-cron log` shows the last
-   N; that's display only.
+   while its id is kept. Once history and note delivery are settled,
+   retire the full row at its next due time or the end of a one-shot's
+   `--late` window. Keep a compact claim through one day after the nominal
+   due time. An edit could still make that old occurrence eligible under
+   the new cadence or late window. Keep the output in the call's output
+   body while its row is present, and in the bounded registry history
+   available through `ws-cron log`.
 
    Fire rows of fast schedules lapse sooner than the table's 300 s, so a
    lost fire doesn't block the next one. That's new machinery, not a
@@ -812,9 +813,9 @@ The steps:
    the land's `cron/` check needs one too.
 3. **Scope.** The row's scope is `cron-<name>-<due>` and its run is the fire
    id. Every call made inside the fire, delegates included, inherits both.
-4. **Run.** `Toolset.run(tool, args, *, scope, run)` runs the command with
-   no model, on a fork: a writable one, or one frozen read-only at the head
-   (a sub-hourly schedule without `--writes`). Pipelines run with
+4. **Run.** `run_fire` runs the terminal command on a writable fork or a
+   frozen read-only snapshot at the selected commit (a sub-hourly schedule
+   without `--writes`). Pipelines run with
    `pipefail`, and the fire's notes are buffered.
    - **The fork comes first, and the decision is made from its base
      commit**. `run_fire`
@@ -1011,11 +1012,9 @@ What a fire's rules come to:
 
 ### The model-free call
 
-`Toolset.run(tool, args, *, scope, run)` runs a tool with no model, and
-`run_background` is the same on a thread. v1 needs it for the terminal
-only, so it's built for that one tool, and generalized when a second
-caller wants another. The model's call path (`_call`
-in nontainer, `#record` in world) can't be reused as it is:
+The fire runner calls the terminal on its scratch workspace. The model's
+call path (`_call` in nontainer, `#record` in world) has turn-specific
+behavior:
 - it holds `Toolset.lock` for the whole call, so a fire through the
   session's live toolset would block the agent's own calls;
 - it takes its scope from `turns.for_call()`, so a fire during an open turn
@@ -1160,9 +1159,8 @@ Where each embedder's clock runs:
   with the fire at its deadline, and its record is kept with the fire's
   row.
 - **Fires stay out of `ws-ps`.** Plain `ws-ps` leaves them out and `ws-ps -a`
-  includes them. Fire rows are kept per schedule (the last N), outside the
-  table's `KEEP`; rows of schedules whose file is gone age out after a
-  day.
+  shows recent fire rows and retained conflict forks. Older outcomes
+  are available through `ws-cron log`.
 
 ## Delegates that may say nothing
 
@@ -1305,8 +1303,8 @@ in rounds, each adding a layer without reworking the one before.
       and the home session's name through the scratch session's call id
       and the call table; a delegate marker `Sessions._fork` writes on a
       child;
-   2. `Toolset.run` / `run_background`, model-free, for the terminal
-      only, with read-only fires on a frozen fork at the head;
+   2. Model-free terminal execution with read-only fires on a frozen
+      snapshot at the selected commit;
    3. the claim: one compare-and-swap in the call table (reconcile, dedup
       by key, overlap against the schedule's other fire rows, insert), and
       the `recorded` flag, so every ended fire row is recorded;
