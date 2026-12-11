@@ -500,6 +500,8 @@ def parse_schedule(name: str, contents: str | bytes, session: str) -> ScheduleSp
         else (3600 if shortest_gap is None else int(shortest_gap * 0.9))
     )
     late = parse_duration(options.get("late", "1h"))
+    if late > 86400:
+        raise ValueError("late cannot exceed 1d")
     if timeout <= 0:
         raise ValueError("timeout must be positive")
     return ScheduleSpec(

@@ -365,6 +365,9 @@ class CallRows:
     """Every delegate's child session by name, kept until the table
     goes: :class:`Child`."""
 
+    fire_claims: dict[str, float] = field(default_factory=dict)
+    """Settled occurrence ids with their deduplication expiry."""
+
     def runs(self, child: str) -> list[Call]:
         """Child ``child``'s runs the table still holds, oldest first."""
         return sorted(
@@ -404,7 +407,13 @@ class CallStore(Protocol):
 
 
 def _copy_rows(rows: CallRows) -> CallRows:
-    return CallRows(rows.next, dict(rows.calls), dict(rows.closed), dict(rows.children))
+    return CallRows(
+        rows.next,
+        dict(rows.calls),
+        dict(rows.closed),
+        dict(rows.children),
+        dict(rows.fire_claims),
+    )
 
 
 def _number(call: Call) -> int:
@@ -438,8 +447,8 @@ class KvCallStore:
     process opening the same store and session shares.
 
     Two kinds of key under ``KEY_PREFIX + session + "/"``: ``state``,
-    one JSON value holding every row, and ``out/<id>``, each call's
-    output, written once. Every change is a compare-and-swap on
+    one JSON value holding rows and compact fire claims, and ``out/<id>``,
+    each call's output. Every change is a compare-and-swap on
     ``state``, atomic across threads, processes and hosts.
     """
 
@@ -480,6 +489,7 @@ def _encode_rows(rows: CallRows) -> bytes:
             "calls": calls,
             "closed": rows.closed,
             "children": children,
+            "fire_claims": rows.fire_claims,
         }
     )
 
@@ -493,6 +503,7 @@ def _decode_rows(raw: bytes) -> CallRows:
         {c.id: c for c in calls},
         data.get("closed", {}),
         {c.name: c for c in children},
+        data.get("fire_claims", {}),
     )
 
 
@@ -940,8 +951,9 @@ class CallTable:
         def claim(rows: CallRows, read: Any) -> Any:
             owed, left = self._mark_lapsed(rows, now)
             previous = rows.calls.get(call.id)
-            if previous is not None and (
-                previous.state != "waiting" or call.state == "waiting"
+            if call.id in rows.fire_claims or (
+                previous is not None
+                and (previous.state != "waiting" or call.state == "waiting")
             ):
                 return (None, (), owed, left), {}, set()
 
@@ -1135,7 +1147,9 @@ class CallTable:
         """What the agent read as call ``call_id``'s result, once it has
         ended; ``None`` while it runs, and for a call that never
         returned one. ``KeyError`` for a call not kept."""
-        self.get(call_id)
+        row = self.get(call_id)
+        if row.running and row.fire is not None:
+            return None  # The output body may contain a draft awaiting land.
         return self._records.outputs([call_id]).get(call_id)
 
     def children(self) -> dict[str, Child]:

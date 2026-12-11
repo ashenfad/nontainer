@@ -224,3 +224,48 @@ def test_delegate_with_matching_home_does_not_take_a_worker_slot(monkeypatch):
                 assert clock.registry.reconciled("child") is None
             finally:
                 clock.close()
+
+
+def test_idle_ticks_persist_at_most_one_heartbeat_per_minute(monkeypatch):
+    with Store(memory=True) as store, store.open("main"):
+        registry = ScheduleRegistry(store)
+        beats = []
+        beat = registry.beat
+
+        def traced(session, cursor):
+            beats.append(cursor)
+            beat(session, cursor)
+
+        monkeypatch.setattr(registry, "beat", traced)
+        clock = Scheduler(store, ["main"], registry=registry, open=_do_not_open)
+        try:
+            for offset in range(0, 60, 3):
+                assert clock.tick(now=_START + offset) == []
+            assert beats == [_START]
+            assert clock.tick(now=_START + 60) == []
+            assert beats == [_START, _START + 60]
+        finally:
+            clock.close()
+
+
+def test_held_one_shot_waits_without_redispatch_and_runs_after_release():
+    from contextlib import nullcontext
+
+    with Store(memory=True) as store, store.open("main") as ws:
+        ws.files.write("cron/held.cron", _definition("@at 2026-12-10T12:01:00Z"))
+        registry = ScheduleRegistry(store)
+        registry.set_hold("main", "held", "waiting for review")
+        clock = Scheduler(
+            store, ["main"], registry=registry, open=lambda *_: nullcontext(ws)
+        )
+        try:
+            (waiting,) = clock.tick(now=_DUE)
+            assert waiting.result(timeout=5).state == "skipped"
+            clock._pool.submit(lambda: None).result(timeout=5)
+            for now in (_DUE + 3, _DUE + 6, _DUE + 9):
+                assert clock.tick(now=now) == []
+            registry.set_hold("main", "held", None)
+            (woken,) = clock.tick(now=_DUE + 12)
+            assert woken.result(timeout=5).state == "ok"
+        finally:
+            clock.close()

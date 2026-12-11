@@ -145,7 +145,7 @@ def test_at_relative_absolute_defaults_and_sweeping(scheduled, monkeypatch):
 
 def test_log_filters_before_limiting_and_reads_removed_schedule(scheduled):
     ws, _, registry = scheduled
-    for index, state in enumerate(("failed", "ok", "ok")):
+    for index, state in enumerate(("killed", "ok", "ok")):
         registry.record(
             SimpleNamespace(
                 id=f"check.{index}", name="check", due=index, started=0, session="main"
@@ -162,7 +162,7 @@ def test_log_filters_before_limiting_and_reads_removed_schedule(scheduled):
         )
     result = ws.terminal("ws-cron log check -n 1 --failed")
     assert result.exit_code == 0
-    assert "failed" in result.stdout and "fork-point" in result.stdout
+    assert "killed" in result.stdout and "fork-point" in result.stdout
     assert "message 0" in result.stdout and "message 2" not in result.stdout
     result = ws.terminal("ws-cron log check -n 1")
     assert "committed" in result.stdout and "message 2" in result.stdout

@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from math import ceil
 
 from .errors import CommitNotFoundError, WorkspaceError
-from .schedule_fires import kill_fires, one_shot_settled, recover_fires, run_fire
+from .schedule_fires import fire_id, kill_fires, recover_fires, run_fire
 from .schedule_registry import ScheduleRegistry
 from .schedule_specs import ScheduleSpec
 from .store import Ref
@@ -21,6 +21,7 @@ from .workspace.config import normalize_root
 
 _log = logging.getLogger(__name__)
 _DAY = 86400
+_HEARTBEAT_INTERVAL = 60
 _MAX_MISSED_RECORDS = 50
 
 
@@ -100,6 +101,7 @@ class _ClockState:
     root: str | None
     specs: dict[str, ScheduleSpec]
     cursor: float
+    heartbeat: float | None
 
 
 @dataclass(frozen=True)
@@ -203,7 +205,13 @@ class Scheduler:
                 if session in safe:
                     safe[session] = min(safe[session], due - 1)
             for session, cursor in safe.items():
-                self.registry.beat(session, cursor)
+                state = self._states[session]
+                if (
+                    state.heartbeat is None
+                    or cursor >= state.heartbeat + _HEARTBEAT_INTERVAL
+                ):
+                    self.registry.beat(session, cursor)
+                    state.heartbeat = cursor
             return futures
 
     def _poll(self, session, now):
@@ -232,9 +240,10 @@ class Scheduler:
             if head is None:
                 self._states.pop(session, None)
                 return []
-            cursor = state.cursor if state else self.registry.heartbeat(session)
+            heartbeat = state.heartbeat if state else self.registry.heartbeat(session)
+            cursor = state.cursor if state else heartbeat
             state = self._states[session] = _ClockState(
-                head, root, specs, now if cursor is None else cursor
+                head, root, specs, now if cursor is None else cursor, heartbeat
             )
         elif recover_fires(
             self.store, session, registry=self.registry, now=now, root=root
@@ -243,11 +252,25 @@ class Scheduler:
 
         jobs = []
         session_paused = self.registry.paused(session)
+        call_rows = None
         for spec in state.specs.values():
             if spec.home != session:
                 continue
             if spec.at is not None:
-                if one_shot_settled(self.store, session, spec, now=now):
+                if not spec.at <= now <= spec.at + spec.late:
+                    continue
+                if call_rows is None:
+                    call_rows = self.store.calls(session).records.rows()
+                occurrence = fire_id(spec.name, spec.at)
+                if occurrence in call_rows.fire_claims:
+                    continue
+                row = call_rows.calls.get(occurrence)
+                if row is not None and (
+                    row.state != "waiting"
+                    or spec.paused
+                    or session_paused
+                    or self.registry.hold(session, spec.name, spec.revision)
+                ):
                     continue
             elif (
                 spec.paused
