@@ -10,6 +10,24 @@ A [workspace schedule](schedules.md) runs a command for a session. An
 own. It describes the schedules it wants, and it handles a POST when one
 falls due. The host keeps time and records what ran.
 
+## Who owns what
+
+| nontainer | Embedder (Studio, for example) |
+| --- | --- |
+| Open a frozen publication for scheduled execution, even if every route is private | Identify enabled deployments and bind each to a version, database and grants |
+| Invoke and validate discovery, dispatch an internal POST and supply `req.cron` | Observe data changes, run the clock and choose refresh and resource limits |
+| Compute due times, reconcile definitions and enforce atomic occurrence claims keyed by the supplied deployment ID | Supply durable runtime storage, manage holds and show outcomes |
+
+The host resolves the same version it serves to visitors. Studio uses its
+deployment manifest for that choice. Two deployments of one publication
+can use different databases. Give each a stable ID independent of its
+version, URL and authoring session.
+
+Reuse the timing rules from [scheduled commands](../schedules.md) where
+they fit. Today's clock reads session heads and its fire path expects a
+workspace. Start with a host-supplied tick and a single dispatch. A
+reusable clock loop can follow once the app path works.
+
 ## What the app author writes
 
 ```python
@@ -17,9 +35,10 @@ falls due. The host keeps time and records what ran.
 from host import db
 
 def get():
-    jobs = [
-        {"id": "daily", "cron": "0 2 * * *", "tz": "UTC", "route": "_rollup"}
-    ]
+    jobs = [{
+        "id": "daily", "cron": "0 2 * * *", "tz": "UTC",
+        "route": "_rollup", "timeout": "5m", "late": "6h",
+    }]
     for key, due in db.query("SELECT id, due FROM reminders WHERE active = 1"):
         jobs.append({
             "id": f"reminder-{key}",
@@ -39,21 +58,32 @@ now" on every read would push a reminder forward forever.
 ```python
 # app/api/_rollup.py
 from host import db
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 def post(req):
-    day = datetime.fromisoformat(req.cron.due).date() - timedelta(days=1)
-    db.execute(
-        "INSERT OR REPLACE INTO daily(day, total) "
-        "SELECT ?, count(*) FROM events WHERE day = ?",
-        (day.isoformat(), day.isoformat()),
-    )
+    stop = datetime.fromisoformat(req.cron.due).date()
+    last = db.query("SELECT max(day) FROM daily")[0][0]
+    if last:
+        day = date.fromisoformat(last) + timedelta(days=1)
+    else:
+        first = db.query("SELECT min(day) FROM events")[0][0]
+        day = date.fromisoformat(first) if first else stop - timedelta(days=1)
+    while day < stop:
+        key = day.isoformat()
+        db.execute(
+            "INSERT OR REPLACE INTO daily(day, total) "
+            "SELECT ?, count(*) FROM events WHERE day = ?",
+            (key, key),
+        )
+        day += timedelta(days=1)
     return {"ok": True}
 ```
 
-Here the app stores UTC dates and `daily.day` is a primary key. Using
-the nominal UTC due time gives the same day even if delivery runs late.
-A client can read the result the following morning.
+Dates are UTC `YYYY-MM-DD` strings. The app finalizes days in order and
+`daily.day` is a primary key. If Friday is the last row and the clock
+returns on Monday at 03:00, Monday's 02:00 POST writes Saturday and
+Sunday, including a zero for a quiet day. A partial run resumes from the
+last committed day. The nominal due time fixes the end of the range.
 
 ## Routes and authority
 
@@ -71,19 +101,37 @@ A client can read the result the following morning.
 - Use the frozen publication's read-only filesystem and cache. Writes go
   through granted host objects. No session fork, commit, land, inbox,
   shell or wake. Record claims, holds and outcomes in host runtime state
-  outside the publication. Apply timeouts and concurrency limits, and
-  record exceptions and non-2xx responses as failures.
+  outside the publication. Record exceptions, timeouts and non-2xx
+  responses as failures.
 
 A visitor may influence a job through app data. Keep routes fixed in
 code and validate inputs in the handler. The host decides which deployments
-can run schedules and bounds list size, cadence and spending. Discovery
-itself executes app code. Give it a deadline and read-only data grants
-where available. A frozen filesystem cannot make a database client pure.
+can run schedules and bounds list size, cadence and spending.
+
+**Discovery.** Start with the deployment's grants. The host can narrow
+them, for example by substituting a read-only database client or omitting
+paid model calls. Refuse `cron.changed()` during discovery. Give `get()`
+a short deadline and bound both entry count and response bytes. Teach
+authors to keep it free of writes and paid calls. Run it twice with
+instrumented test grants to catch side effects. Arbitrary host objects
+can still write even with a frozen filesystem.
+
+**Scheduled POSTs.** Reserve capacity for visitor requests. Give jobs
+their own concurrency budget and wall-clock deadline. The optional
+`timeout` duration starts at admission and is capped by the host, which
+also supplies a default. Keep the ordinary request settings unchanged.
+The handler's execution budget must accommodate the scheduled work.
+Propagate the remaining time and cancellation into host calls where
+supported. [Killing a worker](../apps.md#a-hard-deadline-request_deadline)
+cannot stop a host call already in progress. Bound those calls separately.
 
 ## When to read again
 
-The app's data is authoritative. A reminder edit requires one data
-write. The clock can rebuild its view without replaying timer operations.
+A visitor changes a cadence with one data write. A separate timer API
+would ask every handler to update the data and then call `set` or
+`cancel`. A crash between those writes or a forgotten call could leave
+the old timer in place indefinitely. Here every successful discovery
+rebuilds the clock's view from the app's data. A lost hint costs time.
 
 1. Discover on activation, restart and every change of current version,
    including rollback. Removing `_cron.py` removes the schedules.
@@ -93,8 +141,11 @@ write. The clock can rebuild its view without replaying timer operations.
    no definitions and can only invalidate the bound deployment.
 3. Coalesce bursts. If a change arrives during discovery, read again
    afterwards. Discard a result if the deployment changed underneath it.
-   Recheck occasionally to recover missed signals and external writes.
-   Document the resulting delay for newly added timers.
+   Refresh periodically even without hints. Publish the maximum interval
+   between refreshes. With a healthy clock, a lost hint can delay discovery
+   by that interval plus the read time. A short-lived one-shot can miss
+   its window, so choose the interval with the shortest supported `late`
+   in mind.
 4. A successful `[]` removes everything. On an exception, timeout or
    invalid list (including duplicate IDs), keep the last good view for
    inspection, surface the error, suspend dispatch and retry discovery.
@@ -124,38 +175,60 @@ across different handles. Key the signal by store identity and fan it out
 to the deployments that use it. Ignore test databases. If this works,
 the building-apps skill can teach the ordinary database example without
 a single call to `changed()`. Keep the explicit hint for other stores.
-Measure discovery calls per write burst before adding finer controls.
+Measure discovery calls and latency during bursts and continuous writes
+to an unrelated table. If necessary, space out hint-driven reads per
+deployment. Keep a pending change until read and preserve the periodic
+refresh and pre-dispatch checks even under sustained traffic.
 
-## What can run
+## Admission and recovery
 
-The host identifies a deployment independently of the version, session
-and URL. Two deployments of the same code may serve different databases.
-Only the current version of an enabled deployment drives its clock.
+**Read once per due batch per deployment.** A fresh `get()` catches a
+cancellation or a time change even if the external store sent no hint.
+Discard the batch if its version changed. Match each candidate by ID and
+nominal time, dropping any that disappeared or moved. Use the fresh route
+and body. At admission, recheck the deployment's enabled flag, version
+and holds. Skip overlapping runs of the same ID. Pin the admitted snapshot
+for the handler. A reminder handler should check its row again before
+sending because data can change after discovery.
 
-- Before dispatch, re-read desired state for due work. Check the current
-  version, holds, ID and nominal time. Drop cancelled or moved work.
-  Pin that snapshot for the handler. A change after admission cannot
-  undo an external write. A reminder handler should check its row again.
-- Claim once per (deployment, ID, nominal UTC due time). Preserve compact
-  claims across edits, restarts and version switches. A completed one-shot
-  can stay in `get()` without firing again. A new due time or a new ID
-  identifies a new occurrence. Skip overlapping runs of the same ID.
-- On unpublish, stop admitting work and cancel outstanding runs where
-  possible. Retain enough history to explain failures. A crash after a
-  database write can leave the outcome unknown. Avoid blind replay and
-  use a unique business key or `req.cron.fire` for external deduplication.
+**Offer only the latest due occurrence of each schedule.** For app
+schedules, propose an optional `late` duration for both kinds, default
+`1h`, maximum `1d`. Admit from the nominal due time through `due + late`,
+strictly before the next due time if recurring. The window governs
+starting work. Once admitted, the job has its own execution deadline.
+Record an expired occurrence as missed. The app decides how to fill gaps.
 
-Reuse timing and occurrence rules from [scheduled commands](../schedules.md).
-Today's clock reads session heads and the fire path expects a workspace.
-Prove the app path separately before extracting shared code.
+- Start new recurring schedules at activation. After host downtime,
+  consider only the latest occurrence within the window. A one-shot
+  discovered late can still run inside its window.
+- Disabling a deployment stops admission. On re-enable, admit only jobs
+  due at or after re-enable time. Keep this cutoff across restarts.
+  Version switches and rollbacks preserve the deployment's identity.
+- On unpublish, stop admission and request cancellation of running jobs.
+  A crash after an external write can leave an unknown outcome. Avoid
+  blind replay and use a business key or `req.cron.fire` for deduplication.
+
+**Keep compact claims through the longest permitted window.** Atomically
+claim (deployment ID, schedule ID, nominal UTC due time) before dispatch.
+Two clocks must share that decision. Once settled, the full record can
+give way to a compact claim. Retain it through `due + 1d`, including
+across edits, restarts, rollbacks and deployment removal. After that,
+no valid definition can admit the occurrence. Never expire a running
+job on this basis. Keep display history on a separate retention policy.
+
+For example, a noon reminder runs with `late=1m`. At 12:05 an edit
+extends it to `1h`. Dropping the claim at 12:01 would allow a second
+POST. Changing a recurring job from every minute to hourly creates the
+same risk. A completed one-shot can stay in `get()` indefinitely. To
+request a new occurrence, change its ID or due time.
 
 ## First implementation and review gates
 
 | Step | Evidence to bring back |
 | --- | --- |
 | 1. Dispatch a single occurrence with a fake clock | Publish only `_cron.py` and `_rollup.py` under `api/`. Delete the session. Observe one database row, zero session branches created, and HTTP 404 for both private routes. A public POST cannot forge cron metadata. |
-| 2. Reconcile live data | Create, edit and cancel reminders. Race a change with discovery, lose a hint, return an invalid list, then recover. Verify the next due time and the absence of stale dispatch. |
-| 3. Exercise deployment lifetime | Race two clocks for one occurrence, restart, republish, roll back and unpublish. Check claims and holds. Run the same version over two databases and verify isolation. |
+| 2. Reconcile live data | Move or cancel a reminder without a hint. Verify one fresh read per due batch and no stale POST. Race a change with discovery, return an invalid list and recover. Check a missed hint on a new timer both inside and outside its late window. |
+| 3. Exercise deployment lifetime | Race two clocks, compact a claim, extend the window and roll back. Expect one POST. Compare restart with re-enable, test holds, unpublish mid-run and verify isolation across two databases. |
 | 4. Try the Studio authoring loop | Inspect schedules and simulate a due time against a test database. No background clock in preview by default. Show a discovery error separately from a failed POST. |
 
 **Start with step 1.** Today [static publications](../apps.md#static-publications-files-only-and-no-executor)
@@ -183,13 +256,12 @@ Two independent experiments follow from that example.
   published app has no parent to fork or resume. Neither experiment
   blocks the model-free app schedule.
 
-## Questions for review
+## Measurements before choosing Studio defaults
 
-1. Should discovery see an explicit allowlist of read-only host objects?
-   How should an embedder expose a store with no read-only client?
-2. Is a full read per due batch affordable? Measure a static list and a
-   changing list of 1,000 reminders before adding targeted lookups.
-3. How long may a missed hint delay a new one-shot? Choose a refresh
-   interval and late-delivery policy together, including after downtime.
-4. Should disabling and later re-enabling a deployment catch up missed
-   jobs? Define when a deleted deployment's claims can be forgotten.
+1. Compare a static list with 1,000 changing reminders. Include executor
+   startup, serialization and validation in the cost of each full read.
+   Measure delay from commit to discovery with a lost hint and under
+   continuous unrelated writes. Use those results to set refresh intervals.
+2. Saturate the scheduled job budget while serving visitor requests.
+   Measure visitor latency, test a slow host call and check when the
+   worker and job slot actually become available after cancellation.
