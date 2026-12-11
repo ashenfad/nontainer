@@ -968,11 +968,20 @@ What a fire's rules come to:
       note stays final);
     - **a lost row with a stored note is first checked for its land:**
       recovery looks for the fire id in the info of the session's commits
-      after the row's base. Found, the fire landed: it's recorded `ok` and
-      its note goes out once. Not found, it died before landing: it's
+      after the row's base. Not found, it died before landing: it's
       recorded lost, its buffered text is dropped (a schedule ending
       itself never ended, and its file is still there), and only a loss
-      note goes out, per `notify`;
+      note goes out, per `notify`. Found, the fire landed, which proves
+      only that its files were committed, not that it finished:
+      - with no delegates asked (always, in v1), it's recorded `ok` and
+        its note goes out once;
+      - with delegates asked, recovery settles them first from their rows,
+        which carry the fire's scope. All answered, it finishes `ok` with
+        their answers folded into the note. One lost or killed, or the
+        deadline passed, it's `failed` ("landed, but a delegate it asked
+        was lost"). An async delegate dies with its process, so this is
+        the usual end;
+      - `$CRON_LAST` moves only on `ok`;
     - both are idempotent by fire id: `registry.record` upserts, and the
       inbox keeps a receipt for every fire id it folded into a note, after
       a turn takes the note too, so a repeat neither queues a note nor
