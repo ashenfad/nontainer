@@ -15,10 +15,12 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
 from .calls import hold_close, let_close, schedule_scratch
-from .calltable import Call, CallTable, LiveCall, summarize
+from .calltable import Call, CallRows, CallTable, LiveCall, summarize
 from .errors import CallLost, HeadMoved, LandConflict, WorkspaceError
 
 if TYPE_CHECKING:
+    from kvgit import Commit
+
     from .inbox import Inbox, NoteImage
     from .schedule_specs import ScheduleSpec
     from .store import Store
@@ -296,10 +298,11 @@ def run_fire(
     fire = _occurrence(session, name, due, now, spec, manual=manual, missed=missed)
     table = store.calls(session)
     verdict, waiting = _decision(store, fire, spec, invalid, registry, skip=skip)
+    wall_started = time.time()
     if verdict is None:
         state, finished = "running", None
     else:
-        state, finished = ("waiting", None) if waiting else ("skipped", now)
+        state, finished = ("waiting", None) if waiting else ("skipped", wall_started)
     lease = (
         90.0
         if spec is None or spec.shortest_gap is None
@@ -310,14 +313,14 @@ def run_fire(
         tool="ws-cron",
         summary=summarize(fire.command),
         state=state,
-        started=now,
+        started=wall_started,
         finished=finished,
         fork=(
             f"{session}.fire-{secrets.token_hex(6)}"
             if verdict is None and spec is not None and spec.can_write
             else None
         ),
-        beat=time.time(),
+        beat=wall_started,
         scope=fire.scope,
         run=fire.id,
         fire={
@@ -329,7 +332,9 @@ def run_fire(
             "waiting_until": spec.at + spec.late if waiting else None,
         },
     )
-    chosen, live, stopped = table.claim_fire(row, overlap=fire.overlap, now=time.time())
+    chosen, live, stopped = table.claim_fire(
+        row, overlap=fire.overlap, now=wall_started
+    )
     for call_id in stopped:
         replaced = table.get(call_id)
         _external_kill(registry, _fire(replaced))
@@ -908,7 +913,10 @@ def _publish(
     fire = _fire(row)
     if not row.recorded:
         try:
-            registry.record(fire, replace(_result(table, row), finished=row.finished))
+            registry.record(
+                replace(fire, started=row.started),
+                replace(_result(table, row), finished=row.finished),
+            )
         except Exception:
             _log.warning("recording fire %s failed", fire.id, exc_info=True)
         else:
@@ -957,7 +965,7 @@ def _delivered(table: CallTable, row: Call, **flags: bool) -> None:
     table.records.change(mark)
 
 
-def _landed_commit(store: Store, fire: Fire) -> str | None:
+def _landed_commit(store: Store, fire: Fire) -> Commit | None:
     from kvgit import UnknownBranchError
 
     repo = store._kvgit_repo()
@@ -971,7 +979,7 @@ def _landed_commit(store: Store, fire: Fire) -> str | None:
         if commit.hash == fire.base:
             break
         if isinstance(commit.info, dict) and commit.info.get("fire") == fire.id:
-            return commit.hash
+            return commit
     return None
 
 
@@ -1017,7 +1025,7 @@ def _recover(
                 missed=fire.missed,
             )
             if not _put_result(
-                table, row, result, note=_note(fire, result, (), force=True), now=now
+                table, row, result, note=_note(fire, result, (), force=True)
             ):
                 continue
             row = _current_row(table, row.id)
@@ -1034,7 +1042,7 @@ def _recover(
                     data["output_tail"] = table.records.outputs([row.id]).get(
                         row.id, ""
                     )
-                result = replace(FireResult(**data), commit=commit)
+                result = replace(FireResult(**data), commit=commit.hash)
                 note = row.fire.get("note")
             else:
                 result = FireResult(
@@ -1050,7 +1058,7 @@ def _recover(
                 result,
                 note=note,
                 held=row.fork if commit is None else None,
-                now=now,
+                now=commit.time if commit is not None else row.finished,
             ):
                 continue
             if commit is not None and row.fork is not None:
@@ -1200,14 +1208,22 @@ def one_shot_settled(
     """Whether an ``@at`` file may be swept by the agent's adding verb."""
     if schedule.at is None:
         return False
-    if store is not None and store.exists(session):
-        rows = store.calls(session).records.rows()
-        id = fire_id(schedule.name, schedule.at)
-        if id in rows.fire_claims:
-            return True
-        if row := rows.calls.get(id):
-            return not row.running and row.state != "waiting"
-    now = time.time() if now is None else now
+    rows = (
+        store.calls(session).records.rows()
+        if store is not None and store.exists(session)
+        else CallRows()
+    )
+    return _one_shot_settled(schedule, rows, time.time() if now is None else now)
+
+
+def _one_shot_settled(schedule: ScheduleSpec, rows: CallRows, now: float) -> bool:
+    if schedule.at is None:
+        return False
+    occurrence = fire_id(schedule.name, schedule.at)
+    if occurrence in rows.fire_claims:
+        return True
+    if row := rows.calls.get(occurrence):
+        return not row.running and row.state != "waiting"
     return now > schedule.at + schedule.late
 
 

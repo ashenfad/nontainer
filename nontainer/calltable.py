@@ -480,6 +480,10 @@ class KvCallStore:
         return self._doc.change(decide)
 
 
+def _shared_call_state_key(session: str) -> str:
+    return f"{KEY_PREFIX}{session}/state"
+
+
 def _encode_rows(rows: CallRows) -> bytes:
     calls = [c.encode() for c in rows.calls.values()]
     children = [c.encode() for c in rows.children.values()]

@@ -5,13 +5,15 @@ from __future__ import annotations
 import json
 import time
 from dataclasses import asdict, dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
     from .schedule_fires import Fire, FireResult
+    from .schedule_specs import ScheduleError, ScheduleSpec
     from .store import Store
 
 from ._kvdoc import CHANGE_ATTEMPTS, compact_json, drop_prefixes
+from .calltable import CallRows, _decode_rows, _shared_call_state_key
 from .errors import WorkspaceError
 
 _PREFIX = "@nontainer/schedules/"
@@ -36,6 +38,40 @@ class FireRecord:
     summary: str
     error: str | None
     missed: int
+
+    started: float | None = None
+    """Unix time the fire was admitted, or None for a skipped or older record."""
+    finished: float | None = None
+    """Unix time the outcome finished or was observed, if recorded."""
+
+
+@dataclass(frozen=True)
+class ScheduleStatus:
+    spec: ScheduleSpec
+    state: Literal["active", "paused", "held", "not enabled here", "done", "running"]
+    next_due: float | None
+    hold: Hold | None
+    last: FireRecord | None
+    counts: dict[str, int]
+
+
+@dataclass(frozen=True)
+class ScheduleSnapshot:
+    commit: str | None
+    schedules: dict[str, ScheduleStatus]
+    errors: dict[str, ScheduleError]
+    paused: bool = False
+
+
+def _record_from_row(job, row) -> FireRecord:
+    started, finished = job.get("times", {}).get(row["id"], (None, None))
+    return FireRecord(**row, started=started, finished=finished)
+
+
+def _job_status(job, day: str) -> tuple[FireRecord | None, dict[str, int]]:
+    records = job.get("records", [])
+    last = _record_from_row(job, records[0]) if records else None
+    return last, job.get("days", {}).get(day, {})
 
 
 class ScheduleRegistry:
@@ -91,7 +127,9 @@ class ScheduleRegistry:
         return self._read(session).get("delegate", False)
 
     def hold(self, session: str, name: str, revision: str) -> Hold | None:
-        state = self._read(session)
+        return self._hold(self._read(session), name, revision)
+
+    def _hold(self, state, name: str, revision: str) -> Hold | None:
         if reason := state.get("holds", {}).get(name):
             return Hold(reason)
         if self.require_approval and revision != state.get("approvals", {}).get(name):
@@ -186,16 +224,75 @@ class ScheduleRegistry:
 
     def status(self, session, name):
         job = self._read(session, f"jobs/{name}")
-        recent = job.get("records", [])
-        day = str(int(time.time() // 86400))
-        counts = job.get("days", {}).get(day, {})
-        return {"last": FireRecord(**recent[0]) if recent else None, "counts": counts}
+        last, counts = _job_status(job, str(int(time.time() // 86400)))
+        return {"last": last, "counts": counts}
+
+    def statuses(
+        self, session: str, *, root: str | None = None, now: float | None = None
+    ) -> ScheduleSnapshot:
+        """Read committed schedules and their effective status for one session.
+
+        Definitions come from one commit. The pause flag, holds, history,
+        and one-shot claims are read in one shared state batch. If the
+        branch changes during the read, retry against its new head.
+        ``now`` is a Unix timestamp used to determine next due times and counts.
+        """
+        from .schedule_fires import _one_shot_settled, fire_id
+
+        now = time.time() if now is None else now
+        day = str(int(now // 86400))
+        for _ in range(CHANGE_ATTEMPTS):
+            commit, specs, errors = self.store.schedules(session, root=root)
+            if commit is None:
+                return ScheduleSnapshot(None, {}, errors)
+            control_key = self._key(session, "session")
+            job_keys = {name: self._key(session, f"jobs/{name}") for name in specs}
+            calls_key = _shared_call_state_key(session)
+            keys = [control_key, *job_keys.values()]
+            if any(spec.at is not None for spec in specs.values()):
+                keys.append(calls_key)
+            raw = self._kv(session).get_many(keys)
+            if self.store.repo.branches.get(session) == commit:
+                break
+        else:
+            raise WorkspaceError(f"schedule status for {session!r} kept changing")
+
+        control = json.loads(raw.get(control_key, b"{}"))
+        paused = control.get("paused", False)
+        calls = _decode_rows(raw[calls_key]) if calls_key in raw else CallRows()
+        statuses = {}
+        for name, spec in specs.items():
+            hold = self._hold(control, name, spec.revision)
+            last, counts = _job_status(json.loads(raw.get(job_keys[name], b"{}")), day)
+            next_due = None
+            one_shot = (
+                calls.calls.get(fire_id(name, spec.at)) if spec.at is not None else None
+            )
+            if spec.home != session or control.get("delegate"):
+                state = "not enabled here"
+            elif _one_shot_settled(spec, calls, now):
+                state = "done"
+            elif spec.paused or paused:
+                state = "paused"
+            elif hold is not None:
+                state = "held"
+            elif one_shot is not None and one_shot.running:
+                state = "running"
+            else:
+                state = "active"
+                if spec.at is not None:
+                    next_due = spec.at if now <= spec.at + spec.late else None
+                else:
+                    anchor = now if spec.since is None else max(now, spec.since)
+                    next_due = spec.next_after(anchor)
+            statuses[name] = ScheduleStatus(spec, state, next_due, hold, last, counts)
+        return ScheduleSnapshot(commit, statuses, errors, paused)
 
     def fires(self, session: str, name: str, n: int | None = 10) -> list[FireRecord]:
         if n is not None and n < 0:
             raise ValueError("n must be non-negative")
-        records = self._read(session, f"jobs/{name}").get("records", [])
-        return [FireRecord(**row) for row in records[:n]]
+        job = self._read(session, f"jobs/{name}")
+        return [_record_from_row(job, row) for row in job.get("records", [])[:n]]
 
     def record(self, fire: Fire, result: FireResult) -> None:
         finished = result.finished if result.finished is not None else time.time()
@@ -241,9 +338,21 @@ class ScheduleRegistry:
             counts = days.setdefault(str(day), {})
             counts[result.state] = counts.get(result.state, 0) + 1
             records = job.setdefault("records", [])
-            records.append(asdict(record))
+            row = asdict(record)
+            del row["started"], row["finished"]
+            records.append(row)
             records.sort(key=lambda row: (row["due"], row["id"]), reverse=True)
             del records[self.history :]
+            # Keep timestamps beside the rows so older readers can still
+            # construct their FireRecord from the unchanged row shape.
+            times = job.setdefault("times", {})
+            started = (
+                None if result.state in {"skipped", "gone", "missed"} else fire.started
+            )
+            times[fire.id] = [started, finished]
+            job["times"] = {
+                row["id"]: times[row["id"]] for row in records if row["id"] in times
+            }
             expected = {key: raw, bucket: seen_raw}
             writes = {bucket: compact_json(seen)}
             if result.state == "ok":

@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Scheduled terminal commands** add one-shot and recurring jobs, host controls, and wake notes. [Scheduled terminal commands](docs/schedules.md)
 
+- **Batched schedule status and run timestamps** are available through `ScheduleRegistry.statuses` and `FireRecord`.
+
 ### Changed
 
 - **Breaking: `Wake()` has an unbounded budget**. Pass `budget=10` for the former limit.
