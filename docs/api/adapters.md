@@ -570,6 +570,8 @@ WorkspaceTools(
     detach: bool | float | None = None, # see the toolset's detaching calls (on
                                         # with fork); listens to tk.inbox
     wakes: bool = False,                # see the toolset's wakes
+    schedule_registry: ScheduleRegistry | None = None,
+    schedule_timezone: str = "UTC",
     **toolkit_kwargs,
 )
 # commit="turn": one commit per agent turn (the agex model) — wire
@@ -652,7 +654,9 @@ agent = Agent(model=..., tools=[tk, fetch])   # no tool_hooks= here
 ```
 
 Both hooks drain the same inbox, so a note goes out with whichever
-tool answers next.
+tool answers next. For a live session that supports schedules,
+`WorkspaceTools` defaults to the shared session inbox. Pass `inbox=`
+to choose a queue of your own.
 
 **Delegate answers** arrive the same way. The helper the toolkit builds
 from a runner is made with `Sessions(..., inbox=tk.inbox)`, so each
@@ -680,13 +684,12 @@ workspace set `Agent(retries=0)` and put the retries on the model
 retries one model call and keeps the turn's tool results.
 `tk.begin_turn` (a pre hook, once per attempt) re-queues notes
 delivered on a dropped attempt, warns once when agno restarts a
-run, and moves notes apart (above). So notes sent as the run's own message are settled before it
-starts: a woken turn that opens with `turn.opening()` settles them
-(`tk.inbox.settle()`), and one that sends the principal's words takes
-them with `wake.take(inbox, decision)`
-([the wake policy](inbox.md#the-wake-policy)); otherwise `begin_turn`
-would put them back in the queue. `tk.end_turn` settles the notes — whether or not a `session_db`
-owns the commit. agno stops a cancelled run between steps and never
+run, and moves notes apart (above). Woken turns that call
+`turn.opening()` keep the opening notes in a separate attempt until
+`Turn.end`. A host using `wake.take(inbox, decision)` to send a
+standalone message calls `wake.ended` when the turn ends.
+`tk.end_turn` settles the tool-result notes — whether or not a
+`session_db` owns the commit. agno stops a cancelled run between steps and never
 interrupts a tool, so `test_app` asks for itself: it stops when the
 run that made the call is cancelled (`Agent.cancel_run`), the
 workspace's runtime is interrupted or the call is killed.
@@ -1044,7 +1047,8 @@ fails) are in [compaction.md](../compaction.md).
 ```python
 build_server(workspace, *, tools="auto", apps=None, sessions=None,
              name="nontainer", terminal_primer=None,
-             python_primer=None, calls="in_place") -> FastMCP
+             python_primer=None, calls="in_place", schedule_registry=None,
+             schedule_timezone="UTC") -> FastMCP
 ```
 
 CLI: `python -m nontainer.adapters.mcp --session S [--store DIR]

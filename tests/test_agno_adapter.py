@@ -4,7 +4,7 @@ import threading
 
 import pytest
 
-from nontainer import Workspace
+from nontainer import Store, Workspace
 from nontainer.providers import KvgitProvider
 
 pytest.importorskip("agno")
@@ -15,6 +15,38 @@ from nontainer.inbox import Inbox
 
 def make_ws(**kwargs) -> Workspace:
     return Workspace(KvgitProvider.open(None, session="s1"), **kwargs)
+
+
+def test_agno_defaults_to_the_live_sessions_shared_inbox():
+    with Store(memory=True) as store:
+        ws = store.open("agent")
+        try:
+            ws.files.write("cron/check.cron", "@hourly true\n")
+            toolkit = WorkspaceTools(ws)
+            store.inbox("agent").put_schedule("check passed", origin="check", fire="1")
+            assert toolkit.inbox is ws.inbox()
+            with ws.turn("next", inbox=toolkit.inbox) as turn:
+                assert "check passed" in turn.opening(woken=False)
+            private = Inbox()
+            assert WorkspaceTools(ws, inbox=private).inbox is private
+        finally:
+            ws.close()
+
+
+def test_agno_schedule_verbs_use_the_hosts_registry_and_timezone():
+    from nontainer.schedule_registry import ScheduleRegistry
+
+    with Store(memory=True) as store, store.open("agent") as ws:
+        registry = ScheduleRegistry(store, require_approval=True)
+        toolkit = WorkspaceTools(
+            ws, schedule_registry=registry, schedule_timezone="Europe/Paris"
+        )
+        result = toolkit.functions["terminal"].entrypoint(
+            "ws-at --name remind +5m 'ws-wake check'"
+        )
+        assert "awaiting approval" in result
+        _, specs, errors = store.schedules("agent")
+        assert not errors and specs["remind"].tz == "Europe/Paris"
 
 
 # -- tool exposure -------------------------------------------------------------

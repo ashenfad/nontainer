@@ -65,13 +65,28 @@ def make_wsps_command(ws: Any) -> Any:
                 stderr="no calls are recorded for this session\n",
             )
         me = getattr(ws, "_call_id", None)
+
+        def fire_table():
+            store = getattr(ws, "store", None)
+            if store is None or not store.supports_schedules:
+                return table
+            return store.calls(getattr(ws, "_schedule_home", ws.session))
+
+        def table_for(call_id):
+            # Ordinary call ids are t<number>. An occurrence id includes its due time.
+            return fire_table() if "." in call_id else table
+
         try:
             if not args or args[0].startswith("-") or args[0] == "list":
-                out, code = _list(table, args[1:] if args[:1] == ["list"] else args)
+                out, code = _list(
+                    table, args[1:] if args[:1] == ["list"] else args, fire_table
+                )
             elif args[0] == "kill":
-                out, code = _kill(table, args[1:], me)
+                out, code = _kill(table_for, args[1:], me)
             elif args[0] == "out":
-                out, code = _out(table, args[1:])
+                out, code = _out(
+                    table_for(args[1]) if len(args) == 2 else table, args[1:]
+                )
             else:
                 raise _Usage(f"unknown subcommand {args[0]!r}")
         except _Usage as e:
@@ -102,7 +117,7 @@ def register_wsps(ws: Any) -> None:
     )
 
 
-def _list(table: CallTable, args: list[str]) -> tuple[str, int]:
+def _list(table: CallTable, args: list[str], fire_table=None) -> tuple[str, int]:
     limit: int | None = DEFAULT_LIMIT
     while args:
         flag = args.pop(0)
@@ -121,7 +136,13 @@ def _list(table: CallTable, args: list[str]) -> tuple[str, int]:
             raise _Usage(f"unknown option {flag!r}")
     # A quiet row was cut along with the turn that made it: as far as
     # the agent knows, that call never happened.
-    calls = [call for call in table.calls() if not call.quiet]
+    calls = [call for call in table.calls() if not call.quiet and call.fire is None]
+    if limit is None:
+        durable = fire_table() if fire_table is not None else table
+        calls.extend(
+            call for call in durable.calls() if call.fire is not None and not call.quiet
+        )
+        calls.sort(key=lambda call: call.started)
     shown = calls if limit is None else calls[-limit:] if limit else []
     if not shown:
         return "no calls\n", 0
@@ -143,7 +164,7 @@ def _list(table: CallTable, args: list[str]) -> tuple[str, int]:
     return "\n".join(lines) + "\n", 0
 
 
-def _kill(table: CallTable, args: list[str], me: str | None) -> tuple[str, int]:
+def _kill(table_for, args: list[str], me: str | None) -> tuple[str, int]:
     if not args:
         raise _Usage("kill needs a call id")
     lines, code = [], 0
@@ -152,6 +173,7 @@ def _kill(table: CallTable, args: list[str], me: str | None) -> tuple[str, int]:
             lines.append(f"{call_id}: that is this call, which runs ws-ps")
             code = 1
             continue
+        table = table_for(call_id)
         try:
             call = table.get(call_id)
         except KeyError as e:

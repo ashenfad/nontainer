@@ -1719,7 +1719,10 @@ class LocalExecutor:
         # workspace root, unless the runtime's environment sets one.
         env.setdefault("HOME", ctx.root)
         try:
-            output = execute(script, ctx.fs, commands=ctx.commands, env=env)
+            from .schedule_terminal import execute_pipefail, pipefail
+
+            run = execute_pipefail if pipefail.get() else execute
+            output = run(script, ctx.fs, commands=ctx.commands, env=env)
             exit_code, stderr = 0, ""
         except ParseError as e:
             output, exit_code, stderr = "", 2, f"parse error: {e}"

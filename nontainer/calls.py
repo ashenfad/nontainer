@@ -57,8 +57,9 @@ from __future__ import annotations
 import re
 import secrets
 import threading
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import ExitStack, contextmanager, nullcontext
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from .errors import CallLost, HeadMoved, LandConflict, NotSupportedError, WorkspaceError
@@ -120,7 +121,7 @@ def names_ws_git(command: str) -> bool:
     return bool(_WS_GIT.search(command))
 
 
-def unforkable(ws: Workspace) -> str | None:
+def unforkable(ws: Workspace, *, require_autocommit: bool = True) -> str | None:
     """Why calls on ``ws`` can't run on a fork, or ``None`` when they can."""
     store = ws.store
     if store is None:
@@ -132,7 +133,7 @@ def unforkable(ws: Workspace) -> str | None:
         return "the workspace can't land a fork's change (caps.land)"
     if ws.frozen:
         return "the workspace is a frozen snapshot"
-    if not ws.autocommit:
+    if require_autocommit and not ws.autocommit:
         return "the workspace's calls don't commit (autocommit is off)"
     if ws.files.attachments():
         return "the workspace has attached trees, which a scratch session lacks"
@@ -418,7 +419,9 @@ def _land(
         return Landing(held=name, reason=str(e))
 
 
-def _open_scratch(ws: Workspace, at: str, *, name: str | None = None) -> Workspace:
+def _open_scratch(
+    ws: Workspace, at: str, *, name: str | None = None, schedule: bool = False
+) -> Workspace:
     """A scratch session at ``at`` with ``ws``'s settings, commands and
     shell environment, its ws-* verbs bound to itself, named ``name``
     when that is free. Its ``ws-ps`` reads ``ws``'s call table."""
@@ -427,13 +430,14 @@ def _open_scratch(ws: Workspace, at: str, *, name: str | None = None) -> Workspa
     for _ in range(5):
         name = name or scratch_name(ws)
         try:
-            scratch = store.scratch(
-                at,
-                name,
-                commands=ws.runtime.forkable_commands(),
-                autocommit=True,
-                **ws._settings.as_kwargs(),
-            )
+            with _temp_directory() if schedule else nullcontext():
+                scratch = store.scratch(
+                    at,
+                    name,
+                    commands=ws.runtime.forkable_commands(),
+                    autocommit=True,
+                    **ws._settings.as_kwargs(),
+                )
             break
         except WorkspaceError:
             if not store.exists(name):
@@ -442,15 +446,169 @@ def _open_scratch(ws: Workspace, at: str, *, name: str | None = None) -> Workspa
     else:
         raise WorkspaceError(f"no free scratch session name for {ws.session!r}")
     try:
-        scratch.runtime.env.update(ws.runtime.env)
-        scratch._call_table = ws._call_table
-        ws._adopt_commands(scratch)
-        if "ws-git" in scratch.runtime.commands:
-            scratch.runtime.commands["ws-git"] = _refuse_ws_git
+        _bind_scratch(ws, scratch, schedule=schedule)
     except BaseException:
         _settle(ws, scratch, delete=True)
         raise
     return scratch
+
+
+def _bind_scratch(ws: Workspace, scratch: Workspace, *, schedule: bool) -> None:
+    scratch.runtime.env.update(ws.runtime.env)
+    scratch._call_table = ws._call_table
+    scratch._schedule_home = getattr(ws, "_schedule_home", ws.session)
+    for key in (
+        "_schedule_inbox",
+        "_schedule_registry",
+        "_schedule_timezone",
+        "_schedule_delegate",
+        "_schedule_fire",
+    ):
+        if hasattr(ws, key):
+            setattr(scratch, key, getattr(ws, key))
+    ws._adopt_commands(scratch)
+    if schedule:
+        from .wscron import register_wscron
+        from .wsgit import register_wsgit
+        from .wsps import register_wsps
+        from .wswake import register_wswake
+
+        register_wsgit(scratch)
+        register_wscron(scratch)
+        register_wswake(scratch)
+        if "ws-ps" not in scratch.runtime.commands:
+            register_wsps(scratch)
+    if "ws-git" in scratch.runtime.commands:
+        scratch.runtime.commands["ws-git"] = (
+            _schedule_ws_git(scratch) if schedule else _refuse_ws_git
+        )
+
+
+@contextmanager
+def _temp_directory() -> Iterator[None]:
+    from .runtime import _scratch_temp
+
+    token = _scratch_temp.set(True)
+    try:
+        yield
+    finally:
+        _scratch_temp.reset(token)
+
+
+@contextmanager
+def schedule_scratch(
+    ws: Workspace,
+    base: str,
+    *,
+    readonly: bool,
+    live: LiveCall | None = None,
+    working: bool = False,
+) -> Iterator[tuple[Workspace, Callable[[], None]]]:
+    """Run a schedule at an exact base, or test with staged changes."""
+    store = ws.store
+    if store is None:
+        raise WorkspaceError("schedules need a workspace opened through a Store")
+    hold_close(ws)
+    with ExitStack() as staging:
+        staging.callback(let_close, ws)
+        _wait_settled(ws)
+        if not readonly:
+            why = unforkable(ws, require_autocommit=not working)
+            if why is not None:
+                raise WorkspaceError(f"can't run a writable schedule: {why}")
+        session = ws.session
+        if working:
+            with ws.lock:
+                if ws.uncommitted:
+                    session, base = _schedule_test_base(ws, base, staging)
+        if readonly:
+            settings = ws._settings.as_kwargs()
+            settings["mounts"] = {
+                point: replace(mount, readonly=True)
+                for point, mount in settings["mounts"].items()
+            }
+            with _temp_directory():
+                scratch = store._frozen_workspace(
+                    store._provider_at_commit(session, base),
+                    commands=ws.runtime.forkable_commands(),
+                    **settings,
+                )
+        else:
+            scratch = _open_scratch(
+                ws,
+                f"{session}@{base}",
+                name=live.fork if live is not None else None,
+                schedule=True,
+            )
+        keep = False
+
+        def retain() -> None:
+            nonlocal keep
+            keep = True
+
+        try:
+            if readonly:
+                _bind_scratch(ws, scratch, schedule=True)
+            scratch.runtime.env["TMPDIR"] = "/tmp"
+            if live is not None:
+                fork = None if readonly else scratch.session
+                if fork != live.fork:
+                    live._moved(fork)
+                scratch._call_id = live.id
+                scratch._call_table = live._table
+            ws.runtime._link(scratch.runtime)
+            if live is not None:
+                live._bind(scratch.runtime)
+            yield scratch, retain
+        finally:
+            _settle(ws, scratch, delete=not (readonly or keep))
+
+
+def _schedule_test_base(
+    ws: Workspace, base: str, cleanup: ExitStack
+) -> tuple[str, str]:
+    """Snapshot the parent buffer into a disposable branch. Hold ws.lock."""
+    from kvgit import BranchExistsError
+
+    store = ws.store
+    assert store is not None
+    repo = store.repo
+    worktree = ws._provider.worktree
+    status = worktree.status()
+    for _ in range(5):
+        name = scratch_name(ws)
+        try:
+            repo.branches.create(name, at=base)
+        except BranchExistsError:
+            continue
+        break
+    else:
+        raise WorkspaceError(f"no free schedule test branch name for {ws.session!r}")
+    cleanup.callback(store.delete, name)
+    snapshot = repo.worktree(name)
+    snapshot.update(worktree.get_many(*status.updated))
+    for key in status.removed:
+        del snapshot[key]
+    snapshot.commit(info={"tool": "ws-cron test"})
+    return name, snapshot.head
+
+
+def _schedule_ws_git(ws: Workspace) -> Any:
+    from termish import CommandResult
+
+    from .wsgit import FERRY
+    from .wsverb import tag
+
+    command = ws.runtime.commands["ws-git"]
+
+    def readonly_git(ctx: Any) -> Any:
+        if ctx.args and ctx.args[0] in ("log", "diff", "show"):
+            return command(ctx)
+        return CommandResult(
+            exit_code=1, stderr="schedules can only use ws-git log, diff, and show"
+        )
+
+    return tag(readonly_git, FERRY)
 
 
 def _refuse_ws_git(ctx: Any) -> Any:

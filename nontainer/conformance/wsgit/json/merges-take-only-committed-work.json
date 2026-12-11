@@ -62,7 +62,7 @@
       "exit_code": 1,
       "kind": "run",
       "session": "main",
-      "stderr": "ws-git: uncommitted ws-git work on this session: 1 path(s) differ from your last ws-git commit, and a merge takes only what has been committed. Land it (ws-git commit -m ...) or drop it (ws-git checkout <c1>), then merge.",
+      "stderr": "ws-git: uncommitted ws-git work on this session: 1 path(s) differ from your last ws-git commit, and a merge takes only what has been committed. Land it (ws-git commit -m ...) or drop it (ws-git checkout <c1>), then merge. A checkout also discards uncommitted files collected by schedules.",
       "stdout": ""
     },
     {

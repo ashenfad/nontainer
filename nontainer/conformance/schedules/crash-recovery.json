@@ -1,0 +1,20 @@
+[
+  {
+    "point": "before_land",
+    "state": "lost",
+    "definition_stays": true,
+    "note": "stopped renewing"
+  },
+  {
+    "point": "after_land",
+    "state": "ok",
+    "definition_stays": false,
+    "note": "build passed"
+  },
+  {
+    "point": "after_take",
+    "state": "ok",
+    "definition_stays": false,
+    "note": null
+  }
+]

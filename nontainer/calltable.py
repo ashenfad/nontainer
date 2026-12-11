@@ -123,7 +123,9 @@ def note_id(call_id: str, owner: str) -> str:
     return f"call-{call_id}.{owner}"
 
 
-CallState = Literal["running", "done", "held", "killed", "failed", "lost"]
+CallState = Literal[
+    "running", "done", "held", "killed", "failed", "lost", "skipped", "waiting"
+]
 """What became of a call:
 
 - ``running``: it has not ended;
@@ -135,6 +137,8 @@ CallState = Literal["running", "done", "held", "killed", "failed", "lost"]
 - ``failed``: running it raised, so it returned no result;
 - ``lost``: the process running it ended, or stopped renewing its lease,
   before it did.
+- ``skipped``: a scheduled occurrence was settled without starting;
+- ``waiting``: a one-shot is waiting to be unpaused before it expires.
 """
 
 
@@ -256,12 +260,21 @@ class Call:
     """For a delegate's run that answered: whether it left work its own
     ws-git head does not hold."""
 
+    fire: dict[str, Any] | None = None
+    """A scheduled occurrence's durable execution and notification data."""
+
+    recorded: bool = False
+    """Whether the schedule registry has recorded this fire's result."""
+
     @property
     def running(self) -> bool:
         return self.state == "running"
 
     def encode(self) -> dict[str, Any]:
         data = asdict(self)
+        if self.fire is None:
+            del data["fire"]
+            del data["recorded"]
         data["asks"] = [asdict(ask) for ask in self.asks]
         data["changed"] = {k: list(v) for k, v in self.changed.items()}
         return data
@@ -662,7 +675,7 @@ class LiveCall:
                 self._killed = True
         return verdict
 
-    def _moved(self, fork: str) -> None:
+    def _moved(self, fork: str | None) -> None:
         """The call runs on scratch session ``fork``, not the one it was
         started with: the name was taken when the session was made."""
         self.fork = fork
@@ -919,6 +932,72 @@ class CallTable:
 
         self._records.change(end)
 
+    def claim_fire(
+        self, call: Call, *, overlap: str, now: float
+    ) -> tuple[Call | None, LiveCall | None, tuple[str, ...]]:
+        """Claim an occurrence, including skips, with its overlap decision."""
+
+        def claim(rows: CallRows, read: Any) -> Any:
+            owed, left = self._mark_lapsed(rows, now)
+            previous = rows.calls.get(call.id)
+            if previous is not None and (
+                previous.state != "waiting" or call.state == "waiting"
+            ):
+                return (None, (), owed, left), {}, set()
+
+            assert call.fire is not None
+            active = [
+                row
+                for row in rows.calls.values()
+                if row.id != call.id
+                and row.running
+                and row.fire is not None
+                and row.fire["name"] == call.fire["name"]
+            ]
+            chosen = replace(call, owner=self._owner)
+            if previous is not None:
+                chosen = replace(chosen, fire={**call.fire, "was_waiting": True})
+            stopped = []
+            if chosen.running and active and overlap == "skip":
+                chosen = replace(
+                    chosen,
+                    state="skipped",
+                    finished=now,
+                    fork=None,
+                    fire={
+                        **chosen.fire,
+                        "result": {"state": "skipped", "error": "already running"},
+                    },
+                )
+            elif chosen.running and overlap == "replace":
+                for row in active:
+                    if not row.landing and not row.kill_requested:
+                        rows.calls[row.id] = replace(row, kill_requested=True)
+                        stopped.append(row.id)
+            rows.calls[call.id] = chosen
+            return (chosen, tuple(stopped), owed, left), {}, set()
+
+        row, stopped, owed, left = self._records.change(claim)
+        self._retire_asks(left)
+        if owed:
+            self._tell_owed()
+        for call_id in stopped:
+            with self._lock:
+                other = self._live.get(call_id)
+            if other is not None:
+                other._kill()
+        if row is None or not row.running:
+            return row, None, stopped
+        live = LiveCall(self, row.id, row.fork)
+        with self._lock:
+            self._live[row.id] = live
+        current = self._records.rows().calls.get(row.id)
+        if current is None or current.kill_requested or not current.running:
+            live._kill()
+        if self.shared:
+            self._watch()
+        return row, live, stopped
+
     def _forget(self, call_id: str) -> None:
         with self._lock:
             self._live.pop(call_id, None)
@@ -962,7 +1041,7 @@ class CallTable:
             self._watch()
         return live
 
-    def _set_fork(self, call_id: str, fork: str) -> None:
+    def _set_fork(self, call_id: str, fork: str | None) -> None:
         def move(rows: CallRows, read: Any) -> Any:
             row = rows.calls.get(call_id)
             if row is not None and row.owner == self._owner and row.running:
@@ -1023,6 +1102,7 @@ class CallTable:
             c
             for c in rows.calls.values()
             if not c.running
+            and c.fire is None
             and c.fork is None
             and c.id not in kept
             and not (self._inbox is not None and (_owed(c) or _unheard(c)))
@@ -1115,15 +1195,19 @@ class CallTable:
         self.get(call_id)  # refuses an unknown id
         return self._request_kill(call_id)
 
-    def _request_kill(self, call_id: str) -> bool:
+    def _request_kill(self, call_id: str, *, timed_out: bool = False) -> bool:
         def request(rows: CallRows, read: Any) -> Any:
             row = rows.calls.get(call_id)
             if row is None:
                 raise KeyError(_unknown(call_id))
             if not row.running or row.landing:
                 return False, {}, set()
-            if not row.kill_requested:
-                rows.calls[call_id] = replace(row, kill_requested=True)
+            if row.kill_requested:
+                return not timed_out, {}, set()
+            fire = row.fire
+            if timed_out and fire is not None:
+                fire = {**fire, "timed_out": True}
+            rows.calls[call_id] = replace(row, kill_requested=True, fire=fire)
             return True, {}, set()
 
         return self._records.change(request)
@@ -1482,11 +1566,10 @@ class CallTable:
         went ``orphan_after`` seconds without a beat (at ``now``,
         default the present): a call the next reconcile marks lost."""
         now = time.time() if now is None else now
-        return (
-            call.running
-            and call.owner != self._owner
-            and now - call.beat >= self._orphan_after
-        )
+        lease = self._orphan_after
+        if call.fire is not None:
+            lease = min(lease, call.fire["lease"])
+        return call.running and call.owner != self._owner and now - call.beat >= lease
 
     def _mark_lapsed(
         self, rows: CallRows, now: float
@@ -1705,11 +1788,16 @@ class CallTable:
         if self.shared:
             now = time.time()
             rows = self._records.rows().calls
+            beat_every = self._beat_every
             for call in live:
                 row = rows.get(call.id)
-                if row is not None and row.kill_requested and not call.killed:
+                if row is not None and row.fire is not None:
+                    beat_every = min(beat_every, row.fire["lease"] / 3)
+                if (
+                    row is None or row.kill_requested or not row.running
+                ) and not call.killed:
                     call._kill()
-            if now - self._beaten >= self._beat_every:
+            if now - self._beaten >= beat_every:
                 self._renew(now)
                 self._beaten = now
                 # Another process's calls lapse while this one runs its
@@ -1745,7 +1833,7 @@ def _owed(call: Call) -> bool:
     """Whether the agent is owed a note about ``call`` it has not had: a
     lost call, a delegate's run that ended, or a detached call that
     ended, none of them told of yet."""
-    if call.noted or call.quiet:
+    if call.fire is not None or call.noted or call.quiet:
         return False
     if call.state == "lost":
         return True
@@ -1757,7 +1845,7 @@ def _owed(call: Call) -> bool:
 def _unheard(call: Call) -> bool:
     """Whether ``call``'s note went in and may still be queued, so a
     :meth:`CallTable.unsay` of its turn would take it back."""
-    return call.noted and not call.heard and not call.quiet
+    return call.fire is None and call.noted and not call.heard and not call.quiet
 
 
 def note_parts(call: Call, output: str | None) -> tuple[str, str, dict[str, Any]]:

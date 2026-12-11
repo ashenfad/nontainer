@@ -230,24 +230,20 @@ class AgnoSession:
     # -- the harness session ------------------------------------------------
 
     def turn(self, prompt: str) -> list[TurnEvent]:
-        return self._drive(
-            self.ws.turn(inbox=self.inbox),
-            lambda: self.agent.arun(prompt, stream=True, stream_events=True),
-        )
+        return self._opening(prompt)
 
     def wake(self) -> list[TurnEvent]:
         """A woken turn: it opens with what is waiting, the answers the
         helper has landed among it."""
+        return self._opening(None)
+
+    def _opening(self, prompt: str | None) -> list[TurnEvent]:
         from .agno import agno_images
 
         turn = self.ws.turn(inbox=self.inbox)
-        opening = turn.opening() or ""
+        notes = turn.opening(woken=prompt is None)
+        opening = "\n\n".join(part for part in (notes, prompt) if part)
         images = agno_images(turn.opened) or None
-        # The opening is the run's own user message, which an agno retry
-        # keeps, so its notes are settled now: left delivered, the
-        # toolkit's begin_turn would take them for an abandoned
-        # attempt's and queue them again.
-        self.inbox.settle()
         return self._drive(
             turn,
             lambda: self.agent.arun(

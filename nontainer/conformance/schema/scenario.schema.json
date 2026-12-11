@@ -129,7 +129,7 @@
     },
     "EventStep": {
       "additionalProperties": false,
-      "description": "Something from outside the loop, fired when the model is asked for the next reply. ``cancel`` stops the run in flight. ``queue_note`` queues ``text`` in the session's inbox, as a person typing mid-turn does. ``delegate_answers`` releases the delegate named ``text`` and waits until its answer lands, so the next tool result is where it arrives. ``call_ends`` releases the gate named ``text`` and waits until the call running it has ended on the session's call table, which puts the note telling of a detached call's end in the inbox first. ``stop_call`` kills that call through the call table, as ``ws-ps kill`` or a host's stop button does, and waits the same way. As an act of its own, an event fires between turns; ``cancel`` has no run to stop there, and is refused.",
+      "description": "Something from outside the loop, fired when the model is asked for the next reply. ``cancel`` stops the run in flight. ``queue_note`` queues ``text`` in the session's inbox, as a person typing mid-turn does. ``schedule_failure`` and ``schedule_wake`` queue held notes from a fire of the scenario's ``check`` schedule, one in each frame. ``delegate_answers`` releases the delegate named ``text`` and waits until its answer lands, so the next tool result is where it arrives. ``call_ends`` releases the gate named ``text`` and waits until the call running it has ended on the session's call table, which puts the note telling of a detached call's end in the inbox first. ``stop_call`` kills that call through the call table, as ``ws-ps kill`` or a host's stop button does, and waits the same way. As an act of its own, an event fires between turns; ``cancel`` has no run to stop there, and is refused.",
       "properties": {
         "kind": {
           "const": "event"
@@ -143,7 +143,9 @@
             "queue_note",
             "delegate_answers",
             "call_ends",
-            "stop_call"
+            "stop_call",
+            "schedule_failure",
+            "schedule_wake"
           ]
         }
       },

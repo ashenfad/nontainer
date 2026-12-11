@@ -7,10 +7,13 @@ from ..corpus import (
     InboxExp,
     Scenario,
     TurnExp,
+    World,
     cancel,
     queue_note,
+    queue_schedule_note,
     says,
     turn,
+    wake,
     writes,
 )
 
@@ -142,6 +145,62 @@ SCENARIOS = (
                 ),
             ),
             files={A: "a", B: "b"},
+            inbox=InboxExp(),
+        ),
+    ),
+    Scenario(
+        name="fire-notes-open-the-next-turn-with-their-source",
+        summary=(
+            "A fire's wake note waits past the current turn's tool result, "
+            "then opens a woken turn with its schedule and command. A "
+            "failure from the schedule opens the person's next turn too."
+        ),
+        tiers=(3,),
+        world=World(
+            files={
+                "/workspace/cron/check.cron": "@hourly python check.py | ws-wake -\n"
+            }
+        ),
+        acts=(
+            turn(
+                "write a",
+                queue_schedule_note("service restored"),
+                writes(A, "a"),
+                says("wrote a"),
+            ),
+            wake(says("read the check")),
+            queue_schedule_note("check failed", failure=True),
+            turn("review the latest result", says("read the failure")),
+        ),
+        expect=Expect(
+            turns=(
+                TurnExp(
+                    status="completed",
+                    events=(
+                        "RunStarted",
+                        "ToolStarted",
+                        "ToolEnded",
+                        "TextDelta",
+                        "RunEnded:completed",
+                    ),
+                ),
+                TurnExp(
+                    status="completed",
+                    notes_apart=(
+                        "[ws-wake — a note from your schedule 'check' running",
+                        "python check.py | ws-wake -",
+                        "service restored",
+                    ),
+                ),
+                TurnExp(
+                    status="completed",
+                    notes_apart=(
+                        "[ws-cron — the workspace reporting on your own tool calls",
+                        "check failed",
+                        "review the latest result",
+                    ),
+                ),
+            ),
             inbox=InboxExp(),
         ),
     ),

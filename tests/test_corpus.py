@@ -101,6 +101,9 @@ class ReferenceSession:
 
     def turn(self, prompt):
         turn = self._begin()
+        opening = turn.opening(woken=False)
+        if opening:
+            prompt = f"{opening}\n\n{prompt}"
         return self._run(turn, [{"role": "user", "text": prompt}])
 
     def wake(self):

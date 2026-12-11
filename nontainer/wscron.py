@@ -1,0 +1,546 @@
+"""Terminal verbs over the working tree's schedule files."""
+
+from __future__ import annotations
+
+import posixpath
+import re
+import shlex
+from math import ceil
+from time import time
+from typing import TYPE_CHECKING, Any
+
+from .errors import CommitNotFoundError, NotSupportedError, WorkspaceError
+from .schedule_specs import (
+    ScheduleError,
+    ScheduleSpec,
+    every_expression,
+    format_duration,
+    format_time,
+    get_zone,
+    parse_duration,
+    parse_schedule,
+    parse_time,
+    read_schedules,
+    rewrite_options,
+    schedule_path,
+    validate_cron,
+)
+from .wsverb import FerrySpec, tag
+
+if TYPE_CHECKING:
+    from .schedule_registry import ScheduleRegistry
+    from .workspace import Workspace
+
+_CRON_HELP = """\
+usage: ws-cron add [options] 'WHEN' 'COMMAND'
+       ws-cron add [options] --every 5m 'COMMAND'
+       ws-cron ls
+       ws-cron log NAME [-n N] [--failed]
+       ws-cron run NAME
+       ws-cron pause NAME | resume NAME | rm NAME
+
+Each schedule is one file in cron/. WHEN is five cron fields or a macro
+like @hourly or @daily. Quote WHEN and the command separately, using
+single quotes so variables like $CRON_DUE expand at fire time.
+Options: --name NAME --tz ZONE --notify fail|none --overlap skip
+         --timeout DURATION --writes
+Schedules closer than an hour apart have a read-only workspace unless
+you pass --writes. To leave a reminder, use ws-at +20m 'ws-wake "check CI"'.
+Use ws-cron run NAME to test with the fire's environment and pipefail.
+The test uses a disposable workspace and discards its ws-wake notes.
+"""
+_AT_HELP = """\
+usage: ws-at [options] TIME 'COMMAND'
+       ws-at -l
+       ws-at -r NAME
+
+Use a time like 2026-12-11T09:00 or a relative delay like +20m.
+Options: --name NAME --tz ZONE --notify fail|none --overlap skip
+         --timeout DURATION --writes --late DURATION
+A one-shot accepts a missed fire for one hour by default.
+"""
+_COMMON_OPTIONS = {"name", "tz", "notify", "overlap", "timeout"}
+_DEFAULT_LOG_LIMIT = 20
+
+
+class _Usage(ValueError):
+    pass
+
+
+def register_wscron(ws: Workspace) -> None:
+    """Install the schedule verbs, rebuilding them for each bound workspace."""
+    runtime = ws.runtime
+    if not runtime.supports_commands and not runtime.supports_ws_verbs:
+        return
+    for verb, help_text in (("ws-cron", _CRON_HELP), ("ws-at", _AT_HELP)):
+        if verb not in runtime.commands:
+            ferry = FerrySpec(verb=verb, map_bare_paths=False, stderr_prefix=True)
+            runtime.register_command(
+                verb,
+                tag(_make_command(ws, verb, help_text), ferry),
+                rebind=register_wscron,
+            )
+
+
+def _make_command(ws: Workspace, verb: str, help_text: str) -> Any:
+    def command(ctx: Any) -> Any:
+        from termish import CommandResult
+
+        args = list(ctx.args)
+        if not args or args[0] in {"-h", "--help", "help"}:
+            ctx.stdout.write(help_text)
+            return None
+        try:
+            store = ws.store
+            if store is None or store.backend != "kvgit":
+                raise NotSupportedError("schedules require the versioned kvgit backend")
+            registry = getattr(ws, "_schedule_registry", None)
+            if registry is None:
+                from .schedule_registry import ScheduleRegistry
+
+                registry = ScheduleRegistry(store)
+            home = getattr(ws, "_schedule_home", None) or ws.session
+            return _ScheduleCommand(ws, home, registry, time()).execute(verb, args, ctx)
+        except _Usage as e:
+            return CommandResult(
+                exit_code=2, stderr=f"{e}\n{help_text.splitlines()[0]}"
+            )
+        except (ValueError, WorkspaceError, OSError) as e:
+            return CommandResult(exit_code=1, stderr=str(e))
+
+    command.__doc__ = help_text
+    return command
+
+
+class _ScheduleCommand:
+    def __init__(
+        self, ws: Workspace, home: str, registry: ScheduleRegistry, now: float
+    ) -> None:
+        self.ws = ws
+        self.home = home
+        self.registry = registry
+        self.now = now
+
+    def execute(self, verb: str, args: list[str], ctx: Any) -> Any:
+        from termish import CommandResult
+
+        sub, *args = args
+        if verb == "ws-at":
+            if sub == "-l":
+                _no_args(sub, args)
+                ctx.stdout.write(self._listing(one_shots=True))
+            elif sub == "-r":
+                self._allow_edit()
+                name = _one_name(sub, args)
+                if self._spec(name).at is None:
+                    raise ValueError(
+                        f"{name!r} is a recurring schedule; use ws-cron rm"
+                    )
+                ctx.stdout.write(self._remove(name))
+            else:
+                self._allow_edit()
+                ctx.stdout.write(self._add([sub, *args], one_shot=True))
+            return None
+
+        if sub in ("ls", "list"):
+            _no_args(sub, args)
+            ctx.stdout.write(self._listing())
+        elif sub == "log":
+            ctx.stdout.write(self._log(args))
+        elif sub == "run":
+            from .schedule_fires import run_schedule_test
+
+            self._allow_edit()
+            name = _one_name(sub, args)
+            result = run_schedule_test(self.ws, self._spec(name))
+            ctx.stdout.write(result.stdout)
+            return CommandResult(exit_code=result.exit_code, stderr=result.stderr)
+        elif sub in {"add", "rm", "pause", "resume"}:
+            self._allow_edit()
+            if sub == "add":
+                ctx.stdout.write(self._add(args, one_shot=False))
+            else:
+                name = _one_name(sub, args)
+                ctx.stdout.write(
+                    self._remove(name) if sub == "rm" else self._pause(name, sub)
+                )
+        elif sub in {"set", "kill"}:
+            raise _Usage(f"{sub} is not supported yet")
+        else:
+            raise _Usage(f"unknown subcommand {sub!r}")
+        return None
+
+    def _allow_edit(self) -> None:
+        if getattr(self.ws, "_schedule_fire", None) or getattr(
+            self.ws, "_schedule_test", False
+        ):
+            raise WorkspaceError(
+                "schedule edits and ws-cron run are disabled inside a schedule run"
+            )
+        from .schedule_registry import ScheduleRegistry
+
+        if getattr(self.ws, "_schedule_delegate", False) or ScheduleRegistry(
+            self.ws.store
+        ).is_delegate(self.home):
+            raise WorkspaceError(
+                "schedule edits and ws-cron run are disabled for delegates"
+            )
+
+    def _working(self) -> tuple[dict[str, ScheduleSpec], dict[str, ScheduleError]]:
+        return read_schedules(self.ws._fs, self.ws.root, self.home)
+
+    def _absolute(self, path: str) -> str:
+        return posixpath.join(self.ws.root, path)
+
+    def _spec(self, name: str) -> ScheduleSpec:
+        path = schedule_path(name)
+        try:
+            contents = self.ws.files.read(self._absolute(path))
+        except FileNotFoundError:
+            raise ValueError(f"no schedule {name!r}") from None
+        try:
+            return parse_schedule(name, contents, self.home)
+        except ValueError as e:
+            raise ValueError(f"{path}: {e}") from None
+
+    def _hold(self, spec: ScheduleSpec) -> str | None:
+        hold = self.registry.hold(self.home, spec.name, spec.revision)
+        if hold is not None:
+            return hold.reason
+        if self.registry.paused(self.home):
+            return "schedules are paused for this session"
+        return None
+
+    def _settled(self, spec: ScheduleSpec) -> bool:
+        from .schedule_fires import one_shot_settled
+
+        return (
+            spec.at is not None
+            and spec.home == self.home
+            and one_shot_settled(self.ws.store, self.home, spec, now=self.now)
+        )
+
+    def _add(self, args: list[str], *, one_shot: bool) -> str:
+        options, words = _parse_add(args, one_shot=one_shot)
+        every = options.pop("every", None)
+        if len(words) != (1 if every is not None else 2):
+            hint = (
+                "ws-at +20m 'COMMAND'"
+                if one_shot
+                else (
+                    "ws-cron add --every 5m 'COMMAND'"
+                    if every is not None
+                    else "ws-cron add '*/5 * * * *' 'COMMAND'"
+                )
+            )
+            raise _Usage(f"quote the command and put schedule options first: {hint}")
+        command = words[-1].strip()
+        if not command or len(command.splitlines()) != 1 or command.startswith("#"):
+            raise _Usage("give one nonempty command line in quotes")
+        zone = get_zone(
+            options.get("tz", getattr(self.ws, "_schedule_timezone", None) or "UTC")
+        )
+        options["tz"] = zone.key
+        if one_shot:
+            moment = words[0]
+            if moment.startswith("+"):
+                delay = parse_duration(moment[1:])
+                if delay == 0:
+                    raise ValueError("a relative ws-at delay must be positive")
+                at = ceil(self.now + delay)
+            else:
+                at = parse_time(moment, zone)
+            if at <= self.now:
+                raise ValueError("ws-at needs a time in the future")
+            when = f"@at {format_time(at, zone)}"
+            suggested = "at-" + re.sub(r"[^0-9]", "", format_time(at, zone)[:19])
+        else:
+            when = (
+                every_expression(every)
+                if every is not None
+                else " ".join(words[0].split())
+            )
+            if when.startswith("@at"):
+                raise ValueError("use ws-at for a one-shot")
+            validate_cron(when)
+            suggested = _script_name(command)
+
+        existing, _ = self._working()
+        settled = {name: spec for name, spec in existing.items() if self._settled(spec)}
+        chosen = options.pop("name", None)
+        name = chosen if chosen is not None else suggested
+
+        def available(candidate: str) -> bool:
+            return candidate in settled or not self.ws.files.exists(
+                self._absolute(schedule_path(candidate))
+            )
+
+        if chosen is None:
+            suffix = 2
+            while not available(name):
+                name = f"{suggested}-{suffix}"
+                suffix += 1
+        elif not available(name):
+            raise ValueError(f"schedule {name!r} already exists")
+        options = {
+            "home": self.home,
+            "since": format_time(self.now),
+            **options,
+        }
+        options.setdefault("notify", "fail")
+        options.setdefault("overlap", "skip")
+        if one_shot:
+            options.setdefault("late", "1h")
+        line = f"{when}  {command}"
+        contents = _contents(options, line)
+        spec = parse_schedule(name, contents, self.home)
+        options["timeout"] = format_duration(spec.timeout)
+        contents = _contents(options, line)
+        spec = parse_schedule(name, contents, self.home)
+        hold = self._hold(spec)
+        with self.ws._one_commit():
+            self.ws.files.write(self._absolute(spec.path), contents)
+            for old in settled.values():
+                if old.name != name:
+                    self.ws.files.remove(self._absolute(old.path))
+        return self._describe(spec, hold)
+
+    def _describe(self, spec: ScheduleSpec, hold: str | None) -> str:
+        mode = "may write files" if spec.can_write else "read-only files"
+        lines = [f"{spec.name} — {spec.path}", f"{spec.when} ({spec.tz}) — {mode}"]
+        zone = get_zone(spec.tz)
+        cursor = self.now
+        for _ in range(3):
+            due = spec.next_after(cursor)
+            if due is None:
+                break
+            lines.append(
+                f"  {format_time(due, zone)} (in {format_duration(ceil(due - self.now))})"
+            )
+            cursor = due
+        if hold:
+            lines.append(f"held: {hold}")
+        return "\n".join(lines) + "\n"
+
+    def _remove(self, name: str) -> str:
+        path = schedule_path(name)
+        try:
+            with self.ws._one_commit():
+                self.ws.files.remove(self._absolute(path))
+        except FileNotFoundError:
+            raise ValueError(f"no schedule {name!r}") from None
+        return f"removed {path}\n"
+
+    def _pause(self, name: str, action: str) -> str:
+        spec = self._spec(name)
+        absolute = self._absolute(spec.path)
+        if action == "pause":
+            if spec.paused:
+                return f"{name} is already paused\n"
+            changes = {"paused": "true"}
+            label = "paused"
+        else:
+            hold = self._hold(spec)
+            if hold:
+                raise WorkspaceError(f"{name} is held: {hold}")
+            if spec.state == "active":
+                return f"{name} is already active\n"
+            changes = {
+                "paused": "false",
+                "home": self.home,
+                "since": format_time(self.now),
+            }
+            label = "adopted" if spec.home != self.home else "resumed"
+        contents = rewrite_options(
+            self.ws.files.read(absolute).decode("utf-8"), **changes
+        )
+        revised = parse_schedule(name, contents, self.home)
+        with self.ws._one_commit():
+            self.ws.files.write(absolute, contents)
+        hold = self._hold(revised) if action == "resume" else None
+        output = f"{label} {spec.path}\n"
+        return output + (f"held: {hold}\n" if hold else "")
+
+    def _listing(self, *, one_shots: bool = False) -> str:
+        specs, errors = self._working()
+        rows = []
+        store = self.ws.store
+        commit, committed, _ = store.schedules(self.home, root=self.ws.root)
+        reconciled = self.registry.reconciled(self.home)
+        if reconciled == commit:
+            indexed = committed
+        elif reconciled:
+            try:
+                _, indexed, _ = store.schedules(
+                    self.home, root=self.ws.root, commit=reconciled
+                )
+            except CommitNotFoundError:
+                indexed = {}
+        else:
+            indexed = {}
+        for name in sorted(specs.keys() | errors.keys()):
+            if name in errors:
+                if not one_shots:
+                    error = errors[name]
+                    rows.append(f"{name}  invalid: {error.message}")
+                continue
+            spec = specs[name]
+            if one_shots and spec.at is None:
+                continue
+            state = self._state(spec, committed.get(name), indexed.get(name))
+            due = spec.next_after(self.now)
+            if spec.at is not None:
+                due = spec.at
+            next_due = (
+                format_time(due, get_zone(spec.tz))
+                if due is not None and state != "done"
+                else "-"
+            )
+            status = self.registry.status(self.home, name)
+            last = status.get("last")
+            recent = (
+                f"{format_time(last.due, get_zone(spec.tz))} {last.state} {last.duration:.1f}s"
+                if last is not None
+                else "-"
+            )
+            today = (
+                ", ".join(
+                    f"{count} {result}"
+                    for result, count in status.get("counts", {}).items()
+                )
+                or "-"
+            )
+            summary = f"  [{last.summary}]" if last is not None and last.summary else ""
+            rows.append(
+                f"{name}  {spec.when}  {state}  {next_due}  {recent}  {today}  {spec.command}{summary}"
+            )
+        if not rows:
+            return "no one-shot schedules\n" if one_shots else "no schedules\n"
+        return (
+            "NAME  WHEN  STATE  NEXT  LAST  TODAY  COMMAND\n" + "\n".join(rows) + "\n"
+        )
+
+    def _state(
+        self,
+        spec: ScheduleSpec,
+        committed: ScheduleSpec | None,
+        indexed: ScheduleSpec | None,
+    ) -> str:
+        if self._settled(spec):
+            return "done"
+        if spec.state == "not enabled here":
+            return spec.state
+        hold = self._hold(spec)
+        if spec.state == "paused":
+            return f"paused (held: {hold})" if hold else "paused"
+        if hold:
+            return f"held: {hold}"
+        if committed is None or committed.revision != spec.revision:
+            return "takes effect when this call ends"
+        if indexed is None or indexed.revision != spec.revision:
+            return "syncing"
+        return "active"
+
+    def _log(self, args: list[str]) -> str:
+        if not args:
+            raise _Usage("log takes a schedule name")
+        name, *options = args
+        schedule_path(name)
+        limit, failed = _DEFAULT_LOG_LIMIT, False
+        while options:
+            flag = options.pop(0)
+            if flag == "--failed":
+                failed = True
+            elif flag == "-n" and options and re.fullmatch(r"[0-9]+", options[0]):
+                limit = int(options.pop(0))
+            elif flag == "-n":
+                raise _Usage("-n needs a nonnegative number")
+            else:
+                raise _Usage(f"unknown log option {flag!r}")
+        records = self.registry.fires(self.home, name, None if failed else limit)
+        if failed:
+            records = [
+                item
+                for item in records
+                if item.state in {"failed", "error", "lost", "timeout", "conflict"}
+            ][:limit]
+        if not records:
+            return f"no fires for {name}\n"
+        lines = ["DUE  STATE  EXIT  DURATION  COMMIT  BASE"]
+        for record in records:
+            code = "-" if record.exit is None else record.exit
+            lines.append(
+                f"{format_time(record.due)}  {record.state}  {code}  "
+                f"{record.duration:.1f}s  {record.commit or '-'}  {record.base or '-'}"
+            )
+            tail = record.output_tail or record.error or ""
+            lines.extend(f"  {line}" for line in tail.rstrip().splitlines())
+        return "\n".join(lines) + "\n"
+
+
+def _parse_add(args: list[str], *, one_shot: bool) -> tuple[dict[str, str], list[str]]:
+    options: dict[str, str] = {}
+    valued = _COMMON_OPTIONS | ({"late"} if one_shot else {"every"})
+    while args and args[0].startswith("--"):
+        flag, *args = args
+        key, equals, value = flag[2:].partition("=")
+        if flag == "--":
+            break
+        if key in options:
+            raise _Usage(f"duplicate option --{key}")
+        if key == "writes" and not equals:
+            options[key] = "true"
+        elif key in valued:
+            if not equals:
+                if not args or args[0].startswith("--"):
+                    raise _Usage(f"{flag} needs a value")
+                value, *args = args
+            if not value or any(character.isspace() for character in value):
+                raise _Usage(f"--{key} needs a single value")
+            options[key] = value
+        elif key == "jitter":
+            raise _Usage("--jitter is not supported yet")
+        else:
+            raise _Usage(f"unknown option {flag!r}")
+    return options, args
+
+
+def _no_args(verb: str, args: list[str]) -> None:
+    if args:
+        raise _Usage(f"{verb} takes no arguments")
+
+
+def _one_name(verb: str, args: list[str]) -> str:
+    if len(args) != 1:
+        raise _Usage(f"{verb} takes one schedule name")
+    schedule_path(args[0])
+    return args[0]
+
+
+def _contents(options: dict[str, str], line: str) -> str:
+    return (
+        "# "
+        + " ".join(f"{key}={value}" for key, value in options.items())
+        + f"\n{line}\n"
+    )
+
+
+def _script_name(command: str) -> str:
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        words = command.split()
+    executable = posixpath.basename(words[0]) if words else "schedule"
+    script = (
+        words[1]
+        if len(words) > 1
+        and executable in {"python", "python3", "bash", "sh", "run-ts"}
+        and not words[1].startswith("-")
+        else executable
+    )
+    return (
+        re.sub(
+            r"[^A-Za-z0-9_.-]+", "-", posixpath.splitext(posixpath.basename(script))[0]
+        ).lstrip(".")
+        or "schedule"
+    )

@@ -1,10 +1,10 @@
-"""One small JSON document plus write-once bodies, changed atomically.
+"""One small JSON document plus separate bodies, changed atomically.
 
 The shape the shared inbox and the call table both have: a state
 value that every change reads and rewrites (rows in order, a few
 fields each), and bodies too large to rewrite with it (a note's text,
-a call's output), each written once under an id and removed with
-the row that names it.
+a call's output), each written under an id and removed with the row
+that names it.
 
 :class:`KvDocument` keeps one in a kvgit key-value store, beside the
 store's own keys and outside every branch: every change reads the

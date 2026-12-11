@@ -1,0 +1,107 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "day-of-month or day-of-week with named months",
+      "when": "5,35 6-8/2 13 JAN-MAR SUN",
+      "timezone": "UTC",
+      "instant": "2026-01-12T06:05:00Z",
+      "previousAt": "2026-01-11T08:35:00Z",
+      "nextAfter": "2026-01-13T06:05:00Z"
+    },
+    {
+      "name": "Sunday is also seven",
+      "when": "0 0 * * 7",
+      "timezone": "UTC",
+      "instant": "2026-01-10T12:00:00Z",
+      "previousAt": "2026-01-04T00:00:00Z",
+      "nextAfter": "2026-01-11T00:00:00Z"
+    },
+    {
+      "name": "leap day across a Gregorian century",
+      "when": "0 3 29 FEB *",
+      "timezone": "UTC",
+      "instant": "2099-03-16T12:34:56Z",
+      "previousAt": "2096-02-29T03:00:00Z",
+      "nextAfter": "2104-02-29T03:00:00Z"
+    },
+    {
+      "name": "first occurrence of a fall fold",
+      "when": "45 1 * * *",
+      "timezone": "America/New_York",
+      "instant": "2026-11-01T05:45:00Z",
+      "previousAt": "2026-11-01T05:45:00Z",
+      "nextAfter": "2026-11-02T06:45:00Z"
+    },
+    {
+      "name": "skip second occurrence of a fall fold",
+      "when": "45 1 * * *",
+      "timezone": "America/New_York",
+      "instant": "2026-11-01T06:15:00Z",
+      "previousAt": "2026-11-01T05:45:00Z",
+      "nextAfter": "2026-11-02T06:45:00Z"
+    },
+    {
+      "name": "before spring gap",
+      "when": "15,30,45 2 * * *",
+      "timezone": "America/New_York",
+      "instant": "2026-03-08T06:59:59Z",
+      "previousAt": "2026-03-07T07:45:00Z",
+      "nextAfter": "2026-03-08T07:00:00Z",
+      "shortestGapSeconds": 900
+    },
+    {
+      "name": "spring gap collapses multiple missing slots",
+      "when": "15,30,45 2 * * *",
+      "timezone": "America/New_York",
+      "instant": "2026-03-08T07:00:00Z",
+      "previousAt": "2026-03-08T07:00:00Z",
+      "nextAfter": "2026-03-09T06:15:00Z"
+    },
+    {
+      "name": "spring gap shortens a half-past-hourly cadence",
+      "when": "30 * * * *",
+      "timezone": "America/New_York",
+      "instant": "2026-03-08T07:00:00Z",
+      "previousAt": "2026-03-08T07:00:00Z",
+      "nextAfter": "2026-03-08T07:30:00Z",
+      "shortestGapSeconds": 1800
+    },
+    {
+      "name": "spring gap leaves top-of-hour cadence hourly",
+      "when": "@hourly",
+      "timezone": "America/New_York",
+      "instant": "2026-03-08T07:00:00Z",
+      "previousAt": "2026-03-08T07:00:00Z",
+      "nextAfter": "2026-03-08T08:00:00Z",
+      "shortestGapSeconds": 3600
+    },
+    {
+      "name": "half-hour forward shift",
+      "when": "@hourly",
+      "timezone": "Australia/Lord_Howe",
+      "instant": "2026-10-03T15:30:00Z",
+      "previousAt": "2026-10-03T15:30:00Z",
+      "nextAfter": "2026-10-03T16:00:00Z",
+      "shortestGapSeconds": 1800
+    },
+    {
+      "name": "one-shot snaps out of spring gap",
+      "when": "@at 2026-03-08T02:30:22",
+      "timezone": "America/New_York",
+      "instant": "2026-03-08T06:59:59Z",
+      "previousAt": null,
+      "nextAfter": "2026-03-08T07:00:00Z",
+      "shortestGapSeconds": null
+    },
+    {
+      "name": "one-shot retains an explicit second in its zone",
+      "when": "@at 2026-12-11T09:00:17",
+      "timezone": "Europe/Berlin",
+      "instant": "2026-12-11T08:00:17Z",
+      "previousAt": "2026-12-11T08:00:17Z",
+      "nextAfter": null,
+      "shortestGapSeconds": null
+    }
+  ]
+}

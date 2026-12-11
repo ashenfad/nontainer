@@ -51,14 +51,19 @@ The surface:
 ```python
 inbox = Inbox(*, frame=None, on_delivered=None, settled_ttl=SETTLED_TTL, store=None,
               beat_every=30, orphan_after=300,   # leases on deliveries (below)
-              max_hold=MAX_HOLD)         # longest a delivery goes without progress
+              max_hold=MAX_HOLD, schedule_origins=None)
 note = inbox.put(text, *, id=None, kind="principal", label="", call=None, answer=None,
-                 images=(), if_absent=False)
+                 images=(), if_absent=False, origin=None, hold=False, final=False,
+                 command="")
                                            # id=: a retry returns the note already there;
                                            # if_absent: whichever note came first stands
-inbox.pending() -> list[Note]              # queued, in arrival order
+inbox.pending(*, include_held=True) -> list[Note]  # queued, in arrival order
 inbox.withdraw(note_id) -> bool            # False once it is on its way, or unknown
-inbox.drain(*, attempt=None) -> list[Note] # pending -> delivered
+inbox.drain(*, attempt=None) -> list[Note] # take notes available at a tool result
+inbox.drain_opening(*, attempt=None, schedule_origins=None) -> list[Note]
+                                           # include notes held for the next turn
+inbox.put_schedule(text, *, origin, fire, label="ws-cron", command="", call=None,
+                   images=(), final=False) -> Note | None
 inbox.settle(*, attempt=None)              # delivered -> settled
 inbox.restore(notes)                       # just-drained notes back to the queue head
 inbox.wait(timeout=None, *, poll=0.5) -> list[Note]   # until something is pending
@@ -76,8 +81,7 @@ inbox.name -> str | None                   # a shared store's name for it
 inbox.store -> InboxStore
 
 Note(id, text, kind="principal", label="", created=0.0, call=None, answer=None,
-     images=())                            # call: the call-table row it tells of;
-                                           # images: NoteImage(png, label="") each
+     images=(), origin=None, hold=False, final=False, command="", redelivered="")
 render(notes, *, frame=None, vision=True, marked=True) -> str
                                            # each framed note; marked: MARK before
                                            # and a trailer after; "" for none
@@ -114,6 +118,21 @@ producer whose reader is gone while another may come along, which is
 how [an ask to a running delegate](../sessions.md#asking-a-delegate-that-is-still-working)
 is taken back, and its state before says whether it was read.
 
+**Schedule notes.** A settled fire can call `put_schedule` to coalesce
+its report into one pending mechanism note per schedule. The inbox
+retains each fire's receipt while its note is pending or delivered and
+for `settled_ttl` after it settles or is withdrawn. A repeat with the
+same fire key returns `None`. The note keeps recent distinct texts and
+counts repetitions. A delegate answer from a fire can use
+`put(..., hold=True, origin=name)` to wait for the next turn as well.
+
+`pending()` includes held notes, so they can wake an idle session.
+`drain()` skips them. `drain_opening()` includes them and withdraws
+those whose schedule file is missing at head, keeping `final=True`
+notes from a schedule that ended itself. A shared store inbox supplies
+the file lookup. A custom inbox can pass `schedule_origins`, a callable
+that returns the set of schedule names at head.
+
 **Who is speaking.** Each note is framed with one line naming who is
 speaking. `kind` is `"principal"` — whoever this session works for, the
 person at the keyboard for a top-level session and the parent for a
@@ -125,7 +144,9 @@ detached, one that was lost) — or `"event"`, something outside the session rep
 what happened (a webhook, a schedule, a file arriving), framed as data
 from its source (`label`) and no one's instruction. Every frame says
 the note is not part of any tool's output, which holds in either slot,
-and the three carry different authority. `frame=` replaces
+and the three carry different authority. `ws-cron` uses the workspace
+reporting frame. `ws-wake` names the command and, for a fire, the
+schedule that produced the text. `frame=` replaces
 `default_frame` for a deployment that names its principal differently.
 
 **Images.** A note can carry images (`put(images=[NoteImage(png,
@@ -149,18 +170,16 @@ Each `Inbox` object has a current one, which `drain`, `settle` and
 names one sees a single queue. `begin()` puts back what the current
 attempt delivered and nothing settled, then starts another: the agno
 toolkit's `begin_turn` calls it, since an agno retry throws the
-attempt's tool results away. A loop that calls `begin()` at the start
-of every run, as `begin_turn` does, settles a woken turn's opening at
-once (`settle()`) before the run starts: the opening is the run's own
-message, which a retry keeps, so those notes must not go back.
+attempt's tool results away. `Turn.opening()` and `Wake.take()` hold
+the run's opening notes in a separate attempt. `begin()` can requeue
+tool-result notes while the opening stays with the run.
 
 A host that starts a turn for what is waiting once a run ends hands
 it over with `turn.opening()`, or with
-[`wake.take`](#the-wake-policy-nontainerwake) for a message of its
-own. `wake.take` takes the notes into an attempt of its own, leaving
-the current one alone, and settles them once rendered. Every drain is
-one atomic change, so a tool result delivering at the same moment
-races it and each note goes to exactly one of them.
+[`wake.take`](#the-wake-policy-nontainerwake) for a message of its own.
+When the person supplies a prompt, `turn.opening(woken=False)` takes
+the held notes so the host can send them alongside that prompt. Every
+drain is atomic, so simultaneous deliveries each go to one reader.
 
 **Leases on deliveries.** A turn can die holding notes it delivered:
 its process crashed, and nothing will settle its attempt or put it
@@ -253,46 +272,40 @@ What a session does once a turn ends, decided from its inbox without a
 loop: the embedder runs the turn it is told to.
 
 ```python
-wake = Wake(budget=WAKE_BUDGET, *, refill=True)   # 10; budget 0: waking off
-wake.heard()                  # the principal spoke: on again, budget refilled
-wake.ended(status)            # cancelled / failed / interrupted turns waking off
-wake.on, wake.left            # whether it may wake; wakes left in the budget
-decision = wake.next(inbox, *, answers_waiting=False)
-# Idle()                      nothing waiting, or waking is off
-# Message(notes)              the principal said something: the next turn's
-#                             message (.text), answers first; refills the budget
-# Woken(notes)                answers or events alone: a woken turn, one of the
-#                             budget's (notes empty for answers_waiting alone)
-# Spent(notes, say)           budget gone; say is true once per refill
-text, notes = wake.take(inbox, decision, *, vision=True)   # what is waiting,
-                              # taken and settled
-                              # as the turn's own message; ("", []) for
-                              # Idle, Spent, or nothing left
+wake = Wake(budget=10, regain_every=1200)  # example: regain one wake every 20 minutes
+wake.heard()                               # the principal spoke
+decision = wake.next(inbox)
+# Idle()                                   no wake
+# Message(notes)                           principal notes start a turn
+# Woken(notes)                             other notes start a turn
+# NotYet(at)                               try again at Unix time at
+# Spent(notes, say, reason)                budget exhausted or too many failures
+text, notes = wake.take(inbox, decision, vision=True)
+# Run the turn for Message or Woken, then report how it ended.
+wake.ended(status, tool_calls=0)
 ```
 
-The rules: a message from the
-principal (the person, or a delegate's parent) starts the next turn and
-refills the budget; delegate answers and events alone wake the agent,
-at most `budget` times before the principal speaks; and a turn that did
-not complete stays stopped, queued messages included, until the
-principal speaks again. While waking is off `next` answers `Idle()`
-whatever is pending, so the embedder calls `heard()` when the principal
-speaks after a stop. Deciding delivers nothing; the turn that follows
-does, opening with `turn.opening()`, which settles the notes with the
-turn. An embedder that sends the principal's words as the turn's own
-message instead calls `wake.take(inbox, decision)`: it drains what is
-pending and settles it at once, since the notes are the run's message
-and a retry keeps them, so neither the first tool result nor
-`begin_turn` brings them back. The text is the answers and events
-rendered as the inbox renders them, then the principal's words; a
-woken turn's is the rendered notes alone. It is built from what the
-drain got, which may not be the decision's notes when another process
-delivered some in between, and taking a principal note refills the
-budget as `heard()` does. `on_delivered` is not told: the embedder
-records the message it sends. `refill=False` is for a principal that is not a person: every
-turn counts, a principal's included, so nothing that keeps leaving
-notes keeps the loop going. `answers_waiting` counts answers outside
-the inbox, from a helper built without one.
+`Wake()` defaults to `budget=None`, so a schedule that re-arms itself
+can start turns indefinitely. Set a finite budget to bound model
+spend, or `budget=0` to disable waking. The principal speaking refills
+the budget. `regain_every` gives back one wake per interval, up to the
+configured budget. With `refill=False`, each turn started from the
+inbox spends a wake, including a turn from the principal's message.
+
+A cancelled or interrupted turn disables waking until the principal
+speaks and the host calls `heard()`. A failed woken turn requeues its
+opening notes with the count of tool calls it made and backs off for
+one minute after the first failure and five minutes after the second.
+After three consecutive failures it disables waking until `heard()`.
+`Spent.say` tells the host when to announce the reason once.
+
+The host may use `turn.opening()` and let the turn manage its notes.
+To use the opening as a standalone message, call `wake.take` instead.
+It takes what is still pending, frames the mechanism and event notes,
+then appends any principal text. A `Message` settles immediately. A
+`Woken` claim is settled or requeued when the host calls `wake.ended`.
+Pass `tool_calls` when the host tracks how many calls the turn made.
+The host records delivery when it uses `wake.take`.
 [`until_settled`](delegation.md#delegation-nontainersessions) is one
 loop built on this policy.
 

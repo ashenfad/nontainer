@@ -2,7 +2,7 @@
 
 import pytest
 
-from nontainer import Workspace
+from nontainer import Store, Workspace
 from nontainer.providers import KvgitProvider
 
 pytest.importorskip("mcp")
@@ -26,6 +26,23 @@ async def test_mcp_server_tools_and_call():
     text = result.content[0].text
     assert "mcp-works" in text
     ws.close()
+
+
+@pytest.mark.asyncio
+async def test_mcp_schedule_verbs_use_the_hosts_registry_and_timezone():
+    from nontainer.schedule_registry import ScheduleRegistry
+
+    with Store(memory=True) as store, store.open("agent") as ws:
+        registry = ScheduleRegistry(store, require_approval=True)
+        server = build_server(
+            ws, schedule_registry=registry, schedule_timezone="Europe/Paris"
+        )
+        result = await server.call_tool(
+            "terminal", {"command": "ws-at --name remind +5m 'ws-wake check'"}
+        )
+        assert "awaiting approval" in result.content[0].text
+        _, specs, errors = store.schedules("agent")
+        assert not errors and specs["remind"].tz == "Europe/Paris"
 
 
 @pytest.mark.asyncio

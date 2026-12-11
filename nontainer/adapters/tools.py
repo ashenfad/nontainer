@@ -64,6 +64,7 @@ import posixpath
 import threading
 import time
 from collections.abc import Callable, Iterable, Mapping
+from concurrent.futures import Future
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
@@ -678,6 +679,8 @@ class Toolset:
         detach: bool | float | None = None,
         wait_limit: float | None = WAIT_LIMIT,
         wakes: bool = False,
+        schedule_registry: Any = None,
+        schedule_timezone: str = "UTC",
     ) -> None:
         from ..calltable import CallTable
 
@@ -769,6 +772,26 @@ class Toolset:
         """The table the toolset's calls are recorded in, attached to
         the workspace."""
         self.call_table.attach(workspace)
+        from ..wscron import register_wscron
+        from ..wswake import register_wswake
+
+        workspace._schedule_inbox = inbox
+        if workspace.store is not None and workspace.store.supports_schedules:
+            from ..schedule_registry import ScheduleRegistry
+
+            if not workspace.frozen:
+                default_registry = ScheduleRegistry(workspace.store)
+                workspace._schedule_registry = (
+                    schedule_registry
+                    if schedule_registry is not None
+                    else default_registry
+                )
+                workspace._schedule_delegate = default_registry.is_delegate(
+                    workspace.session
+                )
+                workspace._schedule_timezone = schedule_timezone
+        register_wscron(workspace)
+        register_wswake(workspace)
         self.lock = threading.Lock()
         # The person's notes an adapter delivered with no turn open, not
         # yet sent to the model: they count as waiting, as a turn's
@@ -800,6 +823,14 @@ class Toolset:
             "file_edit": FILE_EDIT_DESCRIPTION,
             "view_image": VIEW_IMAGE_DESCRIPTION,
         }
+        if (
+            getattr(workspace, "_schedule_registry", None) is not None
+            and "ws-cron" in workspace.runtime.commands
+        ):
+            descriptions["terminal"] += (
+                "\nSchedule a quoted terminal command with ws-at or ws-cron add; "
+                "ws-cron ls lists schedules. Use ws-wake with a reminder to ask for a turn."
+            )
         if self.split:
             descriptions["run_python"] = python_description(
                 workspace, apps=apps_config, primer=python_primer
@@ -1104,6 +1135,53 @@ class Toolset:
             )
             return False
         return True
+
+    def run(self, tool: str, args: Mapping[str, Any], *, scope: str, run: str):
+        """Run a terminal call on a fork in an explicit scope, returning (result, landing)."""
+        from ..calls import run_forked, scratch_name
+
+        if tool != "terminal":
+            raise ValueError("model-free calls currently support terminal only")
+        command = args["command"]
+        cwd = args.get("cwd")
+        ws = self.workspace
+        live = self.call_table.start(
+            tool, command, fork=scratch_name(ws), scope=scope, run=run
+        )
+        try:
+            result, landing = run_forked(
+                ws, tool, lambda scratch: scratch.terminal(command, cwd=cwd), live=live
+            )
+        except BaseException as exc:
+            live.finish(
+                "killed" if live.killed else "failed", output=str(exc), error=True
+            )
+            raise
+        state = "killed" if landing.killed else "held" if landing.held else "done"
+        live.finish(
+            state,
+            output=render_terminal(result),
+            error=not result or not landing.landed,
+            commit=landing.commit,
+            held=landing.held,
+        )
+        return result, landing
+
+    def run_background(
+        self, tool: str, args: Mapping[str, Any], *, scope: str, run: str
+    ) -> Future:
+        """Submit a model-free call on its own thread, using the given scope."""
+        future = Future()
+
+        def start():
+            if future.set_running_or_notify_cancel():
+                try:
+                    future.set_result(self.run(tool, args, scope=scope, run=run))
+                except BaseException as exc:
+                    future.set_exception(exc)
+
+        threading.Thread(target=start, name=f"workspace-call-{tool}").start()
+        return future
 
     def terminal(self, command: str, cwd: str | None = None) -> ToolOutput:
         """Run a shell script in the persistent workspace, starting at

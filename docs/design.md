@@ -677,8 +677,8 @@ pitch; the pitch is the *workspace*.
   nontainer owns the verbs and what a fire means (`run_fire`); the
   embedder owns the clock, the runtime registry, and spend. Written up
   in [roadmap/schedules.md](roadmap/schedules.md), with a build order
-  whose first slice is scripts and `ws-wake` in nontainer and
-  nontainer-studio. Nothing is built.
+  for the Python and Studio integrations. The Python host API and
+  terminal verbs are in [Scheduled commands](schedules.md).
 - **Compaction** — past a token budget, the older turns of a
   conversation are replaced in what the model is sent by one summary,
   recorded in the workspace so rewind and fork carry it; the stored

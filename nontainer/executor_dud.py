@@ -109,6 +109,17 @@ from .workspace import PythonResult, TerminalResult, _trim_rendered_traceback
 #: value in ``ui`` can be rich enough to need flattening anyway.
 _OUTPUTS_HOOK = "nontainer.dud_outputs:flatten"
 
+# Provision the directory before applying the workspace's shell environment.
+# Keep an absolute cleanup command so a schedule may set its own PATH.
+_SCHEDULE_SHELL = """\
+set -o pipefail
+__nt_schedule_rm=$(command -p -v rm) || exit
+__nt_schedule_tmp=$(command -p mktemp -d /tmp/nontainer-fire.XXXXXXXX) || exit
+readonly __nt_schedule_rm __nt_schedule_tmp
+trap '"$__nt_schedule_rm" -rf -- "$__nt_schedule_tmp"' EXIT
+export TMPDIR="$__nt_schedule_tmp"
+"""
+
 
 def _ui_problems(reported: Any) -> tuple[str, ...]:
     """The guest flattener's notes, as the result carries them.
@@ -1580,27 +1591,42 @@ class DudExecutor:
         # simply absent, as on any rung that does not carry the verb.
         # Bare names (`curl`, `git`) are deliberately NOT ferried — in a
         # real shell those mean the machine's own.
+        from .schedule_terminal import pipefail
         from .wsverb import shell_functions
 
+        scheduled = pipefail.get()
         script = shell_functions(ctx.commands) + script
         # The runtime's shell environment, exported per call (a
         # snapshot: guest `export` cannot leak back into the workspace).
         env = dict(ctx.shell_env or {})
+        if scheduled:
+            env.pop("TMPDIR", None)
         if env:
-            import shlex
-
             exports = "".join(f"export {k}={shlex.quote(v)}\n" for k, v in env.items())
             script = exports + script
+        if scheduled:
+            script = _SCHEDULE_SHELL + script
         with self._lock:
             self._ensure_session()
             script = self._follow_host_cwd() + script
-            result = self._with_recovery(
-                lambda: self._exec(
+
+            def execute():
+                return self._exec(
                     lambda: self._session.shell(
                         script, timeout=ctx.python_config.timeout
                     )
                 )
-            )
+
+            if scheduled:
+                # A lost machine may already have made outside effects. The
+                # claimed occurrence must never start its shell again.
+                try:
+                    result = execute()
+                except _lost_exc():
+                    self._tree_stale = True
+                    raise
+            else:
+                result = self._with_recovery(execute)
         ended = self._note_guest_cwd(result.cwd)
         stderr = ""
         if result.timed_out:

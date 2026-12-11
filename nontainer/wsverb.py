@@ -38,6 +38,7 @@ from termish.context import PipeStream
 #: (fail closed, like RESERVED_COMMANDS) rather than shadowing either
 #: way.
 DUD_OBJECT = "ws_verb"
+STDIN_LIMIT = 65536
 
 #: The attribute that marks a command as a framework ``ws-*`` verb and
 #: carries its ferry spec. The dud handler fronts only tagged commands,
@@ -71,6 +72,9 @@ class FerrySpec:
     opaque_flags: tuple[str, ...] = ()
     """Flags whose VALUE is free text that must cross verbatim
     (``-m MESSAGE``): rewriting it would corrupt the argument."""
+
+    stdin: bool = False
+    """Whether a '-' argument requests piped input from the guest."""
 
     stderr_prefix: bool = False
     """Whether to prefix stderr with ``"<verb>: "`` when it lacks one.
@@ -130,7 +134,7 @@ def spec_of(cmd: Any) -> FerrySpec | None:
 SHELL_TEMPLATE = """{verb}() {{
   __nt_ws_reenter
   local __nt_answer __nt_rc=0
-  __nt_answer=$(dud-hostcall {object} run {verb} "$PWD" "$@") || __nt_rc=$?
+  {call_home}
   __nt_ws_reenter
   [ "$__nt_rc" -eq 0 ] || return "$__nt_rc"
   printf '%s' "$__nt_answer" | python3 -c '
@@ -189,12 +193,33 @@ def shell_functions(commands: Mapping[str, Any]) -> str:
     """
     out = []
     for name in sorted(commands):
-        if spec_of(commands[name]) is not None:
-            out.append(SHELL_TEMPLATE.format(verb=name, object=DUD_OBJECT))
+        spec = spec_of(commands[name])
+        if spec is not None:
+            call = f'__nt_answer=$(dud-hostcall {DUD_OBJECT} run {name} "$PWD" "$@") || __nt_rc=$?'
+            if spec.stdin:
+                # Capture only a verb that requested stdin. Base64 preserves trailing
+                # newlines and keeps NUL bytes out of a shell argument.
+                call = f"""local __nt_arg __nt_piped=
+  for __nt_arg in "$@"; do
+    if [ "$__nt_arg" = "-" ]; then __nt_piped=1; break; fi
+  done
+  if [ -n "$__nt_piped" ]; then
+    local __nt_data
+    __nt_data=$(python3 -c 'import base64,sys
+data=sys.stdin.buffer.read({STDIN_LIMIT + 1})
+if len(data) > {STDIN_LIMIT}: sys.exit("ws verb stdin exceeds {STDIN_LIMIT} bytes")
+print(base64.b64encode(data).decode())') || return $?
+    __nt_answer=$(dud-hostcall {DUD_OBJECT} run_stdin {name} "$PWD" "$__nt_data" "$@") || __nt_rc=$?
+  else
+    {call}
+  fi"""
+            out.append(SHELL_TEMPLATE.format(verb=name, call_home=call))
     return REENTER + "".join(out) if out else ""
 
 
-def _guest_ctx(args: list[str], cwd: str, captured: dict[str, bytes]) -> Any:
+def _guest_ctx(
+    args: list[str], cwd: str, captured: dict[str, bytes], stdin: bytes = b""
+) -> Any:
     """A termish-shaped context for invoking a command off-rung.
 
     Commands touch ``args``, ``stdout``, and ``fs.getcwd()`` /
@@ -226,6 +251,7 @@ def _guest_ctx(args: list[str], cwd: str, captured: dict[str, bytes]) -> Any:
     class _Ctx:
         def __init__(self) -> None:
             self.args = args
+            self.stdin = PipeStream(stdin)
             self.stdout = PipeStream()
             self.fs = _CaptureFS(cwd)
 
@@ -314,6 +340,26 @@ class WsVerbHostHandler:
         self._commands = commands
 
     def run(self, verb: str, cwd: str, *argv: str) -> dict:
+        return self._run(verb, cwd, argv, b"")
+
+    def run_stdin(self, verb: str, cwd: str, encoded: str, *argv: str) -> dict:
+        import base64
+        import binascii
+
+        spec = spec_of(self._commands.get(verb))
+        if spec is None or not spec.stdin:
+            return _fail(verb, "this verb does not take piped input")
+        if len(encoded) > 4 * ((STDIN_LIMIT + 2) // 3):
+            return _fail(verb, f"stdin exceeds {STDIN_LIMIT} bytes")
+        try:
+            data = base64.b64decode(encoded, validate=True)
+        except (ValueError, binascii.Error):
+            return _fail(verb, "invalid encoded stdin")
+        if len(data) > STDIN_LIMIT:
+            return _fail(verb, f"stdin exceeds {STDIN_LIMIT} bytes")
+        return self._run(verb, cwd, argv, data)
+
+    def _run(self, verb: str, cwd: str, argv: tuple[str, ...], stdin: bytes) -> dict:
         import base64
 
         ws = self._ws
@@ -349,7 +395,9 @@ class WsVerbHostHandler:
             unmapper = getattr(executor, "_host_to_guest", None)
             host_cwd = (mapper(cwd) if mapper else None) or cwd
             captured: dict[str, bytes] = {}
-            ctx = _guest_ctx(map_argv(mapper, list(argv), spec), host_cwd, captured)
+            ctx = _guest_ctx(
+                map_argv(mapper, list(argv), spec), host_cwd, captured, stdin
+            )
             try:
                 result = cmd(ctx)
             except Exception as e:  # noqa: BLE001 — parity: termish wraps these

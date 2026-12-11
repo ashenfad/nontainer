@@ -408,6 +408,15 @@ def run(scenario: Scenario, harness: Harness) -> Observed:
             if row is not None and row.running:
                 table.kill(row.id)  # type: ignore[union-attr]
             ended(step.text)
+        elif step.what in ("schedule_failure", "schedule_wake"):
+            failure = step.what == "schedule_failure"
+            store.inbox(ws.session).put_schedule(
+                step.text,
+                origin="check",
+                fire=f"check/{step.what}/{step.text}",
+                label="ws-cron" if failure else "ws-wake",
+                command="python check.py | ws-wake -",
+            )
         elif delegates is not None:
             delegates.fire(
                 step, holder["session"], holder.get("helper"), name=ws.session
