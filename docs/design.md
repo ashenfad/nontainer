@@ -670,6 +670,15 @@ pitch; the pitch is the *workspace*.
   gate that has no answer key, so it tries a skill on forks of real
   states and then on probation. Written up in
   [roadmap/curation.md](roadmap/curation.md), with a ledger of what is built.
+- **Schedules** — agents running work later or on a cadence with
+  Unix-shaped verbs: `ws-at` and `ws-cron` write crontab lines as files
+  in the workspace's `cron/`, a fire runs the line as a terminal command
+  with no model, and a run that needs the agent says so with `ws-wake`.
+  nontainer owns the verbs and what a fire means (`run_fire`); the
+  embedder owns the clock, the runtime registry, and spend. Written up
+  in [roadmap/schedules.md](roadmap/schedules.md), with a build order
+  whose first slice is scripts and `ws-wake` in nontainer and
+  nontainer-studio. Nothing is built.
 - **Compaction** — past a token budget, the older turns of a
   conversation are replaced in what the model is sent by one summary,
   recorded in the workspace so rewind and fork carry it; the stored
