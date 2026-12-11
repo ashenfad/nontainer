@@ -233,7 +233,7 @@ class ScheduleRegistry:
         """Read committed schedules and their effective status for one session.
 
         Definitions come from one commit. The pause flag, holds, history,
-        and one-shot claims are read in one shared state batch. If the
+        and call state are read in one shared state batch. If the
         branch changes during the read, retry against its new head.
         ``now`` is a Unix timestamp used to determine next due times and counts.
         """
@@ -249,7 +249,7 @@ class ScheduleRegistry:
             job_keys = {name: self._key(session, f"jobs/{name}") for name in specs}
             calls_key = _shared_call_state_key(session)
             keys = [control_key, *job_keys.values()]
-            if any(spec.at is not None for spec in specs.values()):
+            if specs:
                 keys.append(calls_key)
             raw = self._kv(session).get_many(keys)
             if self.store.repo.branches.get(session) == commit:
@@ -260,6 +260,11 @@ class ScheduleRegistry:
         control = json.loads(raw.get(control_key, b"{}"))
         paused = control.get("paused", False)
         calls = _decode_rows(raw[calls_key]) if calls_key in raw else CallRows()
+        running = {
+            call.fire["name"]
+            for call in calls.calls.values()
+            if call.running and call.fire is not None
+        }
         statuses = {}
         for name, spec in specs.items():
             hold = self._hold(control, name, spec.revision)
@@ -276,15 +281,15 @@ class ScheduleRegistry:
                 state = "paused"
             elif hold is not None:
                 state = "held"
+            elif spec.at is None:
+                state = "running" if name in running else "active"
+                anchor = now if spec.since is None else max(now, spec.since)
+                next_due = spec.next_after(anchor)
             elif one_shot is not None and one_shot.running:
                 state = "running"
             else:
                 state = "active"
-                if spec.at is not None:
-                    next_due = spec.at if now <= spec.at + spec.late else None
-                else:
-                    anchor = now if spec.since is None else max(now, spec.since)
-                    next_due = spec.next_after(anchor)
+                next_due = spec.at if now <= spec.at + spec.late else None
             statuses[name] = ScheduleStatus(spec, state, next_due, hold, last, counts)
         return ScheduleSnapshot(commit, statuses, errors, paused)
 

@@ -68,8 +68,9 @@ for error in snapshot.errors.values():
 
 The snapshot includes the source commit, valid definitions with effective state,
 holds, next nominal due times, the most recent outcome, and today's UTC counts.
+A running recurring schedule still reports its next nominal due time.
 Invalid definitions appear in `errors`. Pass the workspace's custom `root` if it
-uses one. The registry reads history, controls, and any one-shot claims in a
+uses one. The registry reads history, controls, and call state in a
 single batch and retries if the branch moved during the read. Runtime state uses
 the backend's batch-read consistency. A missing session
 returns an empty snapshot with a `None` commit.
