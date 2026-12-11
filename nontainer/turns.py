@@ -307,6 +307,7 @@ class Turn:
         self.opened: list[Note] = []
         """The notes :meth:`opening` delivered, for a harness that sends
         the images they carry (``note.images``) with the opening."""
+        self._opening_attempts: dict[str, bool] = {}
         self.scope = f"turn-{secrets.token_hex(6)}"
         """This attempt's scope, fresh for every turn (a resume of the
         same run included): the calls it starts are recorded under it
@@ -366,15 +367,20 @@ class Turn:
         if inbox is None:
             return []
         notes = inbox.drain()
+        for attempt in self._opening_attempts:
+            inbox._hold(attempt)
+        self._mark_unsent(notes)
+        return notes
+
+    def _mark_unsent(self, notes: list[Note]) -> None:
         ids = {note.id for note in notes if note.kind == "principal"}
         if ids:
             with self._unsent_lock:
                 self._unsent_ids |= ids
-        return notes
 
-    def opening(self, *, vision: bool = True) -> str | None:
+    def opening(self, *, vision: bool = True, woken: bool = True) -> str | None:
         """The message a WOKEN turn opens with: what is waiting to be
-        delivered now (:meth:`collect`), rendered by the inbox; ``None``
+        delivered now, including held notes, rendered by the inbox; ``None``
         when nothing is. A turn started for its delegates' answers or a
         queued note, rather than by a prompt, sends this as its first
         message.
@@ -386,17 +392,19 @@ class Turn:
 
         The notes are kept as :attr:`opened`: a harness sends the images
         they carry with the message. ``vision=False`` is for a model that
-        takes none, and the text then says they were left out."""
-        text, notes = self._open(vision)
+        takes none, and the text then says they were left out. Pass
+        ``woken=False`` when the person starts the turn to take only the
+        held notes and include them alongside the person's prompt."""
+        text, notes = self._open(vision, woken)
         if notes and self.inbox is not None:
             self.inbox.announce(notes, allow_async=False)
         return text
 
-    async def aopening(self, *, vision: bool = True) -> str | None:
+    async def aopening(self, *, vision: bool = True, woken: bool = True) -> str | None:
         """:meth:`opening`, awaiting what ``on_delivered`` returns. A
         cancel that lands while it waits puts the notes back, as
         :meth:`adeliver` does."""
-        text, notes = self._open(vision)
+        text, notes = self._open(vision, woken)
         if notes and self.inbox is not None:
             outcome = self.inbox.announce(notes, allow_async=True)
             if outcome is not None:
@@ -410,14 +418,35 @@ class Turn:
                     raise
         return text
 
-    def _open(self, vision: bool) -> tuple[str | None, list[Note]]:
+    def _open(self, vision: bool, woken: bool) -> tuple[str | None, list[Note]]:
         self.opened = []
-        notes = self.collect()
-        if not notes or self.inbox is None:
+        inbox = self.inbox
+        if inbox is None:
+            return None, []
+        ws = self._ws
+        store = ws.store
+
+        def origins() -> set[str]:
+            assert store is not None
+            _, specs, errors = store.schedules(ws.session, root=ws.root)
+            return set(specs) | set(errors)
+
+        attempt, notes = inbox._claim(
+            held_only=not woken,
+            schedule_origins=origins
+            if inbox._schedule_origins is None
+            and store is not None
+            and store.supports_schedules
+            and not ws.frozen
+            else None,
+        )
+        if not notes:
             return None, []
         try:
-            text = self.inbox.render(notes, vision=vision)
+            text = inbox.render(notes, vision=vision)
+            self._opening_attempts[attempt] = woken
             self.opened = notes
+            self._mark_unsent(notes)
             return text, notes
         except Exception:  # noqa: BLE001 - the notes wait for the next turn
             _logger.warning(
@@ -426,7 +455,7 @@ class Turn:
                 len(notes),
                 exc_info=True,
             )
-            self.inbox.restore(notes)
+            inbox._requeue(attempt=attempt)
             return None, []
 
     def deliver(self, *, vision: bool = True) -> tuple[str, list[Note]]:
@@ -590,9 +619,11 @@ class Turn:
                         # so the next delivery tells it again.
                         if self.inbox is not None:
                             self.inbox._requeue()
+                            self._finish_opening(status, stored=False)
                         raise
                 if self.inbox is not None:
                     self.inbox.settle()
+                    self._finish_opening(status)
                 info: dict[str, Any] = {"tool": "turn"}
                 if self._run_id is not None:
                     info["runs"] = {self._run_id: status}
@@ -604,6 +635,24 @@ class Turn:
                 self.status = status
                 self._turns._release(self)
         return self.commit
+
+    def _finish_opening(self, status: RunStatus, *, stored: bool = True) -> None:
+        """Settle or restore the notes held in the run's own message."""
+        inbox = self.inbox
+        assert inbox is not None
+        table = self._ws.call_table
+        tool_calls = None
+        if status == "failed" and any(self._opening_attempts.values()):
+            tool_calls = (
+                sum(row.scope == self.scope for row in table.calls()) if table else 0
+            )
+        for attempt, woken in self._opening_attempts.items():
+            if not stored or (woken and status == "failed"):
+                inbox._requeue(
+                    attempt=attempt, tool_calls=tool_calls if woken else None
+                )
+            else:
+                inbox.settle(attempt=attempt)
 
     def _close_scope(self) -> None:
         """Stop the calls this attempt started, and refuse any it starts

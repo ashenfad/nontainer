@@ -1,0 +1,55 @@
+# Scheduled terminal commands
+
+A schedule is a file in the session’s `cron/` directory. The terminal verbs write these files, and a host running a `Scheduler` executes their commands when due. Use a kvgit store. A fork inherits the files with their original `home`, so only the original session runs them. Use `ws-cron resume NAME` in a new session to adopt a copy.
+
+```sh
+ws-at --name remind +20m 'ws-wake "check the build"'
+ws-cron add --name report --tz Europe/Berlin '0 8 * * 1-5' 'python report.py'
+ws-cron ls
+ws-cron log report
+ws-cron pause report
+```
+
+Quote the command at creation so variables such as `$CRON_DUE` expand when it runs. A fire gets an immutable starting commit. The shell runs on a scratch workspace. Writable changes land together, and a conflict leaves the conflicting result on its scratch branch. The default is read-only for schedules with less than an hour between fires. Use `--writes` if one of those schedules needs to change the session. Writable fires require a workspace with autocommit enabled and no attached worktrees. A fire may remove its own schedule. Other changes under `cron/` are refused when landing.
+
+A fire can deliver a `ws-wake` note to the next turn. Its command and output are attributed to the schedule. The host decides when to start a turn. Reading the note after a restart uses the same occurrence identity as the original delivery. Writes to an outside service happen as the command runs and can survive a subsequent timeout, cancellation or landing conflict. Use `$CRON_FIRE` as an idempotency key if the service supports one.
+
+### Running the host clock
+
+A host supplies its own list of sessions and a factory that yields each session’s configured toolset or workspace. An application with a resident workspace can yield that same object through `contextlib.nullcontext`. A host that opens workspaces on demand can use an existing-only open, as below. Include the same profile and root used for the foreground session.
+
+```python
+from nontainer.adapters.tools import Toolset
+from nontainer.schedule_registry import ScheduleRegistry
+from nontainer.scheduler import Scheduler
+
+registry = ScheduleRegistry(store)
+tools = Toolset(resident, schedule_registry=registry, schedule_timezone="Europe/Berlin")
+
+def open_for_fire(session, fire):
+    return store.open(session, create=False, profile=profile)
+
+clock = Scheduler(
+    store,
+    sessions=lambda: ["reports"],
+    open=open_for_fire,
+    registry=registry,
+    on_wake=signal_session,  # Host callback receiving the session name.
+)
+clock.start()
+# Keep the clock alive with the host. At shutdown:
+clock.close()
+```
+
+Agno’s `WorkspaceTools` and MCP’s `build_server` accept the same
+`schedule_registry` and `schedule_timezone` arguments. Pass the clock’s
+registry so `ws-cron` and `ws-at` show its holds and history. The IANA
+time zone defaults to `UTC` and applies to new schedules without `--tz`.
+
+`clock.tick()` also works in a host-driven loop. It returns futures for occurrences dispatched by that tick. Use `run_fire(store, session, name, registry=registry, open=open_for_fire, due=nominal_time)` from `nontainer.schedule_fires` to supply an occurrence from another clock. Pass the nominal UTC Unix timestamp on every retry. The host’s Run now action uses `manual=True`.
+
+`registry.pause_session(session)` stops the session’s scheduled work. A person can also place a durable hold with `registry.set_hold(session, name, reason)` and release it by passing `None`. Holds survive workspace checkout. For approvals, construct the registry with `require_approval=True`, then pass the reviewed file’s `revision` to `registry.approve(session, name, revision)`. The approval covers the schedule line and options. A script the line calls runs from the fire’s starting commit.
+
+The clock offers the latest due occurrence first after downtime. For each recurring schedule it retains up to 50 older missed occurrences from the preceding day. The wake callback also signals notes delivered during crash recovery. At host startup, check the shared inbox for notes that were already delivered before the last shutdown. Hosts that open workspaces in another process should reopen the session before reading a remote land. A resident handle can continue to see its earlier snapshot.
+
+The roadmap describes subsequent work for delegates, Studio clients and external schedulers. [Schedules roadmap](roadmap/schedules.md)

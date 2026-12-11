@@ -34,6 +34,7 @@ import threading
 import time
 import warnings
 from collections.abc import Callable, Collection, Iterator, Mapping, MutableMapping
+from contextvars import ContextVar
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Literal, overload
 
@@ -58,6 +59,7 @@ them, and a fork does not inherit them (the new runtime re-adds its
 own, bound to itself)."""
 
 _SHELL_VAR_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_scratch_temp = ContextVar("nontainer_scratch_temp", default=False)
 
 
 class _ShellEnv(MutableMapping[str, str]):
@@ -233,12 +235,24 @@ class Runtime:
         # runtime hands over, whichever runtime the workspace built first.
         Workspace._refuse_object_mounts({**ws._settings.mounts, **extra}, executor)
         self._executor = executor
+        fs = _frozen_fs(self._fs, ws._frozen_at) if ws.frozen else self._fs
+        if _scratch_temp.get():
+            from monkeyfs import MountFS, VirtualFS
+
+            temp = {"/tmp": VirtualFS()}
+            fs = MountFS(fs, temp)
+            fs.chdir(ws.root)
+            self._fs = fs
+            # Host-side verbs such as ws-wake --image see the same temporary
+            # files while retaining the workspace's normal write guards.
+            ws._public_fs = MountFS(ws._public_fs, temp)
+            ws._public_fs.chdir(ws.root)
         # open() LAST: it may fork a persistent isolation worker (see
         # LocalExecutor.open), so nothing after it can fail and orphan
         # one.
         self._executor.open(
             ExecutionContext(
-                fs=_frozen_fs(self._fs, ws._frozen_at) if ws.frozen else self._fs,
+                fs=fs,
                 kv=ws._kv_view,
                 commands=self._commands,
                 shell_env=self._shell_env,

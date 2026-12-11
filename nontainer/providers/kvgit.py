@@ -569,12 +569,12 @@ class KvgitProvider:
         return cls(repo, worktree, session=session)
 
     @classmethod
-    def on(cls, repo: Any, session: str) -> "KvgitProvider":
+    def on(cls, repo: Any, session: str, *, create: bool = True) -> "KvgitProvider":
         """A provider on ``session``'s branch of a repository someone
         else owns — a ``Store``'s — created empty if it is new. Closing
         the provider leaves the repository open."""
         _validate_branch(session)
-        worktree = repo.worktree(session, create=True)
+        worktree = repo.worktree(session, create=create)
         return cls(repo, worktree, session=session, owns_repo=False)
 
     @classmethod

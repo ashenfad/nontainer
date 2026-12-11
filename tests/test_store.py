@@ -759,7 +759,8 @@ def _snapshot_source(st, session="app"):
 def test_the_frozen_settings_are_store_opens_settings(tmp_path):
     """The two surfaces are hand-written lists, so they can drift. A
     frozen open takes every construction keyword ``Store.open`` takes
-    except ``autocommit``, which a provider that commits nothing has
+    except ``create``, which selects an existing branch,
+    ``autocommit``, which a provider that commits nothing has
     nothing to switch, and ``profile``, which is not a setting but a
     bundle of six of them that ``Store.open`` expands; a frozen open
     takes those six."""
@@ -772,7 +773,7 @@ def test_the_frozen_settings_are_store_opens_settings(tmp_path):
         for name, p in inspect.signature(Store.open).parameters.items()
         if p.kind is inspect.Parameter.KEYWORD_ONLY
     }
-    assert set(_FROZEN_SETTINGS) == live - {"autocommit", "profile"}
+    assert set(_FROZEN_SETTINGS) == live - {"autocommit", "profile", "create"}
     # and each one is really a Workspace construction argument
     built = inspect.signature(Workspace.__init__).parameters
     assert set(_FROZEN_SETTINGS) <= set(built)

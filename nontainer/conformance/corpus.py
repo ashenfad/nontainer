@@ -68,6 +68,7 @@ __all__ = [
     "fork",
     "gated",
     "queue_note",
+    "queue_schedule_note",
     "resume",
     "says",
     "stop_call",
@@ -144,6 +145,8 @@ class EventStep:
 
     ``cancel`` stops the run in flight. ``queue_note`` queues ``text``
     in the session's inbox, as a person typing mid-turn does.
+    ``schedule_failure`` and ``schedule_wake`` queue held notes from a
+    fire of the scenario's ``check`` schedule, one in each frame.
     ``delegate_answers`` releases the delegate named ``text`` and waits
     until its answer lands, so the next tool result is where it arrives.
     ``call_ends`` releases the gate named ``text`` and waits until the
@@ -157,7 +160,15 @@ class EventStep:
     """
 
     kind: Literal["event"] = "event"
-    what: Literal["cancel", "queue_note", "delegate_answers", "call_ends", "stop_call"]
+    what: Literal[
+        "cancel",
+        "queue_note",
+        "delegate_answers",
+        "call_ends",
+        "stop_call",
+        "schedule_failure",
+        "schedule_wake",
+    ]
     text: str = ""
 
 
@@ -472,6 +483,11 @@ def queue_note(text: str) -> EventStep:
     (``store.inbox(session)``) as another process would put it: so a
     harness passes only if it reads the session's own shared inbox."""
     return EventStep(what="queue_note", text=text)
+
+
+def queue_schedule_note(text: str, *, failure: bool = False) -> EventStep:
+    """Queue a fire's note now, whether between turns or in one."""
+    return EventStep(what="schedule_failure" if failure else "schedule_wake", text=text)
 
 
 def asks(name: str, task: str) -> ModelStep:

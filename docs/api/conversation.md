@@ -221,9 +221,9 @@ await turn.adeliver()                    # the same, awaiting on_delivered
 turn.sending()                           # a model request is going out: the
                                          # notes delivered so far are sent
 turn.collect() -> list[Note]             # the notes alone, to place yourself
-turn.opening(*, vision=True) -> str | None   # a WOKEN turn's first message: what
+turn.opening(*, vision=True, woken=True) -> str | None   # a woken turn's first message: what
                                          # is waiting, rendered; None when nothing is
-await turn.aopening(*, vision=True)      # the same, awaiting on_delivered
+await turn.aopening(*, vision=True, woken=True)      # the same, awaiting on_delivered
 turn.opened -> list[Note]                # the notes the opening delivered
 turn.interrupt(message, *, body=None, record=...)   # an error to resume from
 turn.end(status, *, body=None, record=..., message=None) -> str | None
@@ -286,18 +286,17 @@ counts as waiting: it detaches the round's next call
 would. Call `turn.sending()` as each model request goes out, and none
 counts any more.
 
-A turn started for its delegates' answers or a queued note, rather than
-by a prompt, opens with `turn.opening()`: the notes are delivered from
-there as `deliver` delivers them, settle with the turn, and go back to
-the queue if they cannot be rendered. A turn that sends what is waiting
-as its own message takes it with `wake.take(inbox, decision)`
-([the wake policy](inbox.md#the-wake-policy)), which settles the notes
-at once: left delivered, the next attempt's `inbox.begin()` would put
-them back for a tool result to deliver again.
+A woken turn opens with `turn.opening()`. The opening notes settle
+with the turn. They return to the queue if rendering fails or if the
+woken turn fails. A turn started by the person can use
+`turn.opening(woken=False)` to take held schedule notes and include
+them alongside the person's prompt. A host that sends the queued
+notes as its own standalone message can use `wake.take(inbox, decision)`
+and report the outcome to `wake.ended`. See [the wake policy](inbox.md#the-wake-policy).
 
-**Attempts.** Everything a turn delivers, and what its end settles,
-belongs to the inbox object's current attempt; how a retry and a woken
-turn use attempts is in [the inbox](inbox.md#the-inbox-nontainerinbox).
+**Attempts.** Tool-result notes belong to the inbox object's current
+attempt. Each opening keeps its own attempt through the end of the
+turn. See [the inbox](inbox.md#the-inbox-nontainerinbox).
 
 Leaving the `with` block normally completes the turn; a
 `CancelledError` (or any other `BaseException` that is not an

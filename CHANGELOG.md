@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+
+- Schedule one-shot and recurring terminal commands with `ws-at` and `ws-cron`. A host can run the clock for selected kvgit sessions, apply holds or require approval for a definition revision, and deliver `ws-wake` notes to the agent's next turn. [Scheduled terminal commands](docs/schedules.md)
+
+### Changed
+
+- **Breaking change.** `Wake()` has an unbounded budget. Pass `budget=10` for the former limit. `regain_every` gives a spent wake back after each interval. A failed woken turn requeues its opening notes and backs off. Three consecutive failures turn waking off until the principal speaks.
+- **Breaking change.** A woken turn started with `Wake.take` settles its opening notes through `Wake.ended`. This lets the policy put them back when the turn fails. Pass the count of tool calls to `Wake.ended` to record it on the re-delivered notes.
+- **Breaking change.** Agno's `WorkspaceTools` defaults to the shared inbox for live sessions that support schedules. Pass `inbox=Inbox()` to use a private queue.
+
 ## 0.22.2 - 2026-12-09
 
 ### Added

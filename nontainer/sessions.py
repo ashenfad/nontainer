@@ -878,7 +878,9 @@ class Sessions:
 
     def _answer_pending(self) -> bool:
         """Whether an answer's note is pending in the inbox."""
-        return any(note.answer is not None for note in self._inbox.pending())
+        return any(
+            note.answer is not None for note in self._inbox.pending(include_held=False)
+        )
 
     def _nap(self, left: float | None) -> float | None:
         """How long one wait for news may last: ``left``, or no longer
@@ -1388,6 +1390,11 @@ class Sessions:
                             f"take a minted one."
                         ) from exc
                     continue
+                child._schedule_delegate = True
+                if child.store is not None and child.store.supports_schedules:
+                    from .schedule_registry import ScheduleRegistry
+
+                    ScheduleRegistry(child.store).mark_delegate(candidate)
                 return child, candidate, self._ws.head if at is None else at.commit
         raise SessionsError(
             f"could not mint a free name for a child of {self._ws.session!r} "

@@ -1176,6 +1176,8 @@ class WorkspaceTools(Toolkit):
         calls: Calls = "in_place",
         detach: bool | float | None = None,
         wakes: bool = False,
+        schedule_registry: Any = None,
+        schedule_timezone: str = "UTC",
         **kwargs,
     ) -> None:
         """``apps``: an ``AppRuntime`` (from ``nontainer.apps.
@@ -1246,6 +1248,10 @@ class WorkspaceTools(Toolkit):
         sent off without a wait and a wait that ended early tell the
         agent to end its turn rather than sleep or poll for the result.
 
+        ``schedule_registry`` supplies the clock's registry so schedule
+        verbs see the same holds and history. ``schedule_timezone`` is
+        the default IANA time zone for new schedule definitions.
+
         ``session_db``: a ``nontainer.adapters.agno_db.KvgitSessionDb``
         over the SAME workspace, or a ``KvgitStoreDb`` whose ``open``
         hands back this workspace for its session, when the conversation
@@ -1257,9 +1263,10 @@ class WorkspaceTools(Toolkit):
         commit. The db's ``owns(workspace)`` is the check.
 
         ``inbox``: the :class:`~nontainer.inbox.Inbox` whose notes
-        :meth:`deliver` delivers with tool results. One is created when
-        none is given (``tk.inbox``); pass your own to share a queue
-        an embedder already fills, or to set its framing and its
+        :meth:`deliver` delivers with tool results. ``tk.inbox`` uses
+        the shared inbox of a live session that supports schedules, or
+        an in-memory queue where no shared inbox is available. Pass
+        your own to use the queue an embedder already fills or to set its framing and
         ``on_delivered`` callback. Delivery needs the hook wired::
 
             tk = WorkspaceTools(ws, commit="turn")
@@ -1282,6 +1289,14 @@ class WorkspaceTools(Toolkit):
             # the attached table's, which tells a call's end and a
             # delegate's answer there
             inbox = workspace.call_table.inbox
+        store = workspace.store
+        if (
+            inbox is None
+            and store is not None
+            and store.supports_schedules
+            and not workspace.frozen
+        ):
+            inbox = workspace.inbox()
         self.inbox = inbox if inbox is not None else Inbox()
         self._vision = vision
         self._apart = False
@@ -1315,6 +1330,8 @@ class WorkspaceTools(Toolkit):
             calls=calls,
             detach=detach,
             wakes=wakes,
+            schedule_registry=schedule_registry,
+            schedule_timezone=schedule_timezone,
         )
         self._toolset = toolset
         self.call_table = toolset.call_table

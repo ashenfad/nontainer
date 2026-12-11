@@ -140,6 +140,8 @@ def build_server(
     terminal_primer: str | None = None,
     python_primer: str | None = None,
     calls: Calls = "in_place",
+    schedule_registry: Any = None,
+    schedule_timezone: str = "UTC",
 ) -> FastMCP:
     """Build a FastMCP server over an existing Workspace.
 
@@ -159,6 +161,10 @@ def build_server(
 
     ``terminal_primer``/``python_primer`` append host guidance to the
     respective tool descriptions.
+
+    ``schedule_registry`` supplies the clock's registry so schedule
+    verbs see the same holds and history. ``schedule_timezone`` is
+    the default IANA time zone for new schedule definitions.
 
     ``calls="fork"`` runs each ``terminal``, ``run_python`` and
     ``test_app`` call on a fork of the workspace, landed when the call
@@ -184,6 +190,8 @@ def build_server(
         python_primer=python_primer,
         calls=calls,
         detach=False,
+        schedule_registry=schedule_registry,
+        schedule_timezone=schedule_timezone,
     )
     lock = toolset.lock
     split = toolset.split

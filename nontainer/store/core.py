@@ -63,6 +63,7 @@ if TYPE_CHECKING:
     from ..inbox import Inbox
     from ..migrate import LayoutMigration
     from ..protocol import Executor
+    from ..schedule_specs import ScheduleError, ScheduleSpec
     from ..traces import TraceSource
     from ..workspace import Mount, Profile, PythonConfig, Workspace
 
@@ -217,6 +218,11 @@ class Store(_Publishing, _Changes):
         return self._backend
 
     @property
+    def supports_schedules(self) -> bool:
+        """Whether this store has versioned definitions and shared fire records."""
+        return self._backend == "kvgit" and self._provider_factory is None
+
+    @property
     def traces(self) -> "Mapping[str, TraceSource]":
         """The trace sources this store was given, by harness name (see
         the ``traces`` argument). Read-only."""
@@ -247,6 +253,7 @@ class Store(_Publishing, _Changes):
         self,
         session: str,
         *,
+        create: bool = True,
         python: "PythonConfig | None" = None,
         mounts: "Mapping[str, Mount] | None" = None,
         commands: Mapping[str, Callable[..., Any]] | None = None,
@@ -260,7 +267,9 @@ class Store(_Publishing, _Changes):
     ) -> "Workspace":
         """Open (or create) a session's :class:`Workspace`.
 
-        A new session id starts an empty one; an existing id resumes
+        On kvgit, create=False only opens an existing branch, including
+        when deletion races this open. By default a new id starts an empty
+        session; an existing id resumes
         it. ``session`` is validated against ``SESSION_ID_RE`` unless
         this store was built with a ``provider_factory``, which brings
         its own naming rules.
@@ -301,7 +310,7 @@ class Store(_Publishing, _Changes):
             root=root,
             ignore=ignore,
         )
-        provider = self._session_provider(session)
+        provider = self._session_provider(session, create=create)
         try:
             ws = Workspace(
                 provider,
@@ -469,6 +478,9 @@ class Store(_Publishing, _Changes):
 
                 drop_inboxes(repo.store, names)
                 drop_calls(repo.store, names)
+                from ..schedule_registry import drop_shared as drop_schedules
+
+                drop_schedules(repo.store, names)
         elif self._backend == "agentfs":
             from ..providers.agentfs import AgentFSProvider
 
@@ -476,7 +488,9 @@ class Store(_Publishing, _Changes):
         else:
             raise ValueError(f"Unknown backend: {self._backend!r}")
 
-    def inbox(self, session: str, **settings: Any) -> "Inbox":
+    def inbox(
+        self, session: str, *, root: str | None = None, **settings: Any
+    ) -> "Inbox":
         """The session's shared inbox: notes for its agent that every
         process and host on this store sees, and that outlive them.
 
@@ -499,6 +513,14 @@ class Store(_Publishing, _Changes):
         from ..inbox import Inbox, KvInboxStore
 
         kv = self._shared_kv("inbox", session, "shared inbox", "an in-memory Inbox()")
+
+        def schedule_origins():
+            if not self.exists(session):
+                return set()
+            _, specs, errors = self.schedules(session, root=root)
+            return specs.keys() | errors.keys()
+
+        settings.setdefault("schedule_origins", schedule_origins)
         return Inbox(store=KvInboxStore(kv, session), **settings)
 
     def calls(self, session: str, **settings: Any) -> "CallTable":
@@ -636,6 +658,46 @@ class Store(_Publishing, _Changes):
             finally:
                 provider.close()
         return reports
+
+    def schedules(
+        self,
+        session: str,
+        *,
+        root: str | None = None,
+        commit: str | None = None,
+    ) -> tuple[str | None, dict[str, ScheduleSpec], dict[str, ScheduleError]]:
+        """Read a session's schedule files without opening a workspace.
+
+        Returns the exact commit read and two mappings keyed by schedule
+        name, for valid specs and invalid files. The branch head is read
+        once unless an exact commit on the session is supplied. A missing
+        session has no head or files. Like :meth:`resolve`, this needs the
+        root the session was opened with when it differs from the default.
+        """
+        from monkeyfs import VirtualFS
+
+        from ..migrate import current_layout
+        from ..schedule_specs import read_schedules
+        from ..workspace.config import normalize_root
+
+        self._require_own_layout("schedules")
+        self._require_kvgit("schedules")
+        validate_session_id(session)
+        root = normalize_root(root if root is not None else "/workspace")
+        if commit is not None:
+            commit = self._exact_ref(
+                Ref(session, commit), "reading schedules at"
+            ).commit
+        with self._repo() as repo:
+            if repo is None:
+                return None, {}, {}
+            if commit is None:
+                commit = repo.branches.get(session)
+                if commit is None:
+                    return None, {}, {}
+            state = current_layout(repo.snapshot(commit=commit))
+            specs, errors = read_schedules(VirtualFS(state), root, session)
+        return commit, specs, errors
 
     def resolve(
         self, ref: "str | Ref", *, root: str | None = None, **settings: Any
@@ -1166,16 +1228,29 @@ class Store(_Publishing, _Changes):
                 source,
             )
 
-    def _session_provider(self, session: str) -> WorkspaceProvider:
+    def _session_provider(
+        self, session: str, *, create: bool = True
+    ) -> WorkspaceProvider:
         """The provider for one session — the resolution
         :func:`nontainer.workspace` used to do inline."""
+        if not create:
+            self._require_own_layout("open(create=False)")
+            self._require_kvgit("open(create=False)")
         if self._provider_factory is not None:
             return self._provider_factory(session)
         validate_session_id(session)
         if self._backend == "kvgit":
+            from kvgit import UnknownBranchError
+
             from ..providers.kvgit import KvgitProvider
 
-            return KvgitProvider.on(self._kvgit_repo(create=True), session)
+            repo = self._kvgit_repo(create=create)
+            if repo is None:
+                raise WorkspaceError(f"no such session: {session!r}")
+            try:
+                return KvgitProvider.on(repo, session, create=create)
+            except UnknownBranchError:
+                raise WorkspaceError(f"no such session: {session!r}") from None
         if self._backend == "agentfs":
             from ..providers.agentfs import AgentFSProvider
 

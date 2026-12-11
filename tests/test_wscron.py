@@ -1,0 +1,257 @@
+"""The normal terminal entry points and their working-tree behavior."""
+
+from datetime import UTC, datetime
+from types import SimpleNamespace
+
+import pytest
+
+from nontainer import Store
+from nontainer.schedule_fires import FireResult
+from nontainer.schedule_registry import ScheduleRegistry
+from nontainer.wscron import register_wscron
+
+
+@pytest.fixture
+def scheduled():
+    with Store(memory=True) as store, store.open("main", root="/jobs") as ws:
+        register_wscron(ws)
+        yield ws, store, ScheduleRegistry(store)
+
+
+def test_add_and_list_see_working_tree_before_commit(scheduled):
+    ws, store, registry = scheduled
+    result = ws.terminal(
+        "mkdir -p docs && cd docs && ws-cron add --every 5m 'python scripts/check.py'"
+        " && ws-cron ls"
+    )
+    assert result.exit_code == 0, result
+    assert "cron/check.cron" in result.stdout
+    assert "read-only" in result.stdout
+    assert "takes effect when this call ends" in result.stdout
+    assert result.stdout.count("(in ") == 3
+    assert ws.files.exists("/jobs/cron/check.cron")
+    assert not ws.files.exists("/jobs/docs/cron/check.cron")
+    commit, specs, errors = store.schedules("main", root="/jobs")
+    assert not errors
+    assert commit == result.commit
+    assert specs["check"].when == "*/5 * * * *"
+    assert specs["check"].command == "python scripts/check.py"
+    assert "syncing" in ws.terminal("ws-cron ls").stdout
+    registry.mark_reconciled("main", commit)
+    ws.files.write("unrelated.txt", "changed")
+    after = ws.terminal("ws-cron ls").stdout
+    assert "active" in after and "syncing" not in after
+    assert (
+        "check-2"
+        in ws.terminal(
+            "ws-cron add --writes '@hourly' 'python scripts/check.py'"
+        ).stdout
+    )
+
+
+@pytest.mark.parametrize(
+    ("command", "error"),
+    [
+        ("ws-cron add */5 '*' '*' '*' '*' echo hello", "quote the command"),
+        ("ws-cron add '0 0 * * * *' 'echo hello'", "five fields"),
+        ("ws-cron add --every 7m 'echo hello'", "cannot express"),
+        (
+            "ws-cron add --notify 'fail writes=true' '@hourly' 'echo hello'",
+            "single value",
+        ),
+        ("ws-cron add --name ../outside '@hourly' 'echo hi'", "invalid schedule name"),
+        ("ws-cron add --jitter 5m '@daily' 'echo hi'", "not supported yet"),
+        ("ws-at +20m echo hello", "quote the command"),
+        ("ws-at --late wrong +20m 'echo hello'", "invalid duration"),
+    ],
+)
+def test_refuses_invalid_add_without_writing(scheduled, command, error):
+    ws, store, _ = scheduled
+    before = ws.head
+    result = ws.terminal(command)
+    assert result.exit_code != 0
+    assert error in result.stderr
+    assert store.schedules("main", root="/jobs") == (before, {}, {})
+
+
+def test_hold_pause_resume_and_adoption(scheduled, monkeypatch):
+    ws, store, registry = scheduled
+    ws._schedule_registry = registry
+    registry.set_hold("main", "label", "paused by the person")
+    result = ws.terminal("ws-cron add --name label '@daily' 'echo check'")
+    assert result.exit_code == 0
+    assert "held: paused by the person" in result.stdout
+    assert ws.terminal("ws-cron pause label").exit_code == 0
+    paused = ws.terminal("ws-cron ls").stdout
+    assert "paused" in paused and "held: paused by the person" in paused
+    failure = ws.terminal("ws-cron resume label")
+    assert failure.exit_code != 0
+    assert "paused by the person" in failure.stderr
+    registry.set_hold("main", "label", None)
+    assert ws.terminal("ws-cron resume label").exit_code == 0
+    original = store.schedules("main", root="/jobs")[1]["label"]
+    now = datetime(2030, 1, 1, tzinfo=UTC).timestamp()
+    monkeypatch.setattr("nontainer.wscron.time", lambda: now)
+    with ws.fork("copy") as child:
+        assert "not enabled here" in child.terminal("ws-cron ls").stdout
+        assert "adopted" in child.terminal("ws-cron resume label").stdout
+        spec = store.schedules("copy", root="/jobs")[1]["label"]
+        assert spec.home == "copy"
+        assert spec.since == now
+        assert spec.state == "active"
+        assert spec.revision != original.revision
+    assert store.schedules("main", root="/jobs")[1]["label"] == original
+
+
+def test_resume_adopts_handwritten_file_and_preserves_comments(scheduled):
+    ws, store, _ = scheduled
+    ws.files.write(
+        "cron/hand.cron",
+        "# Keep this comment\n# notify=none\n@daily   echo handwritten\n",
+    )
+    ws.files.write("cron/malformed.cron", "@oops echo what\n")
+    assert "invalid: unknown cron macro" in ws.terminal("ws-cron ls").stdout
+    assert ws.terminal("ws-cron resume hand").exit_code == 0
+    contents = ws.files.read("cron/hand.cron").decode()
+    assert "# Keep this comment\n@daily   echo handwritten" in contents
+    specs = store.schedules("main", root="/jobs")[1]
+    assert specs["hand"].home == "main" and specs["hand"].notify == "none"
+    assert ws.terminal("ws-cron rm malformed").exit_code == 0
+
+
+def test_at_relative_absolute_defaults_and_sweeping(scheduled, monkeypatch):
+    ws, store, _ = scheduled
+    now = datetime(2026, 12, 11, 8, 0, tzinfo=UTC).timestamp()
+    monkeypatch.setattr("nontainer.wscron.time", lambda: now)
+    ws._schedule_timezone = "Europe/Berlin"
+    outcome = ws.terminal("ws-at --name short --late 30s +20s 'echo later'")
+    assert outcome.exit_code == 0, outcome
+    assert "2026-12-11T09:00:20+01:00" in outcome.stdout
+    short = store.schedules("main", root="/jobs")[1]["short"]
+    assert short.at == now + 20
+    assert short.timeout == 3600 and short.late == 30
+    outcome = ws.terminal("ws-at --name midday 2026-12-11T12:00 'echo later'")
+    assert outcome.exit_code == 0, outcome
+    assert "12:00:00+01:00" in outcome.stdout
+    now += 51
+    assert "@at" in ws.terminal("ws-at -l").stdout
+    assert "done" in ws.terminal("ws-at -l").stdout
+    result = ws.terminal("ws-cron add --name daily '@daily' 'echo now'")
+    assert result.exit_code == 0
+    assert set(store.schedules("main", root="/jobs")[1]) == {"daily", "midday"}
+    assert ws.terminal("ws-at -r midday").exit_code == 0
+    assert ws.terminal("ws-at -r daily").exit_code != 0
+
+
+def test_log_filters_before_limiting_and_reads_removed_schedule(scheduled):
+    ws, _, registry = scheduled
+    for index, state in enumerate(("failed", "ok", "ok")):
+        registry.record(
+            SimpleNamespace(
+                id=f"check.{index}", name="check", due=index, started=0, session="main"
+            ),
+            FireResult(
+                state=state,
+                exit=int(state == "failed"),
+                commit="committed" if index else None,
+                base="fork-point",
+                output_tail=f"message {index}",
+                summary="summary",
+                finished=float(index + 1),
+            ),
+        )
+    result = ws.terminal("ws-cron log check -n 1 --failed")
+    assert result.exit_code == 0
+    assert "failed" in result.stdout and "fork-point" in result.stdout
+    assert "message 0" in result.stdout and "message 2" not in result.stdout
+    result = ws.terminal("ws-cron log check -n 1")
+    assert "committed" in result.stdout and "message 2" in result.stdout
+
+
+def test_reopened_delegates_and_fire_cannot_edit_or_run(scheduled):
+    ws, _, registry = scheduled
+    registry.mark_delegate("main")
+    attempts = (
+        "ws-at +1m 'echo hi'",
+        "ws-cron add '@daily' 'echo hi'",
+        "ws-cron pause one",
+        "ws-cron resume one",
+        "ws-cron rm one",
+        "ws-cron run one",
+    )
+    for command in attempts:
+        result = ws.terminal(command)
+        assert result.exit_code != 0 and "delegates" in result.stderr, result
+    ws._schedule_fire = object()
+    for command in attempts:
+        result = ws.terminal(command)
+        assert result.exit_code != 0 and "schedule run" in result.stderr, result
+    assert ws.terminal("ws-cron ls").exit_code == 0
+
+
+def test_run_expands_cron_environment_and_uses_pipefail(scheduled):
+    ws, _, _ = scheduled
+    assert (
+        ws.terminal(
+            """ws-cron add --name check '@hourly' 'echo "$CRON_ID"; false | true'"""
+        ).exit_code
+        == 0
+    )
+    result = ws.terminal("ws-cron run check")
+    assert "check" in result.stdout
+    assert result.exit_code != 0
+    assert "no fires" in ws.terminal("ws-cron log check").stdout
+
+
+def test_subhourly_run_rejects_writes(scheduled):
+    ws, _, _ = scheduled
+    assert (
+        ws.terminal(
+            "ws-cron add --name frequent --every 5m 'echo hi > wrote'"
+        ).exit_code
+        == 0
+    )
+    result = ws.terminal("ws-cron run frequent")
+    assert result.exit_code != 0
+    assert not ws.files.exists("wrote")
+
+
+@pytest.mark.parametrize("autocommit", [True, False])
+@pytest.mark.parametrize("when", ["@hourly", "*/5 * * * *"])
+def test_run_reads_same_call_staging_without_publishing_it(autocommit, when):
+    with Store(memory=True) as store, store.open("main", autocommit=autocommit) as ws:
+        register_wscron(ws)
+        before = ws.head
+        result = ws.terminal(
+            f"printf hello > script.txt && ws-cron add --name check '{when}' 'cat script.txt'"
+            " && ws-cron run check"
+        )
+        assert result.exit_code == 0, result
+        assert result.stdout.endswith("hello")
+        assert ws.files.read("script.txt") == b"hello"
+        if autocommit:
+            assert result.commit == ws.head != before
+            assert store.schedules("main")[1]["check"].command == "cat script.txt"
+        else:
+            assert result.commit is None
+            assert ws.head == before
+            assert ws.uncommitted
+            assert ws.files.exists("cron/check.cron")
+            assert store.schedules("main") == (before, {}, {})
+
+
+def test_writable_run_starts_from_staged_changes_and_discards_its_writes(scheduled):
+    ws, _, _ = scheduled
+    ws.files.write("source.txt", "earlier")
+    ws.autocommit = False
+    before = ws.head
+    result = ws.terminal(
+        "rm source.txt && echo parent > kept.txt && ws-cron add --name check '@hourly'"
+        " 'cat kept.txt && echo scratch > preview.txt' && ws-cron run check"
+    )
+    assert result.exit_code == 0, result
+    assert result.stdout.endswith("parent\n")
+    assert ws.head == before
+    assert not ws.files.exists("source.txt")
+    assert ws.files.read("kept.txt") == b"parent\n"
+    assert not ws.files.exists("preview.txt")

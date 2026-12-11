@@ -1,0 +1,138 @@
+{
+  "acts": [
+    {
+      "kind": "turn",
+      "prompt": "write a",
+      "resume": false,
+      "steps": [
+        {
+          "kind": "event",
+          "text": "service restored",
+          "what": "schedule_wake"
+        },
+        {
+          "fail": "",
+          "input_tokens": 0,
+          "kind": "model",
+          "text": "",
+          "thinking": "",
+          "tool_calls": [
+            {
+              "args": {
+                "content": "a",
+                "path": "/workspace/a.txt"
+              },
+              "name": "file_write"
+            }
+          ]
+        },
+        {
+          "fail": "",
+          "input_tokens": 0,
+          "kind": "model",
+          "text": "wrote a",
+          "thinking": "",
+          "tool_calls": []
+        }
+      ],
+      "woken": false
+    },
+    {
+      "kind": "turn",
+      "prompt": "",
+      "resume": false,
+      "steps": [
+        {
+          "fail": "",
+          "input_tokens": 0,
+          "kind": "model",
+          "text": "read the check",
+          "thinking": "",
+          "tool_calls": []
+        }
+      ],
+      "woken": true
+    },
+    {
+      "kind": "event",
+      "text": "check failed",
+      "what": "schedule_failure"
+    },
+    {
+      "kind": "turn",
+      "prompt": "review the latest result",
+      "resume": false,
+      "steps": [
+        {
+          "fail": "",
+          "input_tokens": 0,
+          "kind": "model",
+          "text": "read the failure",
+          "thinking": "",
+          "tool_calls": []
+        }
+      ],
+      "woken": false
+    }
+  ],
+  "budget": null,
+  "delegates": {},
+  "expect": {
+    "absent": [],
+    "calls": null,
+    "commits": null,
+    "delegates": null,
+    "files": {},
+    "folds": null,
+    "inbox": {
+      "delivered": 0,
+      "pending": 0
+    },
+    "runs": null,
+    "turns": [
+      {
+        "events": [
+          "RunStarted",
+          "ToolStarted",
+          "ToolEnded",
+          "TextDelta",
+          "RunEnded:completed"
+        ],
+        "folded": null,
+        "notes_apart": [],
+        "status": "completed"
+      },
+      {
+        "events": null,
+        "folded": null,
+        "notes_apart": [
+          "[ws-wake \u2014 a note from your schedule 'check' running",
+          "python check.py | ws-wake -",
+          "service restored"
+        ],
+        "status": "completed"
+      },
+      {
+        "events": null,
+        "folded": null,
+        "notes_apart": [
+          "[ws-cron \u2014 the workspace reporting on your own tool calls",
+          "check failed",
+          "review the latest result"
+        ],
+        "status": "completed"
+      }
+    ]
+  },
+  "name": "fire-notes-open-the-next-turn-with-their-source",
+  "needs": [],
+  "summary": "A fire's wake note waits past the current turn's tool result, then opens a woken turn with its schedule and command. A failure from the schedule opens the person's next turn too.",
+  "tiers": [
+    3
+  ],
+  "world": {
+    "files": {
+      "/workspace/cron/check.cron": "@hourly python check.py | ws-wake -\n"
+    }
+  }
+}

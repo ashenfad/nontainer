@@ -696,7 +696,7 @@ class Workspace:
                     "store holds a shared inbox for it. Open it from a Store, "
                     "or use an in-memory Inbox()."
                 )
-            self._inbox = self._store.inbox(self.session)
+            self._inbox = self._store.inbox(self.session, root=self.root)
         return self._inbox
 
     @property
@@ -880,6 +880,8 @@ class Workspace:
                 return TerminalResult(
                     stdout="", exit_code=1, stderr=self._refused_frozen(e)
                 )
+            previous_command = getattr(self, "_terminal_command", None)
+            self._terminal_command = command
             try:
                 result = self._runtime.exec_shell(command)
             except PermissionError as e:
@@ -887,6 +889,7 @@ class Workspace:
                     stdout="", exit_code=1, stderr=self._refused_frozen(e)
                 )
             finally:
+                self._terminal_command = previous_command
                 ended = self._leave_cwd(back)
             # An executor whose shell keeps its own cwd (a guest's real
             # cd) says where the call ended; the filesystem says it for
@@ -1233,6 +1236,14 @@ class Workspace:
                 if self._elsewhere(commit, self.session):
                     raise CommitNotFoundError(
                         "the store holds it on another line of history"
+                    )
+                if self._store is not None and self._store.supports_schedules:
+                    from ..schedule_fires import kill_fires
+
+                    kill_fires(
+                        self._store,
+                        self.session,
+                        registry=getattr(self, "_schedule_registry", None),
                     )
                 landed = self._provider.checkout(commit, **self._reclaiming(commit))
             except CommitNotFoundError as e:
@@ -2260,6 +2271,11 @@ class Workspace:
             f"your last ws-git commit, and a {verb} takes only what has been "
             f"committed. Land it (ws-git commit -m ...) or drop it ({drop}), "
             f"then {verb}."
+            + (
+                " A checkout also discards uncommitted files collected by schedules."
+                if head
+                else ""
+            )
         )
 
     @staticmethod
@@ -2394,6 +2410,7 @@ class Workspace:
         *,
         info: "Mapping[str, Any] | None" = None,
         expect_head: "str | Ref | None" = None,
+        _admit: Callable[[list[str]], None] | None = None,
     ) -> str | None:
         """Apply the change from ``base`` to ``theirs`` onto this
         session as one framework commit; returns its id, or ``None``
@@ -2459,13 +2476,24 @@ class Workspace:
             view = self._view_fs
             before = None if view is None else (view.view, self._view)
             started = self._provider.head
+
+            def admit(paths: list[str]) -> None:
+                if _admit is not None:
+                    _admit(paths)
+                if view is not None:
+                    view.admit(paths)
+
             try:
                 landed = self._provider.land(
                     base_commit,
                     theirs_commit,
                     info={"tool": "land", **given, "landed": [base_ref, theirs_ref]},
                     expect_head=expected,
-                    **({} if view is None else {"admit": view.admit}),
+                    **(
+                        {"admit": admit}
+                        if view is not None or _admit is not None
+                        else {}
+                    ),
                 )
             except BaseException:
                 if view is not None and before is not None:
@@ -3392,6 +3420,7 @@ def workspace(
     session: str,
     *,
     store: str | Path | None = None,
+    create: bool = True,
     backend: Literal["kvgit", "agentfs"] = "kvgit",
     provider: WorkspaceProvider | None = None,
     python: PythonConfig | None = None,
@@ -3464,6 +3493,7 @@ def workspace(
     if provider is None:
         ws = Store(store, backend=backend, memory=memory).open(
             session,
+            create=create,
             python=python,
             mounts=mounts,
             commands=commands,
@@ -3487,6 +3517,7 @@ def workspace(
     validate_session_id(session)
     return Store(store, backend=backend, provider_factory=lambda _: provider).open(
         session,
+        create=create,
         python=python,
         mounts=mounts,
         commands=commands,

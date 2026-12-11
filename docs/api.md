@@ -31,7 +31,7 @@ to import it from:
 | `nontainer.traces` | a stored conversation rendered as files: the neutral run shape, `TraceSource`, `Trace` ([Conversation and turns](api/conversation.md#nontainertraces--a-conversation-rendered-as-files)) |
 | `nontainer.sessions` | `Sessions`, `until_settled`, `auntil_settled`, `Settled` ([Delegation](api/delegation.md#delegation-nontainersessions)) |
 | `nontainer.inbox` | `Inbox`, `Note`, `render`, `split`, `default_frame`, `MARK`; `InboxStore`, `InboxRow` and the two stores, `MemoryInboxStore` and `KvInboxStore`; `SETTLED_TTL`, `MAX_HOLD` ([Inbox and wake](api/inbox.md)) |
-| `nontainer.wake` | `Wake`, the wake policy for what a session does once a turn ends, and its decisions `Idle`, `Message`, `Woken`, `Spent`; `WAKE_BUDGET` ([the wake policy](api/inbox.md#the-wake-policy)) |
+| `nontainer.wake` | `Wake`, the wake policy for what a session does once a turn ends, and its decisions `Idle`, `Message`, `Woken`, `NotYet`, `Spent` ([the wake policy](api/inbox.md#the-wake-policy)) |
 | `nontainer.calltable` | `CallTable`, `Call`, `Child`, `CallRows`: the calls a session's tools run and its delegates' runs, `ws-ps`'s table ([the call table](api/adapters.md#the-shared-toolset-nontaineradapterstools), [delegates in it](sessions.md#the-call-table)) |
 | `nontainer.answers` | `render_answer`, `lost_answer`, `killed_answer`, `leave_unanswered`, `unanswered_text`: a delegate's answer as its parent reads it, which the call table tells and `Sessions` builds on |
 | `nontainer.compaction` | the `Fold` record, `record`, `folds`, `in_force`, and the helpers a loop may fold with |

@@ -15,7 +15,7 @@ import pytest
 from kvgit.kv.memory import Memory
 
 from nontainer.inbox import Inbox, KvInboxStore, split
-from nontainer.wake import Idle, Message, Spent, Wake, Woken
+from nontainer.wake import Idle, Message, NotYet, Spent, Wake, Woken
 
 
 def answer(inbox, text="found it"):
@@ -117,6 +117,62 @@ def test_a_budget_is_never_negative():
         Wake(budget=-1)
 
 
+def test_the_default_budget_is_unbounded():
+    inbox = Inbox()
+    answer(inbox)
+    wake = Wake()
+    for _ in range(25):
+        assert isinstance(wake.next(inbox), Woken)
+    assert wake.left is None
+
+
+def test_a_budget_regains_one_wake_at_a_time():
+    now = 100.0
+    inbox = Inbox()
+    answer(inbox)
+    wake = Wake(budget=2, regain_every=10, now=lambda: now)
+    assert isinstance(wake.next(inbox), Woken)
+    now += 3
+    assert isinstance(wake.next(inbox), Woken)
+    assert wake.next(inbox) == NotYet(110.0)
+    now = 110
+    assert isinstance(wake.next(inbox), Woken)
+    assert wake.next(inbox) == NotYet(120.0)
+    now = 180
+    assert isinstance(wake.next(inbox), Woken)
+    assert isinstance(wake.next(inbox), Woken)
+    assert wake.next(inbox) == NotYet(190.0)
+
+
+def test_failures_back_off_then_stop_waking_and_report_once():
+    now = 100.0
+    inbox = Inbox()
+    inbox.put_schedule("build failed", origin="build", fire="first")
+    wake = Wake(now=lambda: now)
+    decision = wake.next(inbox)
+    assert isinstance(decision, Woken)
+    text, _ = wake.take(inbox, decision)
+    assert "Re-delivered" not in text
+    wake.ended("failed", tool_calls=3)
+    assert wake.next(inbox) == NotYet(160.0)
+
+    now = 160.0
+    text, _ = wake.take(inbox, wake.next(inbox))
+    assert "Re-delivered" in text and "after 3 tool calls" in text
+    wake.ended("failed", tool_calls=1)
+    assert wake.next(inbox) == NotYet(460.0)
+
+    now = 460.0
+    text, _ = wake.take(inbox, wake.next(inbox))
+    assert "after 1 tool call." in text
+    wake.ended("failed")
+    spent = wake.next(inbox)
+    assert isinstance(spent, Spent) and spent.reason == "failed" and spent.say
+    assert wake.next(inbox) == Idle()
+    wake.heard()
+    assert isinstance(wake.next(inbox), Woken)
+
+
 # -- taking a decision's notes as the turn's message -------------------------------
 
 
@@ -186,6 +242,8 @@ def test_take_of_a_woken_turn_is_its_rendered_notes():
     assert isinstance(decision, Woken)
     text, notes = wake.take(inbox, decision)
     assert text == inbox.render(notes) and len(notes) == 2
+    assert inbox.pending() == [] and inbox.delivered() == notes
+    wake.ended("completed")
     assert inbox.pending() == [] and inbox.delivered() == []
 
 
