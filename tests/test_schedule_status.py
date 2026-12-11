@@ -2,8 +2,10 @@
 
 import json
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from datetime import UTC, datetime
+from threading import Event
 
 from nontainer import Store
 from nontainer.schedule_fires import fire_id, recover_fires, run_fire
@@ -148,3 +150,41 @@ def test_fire_history_distinguishes_wall_time_from_due_and_old_rows(tmp_path):
         assert skipped.state == "skipped" and skipped.started is None
         assert before <= skipped.finished <= time.time()
         assert legacy.started is None and legacy.finished is None
+
+
+def test_statuses_reports_running_recurring_fire_without_one_shots(tmp_path):
+    entered, release = Event(), Event()
+
+    def open_fire(*_):
+        entered.set()
+        assert release.wait(10)
+        return nullcontext(ws)
+
+    with (
+        Store(tmp_path) as store,
+        store.open("jobs") as ws,
+        ThreadPoolExecutor() as pool,
+    ):
+        registry = ScheduleRegistry(store)
+        _write(ws, "check")
+        _write(ws, "idle")
+        fire = pool.submit(
+            run_fire,
+            store,
+            "jobs",
+            "check",
+            registry=registry,
+            open=open_fire,
+            due=_NOW,
+            now=_NOW,
+        )
+        try:
+            assert entered.wait(10)
+            snapshot = registry.statuses("jobs", now=_NOW)
+            assert snapshot.schedules["check"].state == "running"
+            assert snapshot.schedules["check"].next_due == _NOW + 3600
+            assert snapshot.schedules["idle"].state == "active"
+        finally:
+            release.set()
+        assert fire.result(timeout=10).state == "ok"
+        assert registry.statuses("jobs", now=_NOW).schedules["check"].state == "active"
