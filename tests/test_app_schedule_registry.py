@@ -310,3 +310,20 @@ def test_bad_holds_cannot_release_existing_holds(registry, name, reason):
     with pytest.raises(ValueError):
         registry.set_hold("app", name, reason)
     assert registry.snapshot("app").holds == {"a": "review"}
+
+
+def test_deployments_of_one_version_have_independent_holds_claims_and_runs(registry):
+    first, second = [
+        refresh(registry, registry.bind(name, "v1", now=NOW), [ONCE])
+        for name in ("reports", "reports/east")
+    ]
+    registry.set_hold(first.deployment, "a", "review")
+    assert registry.admit(first, "a", NOW, now=NOW) is None
+    east = registry.admit(second, "a", NOW, now=NOW)
+    assert registry.finish(east, "ok", now=NOW)
+    registry.set_hold(first.deployment, "a", None)
+    local = registry.admit(first, "a", NOW, now=NOW)
+    assert local.fire != east.fire
+    assert registry.snapshot(first.deployment).history == ()
+    assert registry.snapshot(second.deployment).running == {}
+    assert registry.admit(second, "a", NOW, now=NOW) is None
