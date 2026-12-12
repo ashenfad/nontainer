@@ -300,7 +300,7 @@ def test_next_reads_working_edits_without_running_or_writing(scheduled, monkeypa
         "cron/watch.cron", "# home=main since=2026-12-01T00:00Z\n@daily echo changed"
     )
     assert ws.terminal("ws-cron next watch -n 1").stdout.splitlines() == [
-        "watch  UTC  takes effect when this call ends",
+        "watch  UTC  pending commit",
         "2026-12-12T00:00:00Z",
     ]
     ws.files.write("cron/watch.cron", "@invalid echo bad")

@@ -417,7 +417,11 @@ class _ScheduleCommand:
                 label = f"paused (held: {reason})" if spec.paused else f"held: {reason}"
             elif state in {"active", "running"}:
                 if name not in committed or committed[name].revision != spec.revision:
-                    label = "takes effect when this call ends"
+                    label = (
+                        "takes effect when this call ends"
+                        if self.ws.autocommit
+                        else "pending commit"
+                    )
                 elif name not in indexed or indexed[name].revision != spec.revision:
                     label = "syncing"
             states[name] = label, due
