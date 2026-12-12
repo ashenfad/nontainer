@@ -11,6 +11,8 @@ import pytest
 from nontainer import PythonConfig, Store
 from nontainer.apps import (
     AppRuntime,
+    AppScheduleClock,
+    AppScheduleRegistry,
     AppsConfig,
     Cron,
     Request,
@@ -73,6 +75,61 @@ def assert_private(rt):
     for name in ("_cron", "_rollup"):
         for verb in ("GET", "POST"):
             assert rt.dispatch(request(verb, f"/api/{name}")).status == 404
+
+
+def test_clock_rechecks_live_reminders_after_author_deletion(tmp_path):
+    with (
+        closing(Store(tmp_path)) as store,
+        closing(sqlite3.connect(":memory:", check_same_thread=False)) as db,
+    ):
+        pub = publish(
+            store,
+            _cron="""from host import db
+def get():
+    return [dict(id=name, at=at, route="_send", body=text)
+            for name, at, text in db.query("SELECT * FROM reminders")]
+""",
+            _send="""from host import db
+def post(req):
+    db.execute("INSERT INTO sent VALUES (?, ?)", (req.cron.fire, req.json))
+    return {"ok": True}
+""",
+        )
+        db.executescript("""
+            CREATE TABLE reminders(name, at, text);
+            CREATE TABLE sent(fire, text);
+        """)
+        db.executemany(
+            "INSERT INTO reminders VALUES (?, ?, ?)",
+            [(name, DUE.isoformat(), "old") for name in ("cancel", "edit")],
+        )
+        registry = AppScheduleRegistry(store)
+        due = DUE.timestamp()
+        registry.bind("live", pub.current, now=due - 60)
+        python = PythonConfig(isolation="process", host_objects={"db": Database(db)})
+        config = AppsConfig(request_deadline=5)
+        with (
+            closing(pub.open(execute=True, python=python)) as reader,
+            closing(pub.open(execute=True, python=python)) as worker,
+            closing(AppScheduleClock(registry)) as clock,
+        ):
+            clock.watch(
+                "live",
+                pub.current,
+                discovery=AppRuntime(reader, config, frozen=True),
+                jobs=AppRuntime(worker, config, frozen=True),
+            )
+            assert not clock.tick(due - 60)
+            assert set(registry.snapshot("live").schedules) == {"cancel", "edit"}
+            # External writes send no hint between discovery and dispatch.
+            db.execute("DELETE FROM reminders WHERE name = 'cancel'")
+            db.execute("UPDATE reminders SET text = 'new'")
+            (run,) = clock.tick(due)
+            clock.drain()
+            assert not clock.tick(due + 1)
+            assert registry.snapshot("live").history[0].state == "ok"
+            assert db.execute("SELECT * FROM sent").fetchall() == [(run.fire, "new")]
+            assert not store.exists("author")
 
 
 @pytest.mark.parametrize("isolation", ["none", "process"])

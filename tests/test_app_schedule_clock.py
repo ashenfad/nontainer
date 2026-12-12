@@ -24,10 +24,11 @@ class Runtime:
         self.config = AppsConfig(request_deadline=5)
         self.interrupted = Event()
         self.workspace = SimpleNamespace(
+            ref="app@v1",
             runtime=SimpleNamespace(
                 interrupt=self.interrupted.set,
                 python_config=PythonConfig(),
-            )
+            ),
         )
         self.entries = []
         self.reads = 0
@@ -64,6 +65,13 @@ def app(registry):
     with closing(AppScheduleClock(registry)) as clock:
         clock.watch("d", "v1", discovery=read, jobs=jobs)
         yield clock, read, jobs
+
+
+def test_watch_rejects_mixed_revisions(app):
+    clock, read, jobs = app
+    jobs.workspace.ref = "app@v2"
+    with pytest.raises(ValueError, match="same frozen revision"):
+        clock.watch("d", "v2", discovery=read, jobs=jobs)
 
 
 def test_one_read_per_due_batch_without_hint(app):
