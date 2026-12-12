@@ -20,6 +20,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking: Agno's `WorkspaceTools` defaults to the shared inbox on stores that support schedules**. Pass `inbox=Inbox()` for a private queue.
 - **Storage: call tables gain scheduled fire rows and compact claims**. Upgrade all writers sharing a store, since 0.22.2 cannot read fire rows or preserve compact claims.
 
+### Fixed
+
+- Schedule lookups retain the latest firing when a clock change moves local time back across midnight.
+
 ## 0.22.2 - 2026-12-09
 
 ### Added

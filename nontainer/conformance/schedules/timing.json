@@ -42,6 +42,22 @@
       "nextAfter": "2026-11-02T06:45:00Z"
     },
     {
+      "name": "midnight already fired before the clock folded into yesterday",
+      "when": "@daily",
+      "timezone": "America/St_Johns",
+      "instant": "2009-11-01T03:00:00Z",
+      "previousAt": "2009-11-01T02:30:00Z",
+      "nextAfter": "2009-11-02T03:30:00Z"
+    },
+    {
+      "name": "midnight fold keeps the first Sunday slot but not the later one",
+      "when": "0,15 0 * * SUN",
+      "timezone": "America/St_Johns",
+      "instant": "2009-11-01T02:31:00Z",
+      "previousAt": "2009-11-01T02:30:00Z",
+      "nextAfter": "2009-11-01T03:45:00Z"
+    },
+    {
       "name": "before spring gap",
       "when": "15,30,45 2 * * *",
       "timezone": "America/New_York",
