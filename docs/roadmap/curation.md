@@ -117,10 +117,62 @@ skill stays the unit — `SKILL.md` is still what the model reads first
 - **A store is already a trust boundary.** Within one, live mounts;
   across stores or tenants, specimens: derived, redacted copies, made
   the way `publish` derives an app.
-- **Mechanism here, loop elsewhere.** nontainer gains the projection
-  and a handful of verbs. Scheduling, scoring and policy are the
-  embedder's, and the first consumer is an example, the way `tour.py`
-  is.
+- **Mechanism here, loop elsewhere.** nontainer provides the trace
+  projection, workspace scheduling and delegation. The embedder sets
+  the cadence, selects the corpus, scores proposals and controls release.
+
+## Scheduled passes and shared services
+
+There are two places a clock helps. It can start a curator's pass.
+It can also keep something the curator helped build up to date.
+Those jobs have different owners and lifetimes.
+
+**Running a pass today.** The host can use a [scheduled workspace
+command](../schedules.md) in a coordinator session to check for new
+evidence. Give the check a read-only view of the eligible workers'
+heads and the last accepted watermark. If nothing changed, exit
+quietly. Otherwise signal the host, for example with `ws-wake` in
+the coordinator. Keep `wiki` and `lib` under host control.
+
+The host can already start a [maintainer's pass](#the-maintainers-pass)
+from `wiki` with `Sessions.ask(task, inherit="fresh")` and mount the
+changed traces at the commits it selected. Planned
+[scheduled delegation](schedules.md#round-20-workspace-delegation)
+would let a command ask directly. The host still chooses the corpus,
+excludes trials and decides what lands. Advance the watermark only
+after accepting the pass, and only to the commits it actually covered.
+A failed pass leaves the evidence for the next attempt.
+
+**What a pass might produce.** Suppose several sessions rebuild the
+same document index. The maintainer records the duplication and cites
+the traces. The builder has a choice.
+
+| What recurs | What the builder could propose |
+| --- | --- |
+| How to interpret a match | A skill explaining the judgment |
+| How to parse a document | A tested library installed at a version |
+| The cost of rebuilding the same index | A headless app that refreshes one shared index |
+
+Under the [headless app proposal](app-schedules.md#a-headless-app),
+the app's private `_refresh` handler could update the index on a
+schedule after the builder's session is gone. A separate search
+handler could answer queries from other sessions in the same realm.
+Neither job needs a browser or a public URL.
+
+**What remains open.** A library runs with its caller's grants. A
+service runs with the deployment's grants and may read data the caller
+cannot. The gate should review what a query can reveal. The embedder
+decides separately whether to publish the app, who can discover it,
+who can invoke which operations and what the deployment can access.
+A skill could teach callers when to use search. Installing it confers
+no access.
+
+For a first experiment, give two workers the same search skill and
+grant only one a local binding to the search handler. Verify that only
+that worker can query the index. Record the resolved publication version
+and index revision with each call so a later pass can distinguish a code
+change from fresher data. Try this with a host-supplied binding before
+settling a service catalog or a cross-session calling convention.
 
 ## Where this stands
 
