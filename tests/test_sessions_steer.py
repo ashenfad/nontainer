@@ -185,15 +185,24 @@ def test_an_ask_that_misses_the_run_unread_goes_to_whatever_is_current(
     assert "withdrawn" in states(store, job.name).values()
 
 
+@pytest.mark.parametrize("quiet", [False, True])
 def test_an_ask_that_misses_the_run_after_it_was_read_is_covered(
-    parent, store, monkeypatch
+    parent, store, monkeypatch, quiet
 ):
     """The run read the note and landed before the ask was recorded: its
     answer covers it, and no run starts for it."""
-    runner = Runner(store, listen=True)
+
+    class ReportingRunner(Runner):
+        def run(self, session, task, *, budget=None, allow_nothing=False):
+            from nontainer.sessions import Answer
+
+            text = super().run(session, task, budget=budget)
+            return Answer(text, status="nothing") if allow_nothing else text
+
+    runner = ReportingRunner(store, listen=True)
     runner.gate = threading.Event()
     with Sessions(parent, runner, inbox=Inbox()) as sessions:
-        job = sessions.ask("the report")
+        job = sessions.ask("the report", allow_nothing=quiet)
         runner.wait_started()
         real = Inbox.put
 
@@ -208,10 +217,14 @@ def test_an_ask_that_misses_the_run_after_it_was_read_is_covered(
         returned = sessions.ask("also the date", resume=job.name)
         monkeypatch.setattr(Inbox, "put", real)
         assert returned.status == "answered"
+        assert sessions.result(job.name).status == "answered"
         assert str(sessions.result(job.name)) == "did the report; and also the date"
         # recorded all the same: the delegate acted on it
         assert asks(sessions.list()[0]) == [("also the date", "read")]
     assert runner.tasks == ["the report"]
+    assert [str(a) for _, a in answers(sessions)] == [
+        "did the report; and also the date"
+    ]
 
 
 def test_an_ask_recorded_after_landing_read_the_notes_is_carried(

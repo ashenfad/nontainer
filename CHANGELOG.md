@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A quiet delegate that reads a follow-up just before finishing now sends its answer even if the sender is still recording the follow-up.
 - Schedule listings respect activation times and omit unavailable or past due times. `ws-cron log` displays due times in the working schedule's time zone, falling back to UTC for missing or invalid definitions.
 
 ## 0.24.0 - 2026-12-11

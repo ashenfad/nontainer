@@ -2058,9 +2058,9 @@ class Sessions:
             )
             return {}
 
-    def _ask_states(self, name: str, run: str) -> "dict[str, str]":
+    def _ask_states(self, name: str, run: str) -> dict[str, str] | None:
         """The state of every note sent to run ``run`` of ``name``, by id.
-        Empty where there is no inbox, or it cannot be read: every ask is
+        None when the inbox cannot be read. Every recorded ask is
         then carried, which may repeat one and never loses one."""
         inbox = self._child_inbox(name)
         if inbox is None:
@@ -2070,7 +2070,7 @@ class Sessions:
             rows = inbox.store.rows()
         except Exception:  # noqa: BLE001 - carrying is the safe side
             _logger.warning("sessions: could not read %s's inbox", name, exc_info=True)
-            return {}
+            return None
         return {row.id: row.state for row in rows if row.id.startswith(prefix)}
 
     def _retire_strays(self, name: str, run: str) -> None:
@@ -2692,7 +2692,14 @@ class Sessions:
         """
         run = self._run_id(token)
         now = time.time()
-        seen = self._ask_states(name, run)
+        states = self._ask_states(name, run)
+        seen = states or {}
+        # The sender puts the note before recording the ask. A delegate
+        # can read it and finish in between. Keep its answer visible if
+        # it read a follow-up or we could not check the inbox.
+        read_follow_up = states is None or any(
+            state in ("delivered", "settled") for state in seen.values()
+        )
 
         def land(rows: CallRows, read: Any) -> Any:
             row = _run_row(rows, name, run)
@@ -2712,7 +2719,7 @@ class Sessions:
             said = answer
             if unanswered:
                 said = replace(answer, text=answer.text + unanswered_text(unanswered))
-            if asks:
+            if asks or read_follow_up:
                 # A later follow-up never opted in to silence.
                 if said.status == "nothing":
                     said = replace(said, status="answered")
