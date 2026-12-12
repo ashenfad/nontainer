@@ -188,3 +188,42 @@ def test_statuses_reports_running_recurring_fire_without_one_shots(tmp_path):
             release.set()
         assert fire.result(timeout=10).state == "ok"
         assert registry.statuses("jobs", now=_NOW).schedules["check"].state == "active"
+
+
+def test_one_shot_due_now_claimed_and_late_in_cli_and_host(tmp_path, monkeypatch):
+    from nontainer.wscron import register_wscron
+
+    with Store(tmp_path) as store, store.open("jobs") as ws:
+        register_wscron(ws)
+        registry = ScheduleRegistry(store)
+        _write(ws, "once", "@at 2026-12-10T12:00:00Z")
+        registry.mark_reconciled("jobs", ws.head)
+
+        def check(now, state, due):
+            monkeypatch.setattr("nontainer.wscron.time", lambda: now)
+            row = registry.statuses("jobs", now=now).schedules["once"]
+            assert (row.state, row.next_due) == (state, due)
+            timestamp = (
+                "2026-12-10T12:00:00Z" if due is not None and due >= now else "-"
+            )
+            assert f"  {state}  {timestamp}  " in ws.terminal("ws-at -l").stdout
+            assert ws.terminal("ws-cron next once").stdout.splitlines() == [
+                f"once  UTC  {state}",
+                timestamp if now < _NOW else "-",
+            ]
+
+        check(_NOW - 1, "active", _NOW)
+        check(_NOW, "active", _NOW)
+        check(_NOW + 1, "active", _NOW)
+
+        def open_fire(*_):
+            check(_NOW, "running", None)
+            check(_NOW - 1, "running", None)
+            return nullcontext(ws)
+
+        result = run_fire(
+            store, "jobs", "once", registry=registry, open=open_fire, due=_NOW, now=_NOW
+        )
+        assert result.state == "ok"
+        # A clock adjustment must not expose the claimed time again.
+        check(_NOW - 1, "done", None)

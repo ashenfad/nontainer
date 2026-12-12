@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+
+- [`ws-cron next NAME [-n N]`](docs/schedules.md#checking-times-and-history) previews upcoming calendar times in the schedule's time zone without running the command.
+
+### Fixed
+
+- Schedule listings respect activation times and omit unavailable or past due times. `ws-cron log` displays due times in the working schedule's time zone, falling back to UTC for missing or invalid definitions.
+
 ## 0.24.0 - 2026-12-11
 
 ### Added

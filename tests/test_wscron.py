@@ -255,3 +255,110 @@ def test_writable_run_starts_from_staged_changes_and_discards_its_writes(schedul
     assert not ws.files.exists("source.txt")
     assert ws.files.read("kept.txt") == b"parent\n"
     assert not ws.files.exists("preview.txt")
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        "",
+        "watch -n",
+        "watch -n 0",
+        "watch -n +2",
+        "watch -n 1.5",
+        "watch -n 101",
+        "watch -n -1",
+        "watch -n 1 -n 2",
+        "watch --failed",
+        "watch extra",
+    ],
+)
+def test_next_rejects_bad_usage_before_lookup(scheduled, args):
+    ws, _, _ = scheduled
+    assert ws.terminal(f"ws-cron next {args}").exit_code == 2
+
+
+def test_next_reads_working_edits_without_running_or_writing(scheduled, monkeypatch):
+    ws, _, registry = scheduled
+    now = datetime(2026, 12, 11, 8, tzinfo=UTC).timestamp()
+    monkeypatch.setattr("nontainer.wscron.time", lambda: now)
+    result = ws.terminal(
+        "ws-cron add --name watch @hourly 'echo executed > result' && "
+        "ws-cron next watch -n 01"
+    )
+    assert result.exit_code == 0
+    assert result.stdout.splitlines()[-2:] == [
+        "watch  UTC  takes effect when this call ends",
+        "2026-12-11T09:00:00Z",
+    ]
+    before = ws.head
+    preview = ws.terminal("ws-cron next watch -n 100")
+    assert preview.stdout.splitlines()[0] == "watch  UTC  syncing"
+    assert len(preview.stdout.splitlines()) == 101
+    registry.mark_reconciled("main", before)
+    ws.autocommit = False
+    ws.files.write(
+        "cron/watch.cron", "# home=main since=2026-12-01T00:00Z\n@daily echo changed"
+    )
+    assert ws.terminal("ws-cron next watch -n 1").stdout.splitlines() == [
+        "watch  UTC  takes effect when this call ends",
+        "2026-12-12T00:00:00Z",
+    ]
+    ws.files.write("cron/watch.cron", "@invalid echo bad")
+    for name, error in [
+        ("watch", "unknown cron macro"),
+        ("../watch", "invalid schedule name"),
+        ("missing", "no schedule"),
+    ]:
+        result = ws.terminal(f"ws-cron next {name}")
+        assert result.exit_code == 1 and error in result.stderr
+    assert ws.head == before
+    assert not ws.files.exists("result")
+    assert registry.fires("main", "watch") == []
+
+
+def test_next_in_paused_session_delegate_and_fire(scheduled):
+    ws, _, registry = scheduled
+    ws.terminal("ws-cron add --name watch @hourly 'echo hi'")
+    registry.pause_session("main")
+    for label in ("held: schedules are paused for this session", "not enabled here"):
+        assert f"  {label}  -  " in ws.terminal("ws-cron ls").stdout
+        lines = ws.terminal("ws-cron next watch").stdout.splitlines()
+        assert lines[0] == f"watch  UTC  {label}"
+        assert len(lines) == 4
+        registry.mark_delegate("main")
+    ws._schedule_fire = object()
+    assert ws.terminal("ws-cron next watch").exit_code == 0
+
+
+def test_log_and_last_use_due_order_and_working_zone(scheduled):
+    ws, _, registry = scheduled
+    ws.files.write(
+        "cron/watch.cron", "# home=main since=2020-01-01T00:00Z\n@hourly echo hi"
+    )
+    # The clock dispatches the latest occurrence first after downtime.
+    for due in (7200, 3600, 0):
+        registry.record(
+            SimpleNamespace(
+                id=f"watch.{due}", name="watch", due=due, started=7200, session="main"
+            ),
+            FireResult(state="failed", output_tail=f"output {due}", finished=7201),
+        )
+    status = registry.statuses("main", root="/jobs", now=7201).schedules["watch"]
+    assert status.last.due == 7200
+    assert status.counts == {"failed": 3}
+    ws.autocommit = False
+    ws.files.write(
+        "cron/watch.cron",
+        "# home=main since=2020-01-01T00:00Z tz=Asia/Tokyo\n@daily echo hi",
+    )
+    listing = ws.terminal("ws-cron ls").stdout
+    assert "TODAY(UTC)" in listing
+    assert "1970-01-01T11:00:00+09:00 failed" in listing
+    log = ws.terminal("ws-cron log watch -n 1").stdout
+    assert "1970-01-01T11:00:00+09:00" in log and "output 7200" in log
+    assert "output 3600" not in log
+    ws.files.write("cron/watch.cron", "# tz=Asia/Tokyo\n@oops echo bad")
+    invalid = ws.terminal("ws-cron log watch -n 1").stdout
+    assert "1970-01-01T02:00:00Z" in invalid and "output 7200" in invalid
+    ws.files.remove("cron/watch.cron")
+    assert ws.terminal("ws-cron log watch -n 1").stdout == invalid

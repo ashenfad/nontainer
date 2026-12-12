@@ -6,13 +6,36 @@ A schedule is a file in the session’s `cron/` directory. The terminal verbs wr
 ws-at --name remind +20m 'ws-wake "check the build"'
 ws-cron add --name report --tz Europe/Berlin '0 8 * * 1-5' 'python report.py'
 ws-cron ls
+ws-cron next report -n 5
 ws-cron log report
 ws-cron pause report
 ```
 
-Quote the command at creation so variables such as `$CRON_DUE` expand when it runs. A fire gets an immutable starting commit. The shell runs on a scratch workspace. Writable changes land together, and a conflict leaves the conflicting result on its scratch branch. The default is read-only for schedules with less than an hour between fires. Use `--writes` if one of those schedules needs to change the session. Writable fires require a workspace with autocommit enabled and no attached worktrees. A fire may remove its own schedule. Other changes under `cron/` are refused when landing.
+Quote the command at creation so variables such as `$CRON_DUE` expand when it runs. A fire gets an immutable starting commit. The shell runs on a scratch workspace. Writable changes land together, and a conflict leaves the conflicting result on its scratch branch. One-shots and recurring schedules with at least an hour between fires can write files by default. More frequent schedules run read-only unless you pass `--writes`. Writable fires require a workspace with autocommit enabled and no attached worktrees. A fire may remove its own schedule. Other changes under `cron/` are refused when landing.
 
 A fire can deliver a `ws-wake` note to the next turn. Its command and output are attributed to the schedule. The host decides when to start a turn. Reading the note after a restart uses the same occurrence identity as the original delivery. Writes to an outside service happen as the command runs and can survive a subsequent timeout, cancellation or landing conflict. Use `$CRON_FIRE` as an idempotency key if the service supports one.
+
+### Checking times and history
+
+`ws-cron ls` lists all schedules in the working tree. `ws-at -l` lists only
+one-shots. The next successful `ws-at` or `ws-cron add` removes settled
+one-shot files from their home session. Their retained logs remain available.
+
+`ws-cron next NAME` previews the next three calendar times without running
+the command. Use `-n N` for 1 to 100 times. The first line gives the name,
+time zone and current state. Recurring times follow both the current time
+and the file's `since` time. A one-shot shows at most one future time.
+A dash means no future time remains.
+
+Paused, held and copied schedules still have a calendar preview.
+Their `NEXT` column in listings shows `-`, as it does for a claimed or
+past one-shot. A late one-shot can still run within its late window.
+
+`ws-cron log NAME -n 5` shows the five latest retained outcomes by due time,
+even when the clock processed older occurrences later. Add `--failed` to
+filter before limiting. The listing and log use the working definition's
+time zone. The log falls back to UTC if the file is missing or invalid.
+`TODAY(UTC)` counts outcomes by the UTC date of the due time.
 
 ### Running the host clock
 
@@ -137,6 +160,8 @@ for error in snapshot.errors.values():
 The snapshot includes the source commit, valid definitions with effective state,
 holds, next nominal due times, the most recent outcome, and today's UTC counts.
 A running recurring schedule still reports its next nominal due time.
+A one-shot within its late window retains its original due time for the
+host, even when the listing shows a dash.
 Invalid definitions appear in `errors`. Pass the workspace's custom `root` if it
 uses one. The registry reads history, controls, and call state in a
 single batch and retries if the branch moved during the read. Runtime state uses
