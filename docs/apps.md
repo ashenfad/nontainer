@@ -1432,9 +1432,10 @@ isolation worker, no warm view worker, nothing to size and nothing to
 reap. The router serves the files, and the threat model is the one a
 frontend always had, which is the origin you serve it from.
 
-**This is the default.** Nothing opts a publication into it; a handler
-under `app/api/` is what opts one *out*, into the executor-backed tier
-the rest of this page describes.
+**This is the default.** A public handler under `app/api/` or an explicit
+`pub.open(execute=True)` opts into the executor-backed tier. The latter
+allows [scheduled app dispatch](#scheduled-app-dispatch) on a private-only
+app. It starts no timer and changes no HTTP routes.
 
 ```python
 snapshot = store.publication("chart").open()
@@ -1468,6 +1469,70 @@ arbitrary state, and a frozen snapshot of a session is a legitimate
 thing to run code against whatever its tree happens to hold — which is
 also the way out the refusal names: the version's ref, resolved, is a
 frozen workspace with an executor like any other.
+
+### Scheduled app dispatch
+
+A host can run a private handler after the authoring session is gone.
+For the [two-file daily rollup](roadmap/app-schedules.md#what-the-app-author-writes),
+assume the host already has the publication `pub`, its database grant
+`db`, and a single known occurrence to run.
+
+```python
+import datetime
+from contextlib import closing
+
+from nontainer import PythonConfig
+from nontainer.apps import AppRuntime, AppsConfig, ScheduleDiscoveryError
+
+python = PythonConfig(isolation="process", modules=[datetime], host_objects={"db": db})
+with closing(pub.open(execute=True, python=python)) as ws:
+    discovery = AppRuntime(ws, AppsConfig(request_deadline=2), frozen=True)
+    jobs = AppRuntime(ws, AppsConfig(request_deadline=10), frozen=True)
+    try:
+        (entry,) = discovery.discover_schedules()
+    except ScheduleDiscoveryError as exc:
+        raise RuntimeError("Cannot read the deployment's schedules") from exc
+    if entry["id"] != "daily" or entry["route"] != "_rollup":
+        raise ValueError("Expected the daily rollup")
+    jobs.validate_scheduled_route(entry["route"])
+    response = jobs.dispatch_scheduled(
+        entry["route"], id=entry["id"], body=entry.get("body"),
+        due=datetime.datetime(2026, 1, 2, 2, tzinfo=datetime.timezone.utc),
+        fire="daily:2026-01-02T02:00:00Z",
+    )
+    if not 200 <= response.status < 300:
+        raise RuntimeError(f"Rollup failed ({response.status})")
+```
+
+`discover_schedules(max_entries=1000)` calls `app/api/_cron.py`'s `get()`
+without a request. A missing module or an empty list means no schedules.
+A failed call, non-list return, or list exceeding the entry count,
+`AppsConfig.max_response_bytes` or executor transport limit raises
+`ScheduleDiscoveryError`. Stop dispatch until a complete read succeeds.
+A complete JSON list preserves positions, duplicates and malformed rows
+for the host to validate individually. The host owns timing, admission,
+occurrence keys, deduplication and outcome recording.
+
+`validate_scheduled_route` raises `ValueError` unless the route names a
+single Python module under `app/api/` with a top-level `def post`. It
+rejects `_cron`, paths and dotted names. Dispatch repeats the check.
+The POST receives the JSON body in `req.json` and a `Cron` value in
+`req.cron` with `id`, `fire` and `due` (an aware datetime converted to a
+UTC ISO 8601 string). It receives no visitor credentials, headers or
+query parameters. Public requests always have `req.cron = None`.
+Only 2xx responses succeed. Check `WireResponse.status` directly because
+`.ok` also accepts redirects. Handler exceptions return 500 and a hard
+deadline returns 504. Diagnostics go to the runtime log.
+
+Both calls require a frozen runtime and frozen workspace with an executor.
+Files and cache remain read-only. Host grants can still write, so keep
+discovery free of side effects or open the same version with narrower
+grants. Close the workspace after its last use. Each runtime can set
+`request_timeout` and `request_tick_limit` for executing Python. A hard
+`request_deadline` also bounds blocked workers on local process and
+kernel isolation. Bound host calls separately since they may outlive
+the worker. Runtimes on one workspace share workers. Limit concurrency
+and reserve visitor capacity at the host.
 
 ### Token, database, route: the embedder's table
 

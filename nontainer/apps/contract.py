@@ -35,6 +35,15 @@ class HttpError(Exception):
 
 
 @dataclass(frozen=True)
+class Cron:
+    """Host-supplied occurrence metadata. The due time is ISO 8601 UTC."""
+
+    id: str
+    due: str
+    fire: str
+
+
+@dataclass(frozen=True)
 class Request:
     """One HTTP-shaped request. Plain picklable data by design."""
 
@@ -46,6 +55,9 @@ class Request:
     json: Any = None
     """Parsed body when it parses as JSON (populated at construction
     by :func:`make_request`); ``None`` otherwise."""
+
+    cron: Cron | None = None
+    """Present only on an internally dispatched scheduled POST."""
 
     def require(self, name: str, typ: type = str) -> Any:
         """Fetch ``name`` from the JSON body (preferred) or query

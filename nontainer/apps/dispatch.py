@@ -23,13 +23,17 @@ the workspace.
 
 from __future__ import annotations
 
+import ast
+import json
+import keyword
 import logging
 import math
 import posixpath
 import re
 import threading
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timezone
 from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
@@ -43,6 +47,7 @@ from .contract import (
     WIRE_NOTED_RESPONSE,
     WIRE_REFUSED,
     WIRE_RESPONSE,
+    Cron,
     HttpError,
     Request,
     WireResponse,
@@ -379,6 +384,21 @@ def _content_type(path: str) -> str:
 # an honest handler's oversized body from leaving the sandbox; one that
 # replaces the encoder is still held to the same limits by the host.
 _WIRE = "nt__wire"
+_DISCOVERY_TRAILER = """
+
+nt__entries = get()
+if not isinstance(nt__entries, list):
+    nt__wire = ({refused!r}, "_cron.get() must return a list")
+elif len(nt__entries) > {max_entries}:
+    nt__wire = ({refused!r}, "_cron.get() exceeded {max_entries} entries")
+else:
+    nt__wire = nt__Encoder.respond(
+        nt__entries,
+        text_limit={text_limit!r},
+        binary_limit={text_limit!r},
+        carry_limit={carry_limit!r},
+    )
+"""
 _TRAILER = """
 
 try:
@@ -873,6 +893,10 @@ class AppsConfig:
                     )
 
 
+class ScheduleDiscoveryError(Exception):
+    """Discovery failed as a whole. Do not infer removals or run stale jobs."""
+
+
 class AppRuntime:
     """Dispatch for one workspace's ``<root>/app``. Build once, reuse."""
 
@@ -978,6 +1002,8 @@ class AppRuntime:
         about the endpoint), which then go nowhere else: the caller
         reports them, as ``test_app`` and the curl builtin do. Without
         it they go to the runtime's ``log_sink`` or logger."""
+        if request.cron is not None:
+            raise ValueError("only dispatch_scheduled may supply cron metadata")
         binding = check_bind(self, bind) if bind else ()
         held = getattr(self._request_log, "log", None)
         self._request_log.log = log
@@ -1034,6 +1060,90 @@ class AppRuntime:
             self._emit(self._request_line(request, resp.status), request_line=True)
         return resp
 
+    # -- host-driven scheduling ------------------------------------------
+
+    def _require_scheduled_runtime(self) -> None:
+        if not (self._frozen and self._ws.frozen and self._ws.runtime.executes):
+            raise ValueError(
+                "scheduled calls need a frozen AppRuntime over a frozen workspace "
+                "with an executor (open the publication with execute=True)"
+            )
+
+    def discover_schedules(self, *, max_entries: int = 1000) -> list[Any]:
+        """Run ``_cron.get()`` without a request. Return the complete JSON
+        list, including invalid entries in place for per-ID validation.
+        A missing module means no schedules. A failed read raises
+        ScheduleDiscoveryError. AppsConfig.max_response_bytes bounds the list.
+        """
+        self._require_scheduled_runtime()
+        if type(max_entries) is not int or max_entries < 0:
+            raise ValueError("max_entries must be a nonnegative integer")
+        path = f"{self._api_root}/_cron.py"
+        fs = self._ws.files.fs
+        try:
+            if not fs.isfile(path):
+                return []
+            source = fs.read(path).decode("utf-8")
+            resp = self._run_handler(
+                "_cron", "get", source, None, max_entries=max_entries
+            )
+            if resp.status != 200:
+                raise ScheduleDiscoveryError(f"_cron.get(): {resp.status} {resp.text}")
+            entries = json.loads(resp.content)
+        except ScheduleDiscoveryError:
+            raise
+        except Exception as exc:
+            raise ScheduleDiscoveryError(f"_cron.get(): {exc}") from exc
+        # Check the returned wire independently of the sandbox trailer.
+        if not isinstance(entries, list) or len(entries) > max_entries:
+            raise ScheduleDiscoveryError("invalid or oversized schedule list")
+        return entries
+
+    def validate_scheduled_route(self, route: str) -> None:
+        """Raise ValueError unless this snapshot declares a POST target."""
+        self._scheduled_source(route)
+
+    def _scheduled_source(self, route: str) -> str:
+        self._require_scheduled_runtime()
+        if (
+            not isinstance(route, str)
+            or not route.isidentifier()
+            or keyword.iskeyword(route)
+            or route == "_cron"
+        ):
+            raise ValueError(f"invalid scheduled route: {route!r}")
+        path = f"{self._api_root}/{route}.py"
+        fs = self._ws.files.fs
+        if not fs.isfile(path):
+            raise ValueError(f"no such scheduled route: {route}")
+        try:
+            source = fs.read(path).decode("utf-8")
+            declarations = ast.parse(source).body
+        except (SyntaxError, UnicodeError, RecursionError) as exc:
+            raise ValueError(f"invalid scheduled module: {route}") from exc
+        if not any(
+            isinstance(fn, ast.FunctionDef) and fn.name == "post" for fn in declarations
+        ):
+            raise ValueError(f"no post handler in {route}")
+        return source
+
+    def dispatch_scheduled(
+        self, route: str, *, id: str, due: datetime, fire: str, body: Any = None
+    ) -> WireResponse:
+        """Invoke one scheduled POST. The caller supplies an aware nominal
+        due time and occurrence key and treats only 2xx as success.
+        No public path lookup, visitor headers, credentials or query parameters.
+        """
+        source = self._scheduled_source(route)
+        if due.utcoffset() is None:
+            raise ValueError("due must be timezone-aware")
+        if not isinstance(id, str) or not id or not isinstance(fire, str) or not fire:
+            raise ValueError("id and fire must be nonempty strings")
+        cron = Cron(id, due.astimezone(timezone.utc).isoformat(), fire)
+        data = json.dumps(body, allow_nan=False).encode("utf-8")
+        req = make_request("POST", f"/api/{route}", body=data)
+        return self._run_handler(route, "post", source, replace(req, cron=cron))
+
     # -- api -------------------------------------------------------------
 
     def _dispatch_api(
@@ -1082,6 +1192,18 @@ class AppRuntime:
         if not re.search(rf"^[ \t]*def[ \t]+{verb}[ \t]*\(", source, re.M):
             raise HttpError(405, f"{request.method} not supported by {name}")
 
+        return self._run_handler(name, verb, source, request, binding)
+
+    def _run_handler(
+        self,
+        name: str,
+        verb: str,
+        source: str,
+        request: Request | None,
+        binding: tuple[tuple[str, str], ...] = (),
+        *,
+        max_entries: int | None = None,
+    ) -> WireResponse:
         # Frozen serving: every verb is read-only (no mutation, so
         # requests are concurrent). Authoring: GET is read-only, and so is
         # every verb under readonly_handlers; otherwise mutating verbs
@@ -1103,6 +1225,16 @@ class AppRuntime:
         text_limit = self._config.max_response_bytes
         binary_limit = self._config.max_binary_response_bytes
         carry_limit = ws.runtime.view_result_limit
+        if request is None:
+            binary_limit = text_limit
+            trailer = _DISCOVERY_TRAILER.format(
+                refused=WIRE_REFUSED,
+                max_entries=max_entries,
+                text_limit=int(text_limit),
+                carry_limit=None if carry_limit is None else int(carry_limit),
+            )
+        else:
+            trailer = _trailer(verb, text_limit, binary_limit, carry_limit)
         largest = max(text_limit, binary_limit)
         if carry_limit is not None:
             largest = min(largest, carry_limit)
@@ -1117,8 +1249,8 @@ class AppRuntime:
             deadline=self._config.request_deadline,
         )
         result = ws.runtime.exec_python(
-            source + _trailer(verb, text_limit, binary_limit, carry_limit),
-            inputs={"nt__req": request},
+            source + trailer,
+            inputs={} if request is None else {"nt__req": request},
             view=view,
             # handlers are scripts: a stray module-level bare
             # expression must not echo reprs into the log
@@ -1130,7 +1262,7 @@ class AppRuntime:
         # The query string in the tag is what lets an agent correlate
         # log entries with requests — identical bare error lines read
         # as "stale log" and send the repair loop chasing phantoms.
-        qs = _query_string(request)
+        qs = _query_string(request) if request is not None else ""
         where = f"{name}:{verb}" + (f" ?{qs}" if qs else "")
         if result.stdout:
             self._log(f"[{where}] stdout:\n{result.stdout}")

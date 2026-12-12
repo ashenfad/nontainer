@@ -354,7 +354,9 @@ class Publication:
             )
         return found
 
-    def open(self, version: str | None = None, **settings: Any) -> "Workspace":
+    def open(
+        self, version: str | None = None, *, execute: bool = False, **settings: Any
+    ) -> "Workspace":
         """A frozen workspace over a published version (default: the
         current one).
 
@@ -379,6 +381,10 @@ class Publication:
         which tier a handle is. On a static one every execution raises
         naming the publication: ``run_python``, ``terminal``, and a
         ``/api/`` request, which the router answers as the 404 it is.
+
+        Pass ``execute=True`` to build an executor even for a private-only
+        or files-only tree, for example to run scheduled handlers. This
+        leaves the snapshot frozen and the HTTP routing rules intact.
 
         Execution settings are accepted on a static open and simply go
         unused — ``executor_factory`` is never called and ``python``
@@ -423,7 +429,7 @@ class Publication:
                 f"No such version of {self.name!r}: {version!r} — have "
                 f"{', '.join(v.version for v in self.versions)}"
             )
-        return self.store._open_publication(target, **settings)
+        return self.store._open_publication(target, execute=execute, **settings)
 
 
 @dataclass(frozen=True)
@@ -1761,7 +1767,9 @@ class _Publishing:
             meta=_frozen_json(record.get("meta") or {}),
         )
 
-    def _open_publication(self, version: Version, **settings: Any) -> "Workspace":
+    def _open_publication(
+        self, version: Version, *, execute: bool = False, **settings: Any
+    ) -> "Workspace":
         """The frozen workspace behind :meth:`Publication.open`.
 
         The registry is re-read here, not trusted from the
@@ -1807,7 +1815,7 @@ class _Publishing:
             if self._registry_row(version.name, version.version) is None:
                 raise gone from None
             raise
-        if not _has_handlers(provider.fs, root or _DEFAULT_ROOT):
+        if not execute and not _has_handlers(provider.fs, root or _DEFAULT_ROOT):
             from ..executor import NoExecutor
 
             settings["executor"] = NoExecutor(
