@@ -385,6 +385,11 @@ class Sessions:
         self._reconcile()
 
     @property
+    def workspace(self) -> "Workspace":
+        """The home workspace whose delegates this helper manages."""
+        return self._ws
+
+    @property
     def calls(self) -> "CallTable":
         """The call table this helper keeps its jobs in: each run a row,
         and each child a record."""
@@ -809,11 +814,17 @@ class Sessions:
         the note of a run being stopped whose runner has yet to return:
         the caller hands the model the stop now."""
         _, row, answer = self._answer(name)
-        if row.running:
-            self._put_stopped(row)
-        else:
-            self._post(row.id)
-        self._withdraw(row)
+        # The collector can reach the inbox before the landing worker.
+        # If that first put failed, a withdrawal found nothing, and the
+        # worker (or reconciliation) would queue the answer again. Retry
+        # once under the same note id while the row is still unnoted.
+        for _ in range(2):
+            if row.running:
+                self._put_stopped(row)
+            else:
+                self._post(row.id)
+            if self._withdraw(row) or row.noted:
+                break
         return answer
 
     def _put_stopped(self, row: Call) -> None:

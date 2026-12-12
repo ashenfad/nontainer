@@ -662,6 +662,11 @@ class Workspace:
         return self._store
 
     @property
+    def call_id(self) -> str | None:
+        """ID of the call executing here, including on scratch, if any."""
+        return self._call_id
+
+    @property
     def call_table(self) -> Any:
         """The call table attached to this workspace
         (:meth:`CallTable.attach <nontainer.calltable.CallTable.attach>`),
