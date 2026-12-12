@@ -224,7 +224,8 @@ class Call:
     quiet: bool = False
     """Whether the agent is never to be told of it: unsaying its turn
     (:meth:`CallTable.unsay`) withdrew any note about it, and no note
-    about it is put afterwards."""
+    about it is put afterwards. Also set for scheduled delegates (the
+    fire delivers their answers) and opt-in ``nothing`` replies."""
 
     child: str | None = None
     """For a delegate's run (tool ``sessions``): the child session it
@@ -339,8 +340,13 @@ class Child:
     (:attr:`run`): the agent never asked for it, as far as it knows, so
     it is not listed. A resume says it again."""
 
+    fire: str | None = None
+    """Occurrence that owns this child and its retention, separate from its fork point."""
+
     def encode(self) -> dict[str, Any]:
         data = asdict(self)
+        if self.fire is None:
+            del data["fire"]
         data["origin"] = None if self.origin is None else list(self.origin)
         return data
 
@@ -1123,6 +1129,7 @@ class CallTable:
             and c.fire is None
             and c.fork is None
             and c.id not in kept
+            and not (c.child and c.run in rows.calls and rows.calls[c.run].fire)
             and not (self._inbox is not None and (_owed(c) or _unheard(c)))
         ]
         # Stable: calls that ended together go in the order they started.
@@ -1477,6 +1484,7 @@ class CallTable:
                     name in spared
                     or child.expired
                     or child.pinned
+                    or child.fire is not None
                     or not runs
                     or any(r.running or r.id in live for r in runs)
                     # its answer's note, made from the row, is still to go in

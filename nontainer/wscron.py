@@ -464,6 +464,10 @@ class _ScheduleCommand:
             ][:limit]
         if not records:
             return f"no fires for {name}\n"
+        delegates = {}
+        for call in self.ws.store.calls(self.home).calls():
+            if call.child and call.run:
+                delegates.setdefault(call.run, []).append(call)
         lines = ["DUE  STATE  EXIT  DURATION  COMMIT  BASE"]
         for record in records:
             code = "-" if record.exit is None else record.exit
@@ -471,6 +475,8 @@ class _ScheduleCommand:
                 f"{format_time(record.due)}  {record.state}  {code}  "
                 f"{record.duration:.1f}s  {record.commit or '-'}  {record.base or '-'}"
             )
+            for call in delegates.get(record.id, ()):
+                lines.append(f"  delegate {call.child}  {call.answered or call.state}")
             tail = record.output_tail or record.error or ""
             lines.extend(f"  {line}" for line in tail.rstrip().splitlines())
         return "\n".join(lines) + "\n"

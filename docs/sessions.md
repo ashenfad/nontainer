@@ -566,8 +566,9 @@ with Sessions(ws, runner, inbox=ws.inbox()) as helper:
 ```
 
 The verb is available during this toolset's terminal calls, including
-on a scratch branch with `calls="fork"`. A raw `ws.terminal` call, a
-scheduled command or preview, and a publication receive no such grant.
+on a scratch branch with `calls="fork"`. Raw `ws.terminal` calls, schedule
+previews and publications receive no such grant. A [workspace schedule](schedules.md#delegating-from-a-workspace-schedule)
+requires a separate opt-in from the host.
 The executor must support injected commands or the guest verb ferry.
 Guest stdin is limited to 65,536 bytes. When the encoded output exceeds
 768 KiB, the guest receives a filename on stdout and a notice on stderr.
@@ -592,7 +593,24 @@ Use `--paths '[]'` for an empty view, `--inherit fresh|full` for the
 conversation and `--fork-from REF` for another starting point.
 `ls` and `kill` are aliases for `list` and `cancel`. Refusals exit nonzero.
 
-**A fresh terminal ask forks the last committed home state.** Pending
+**Quiet checks.** `ws-sessions ask --allow-nothing "Report anomalies"`
+allows a delegate to finish without sending a note. Add `--wait` to get
+empty stdout and exit 0 in that case. `ws-sessions result NAME` still
+shows the reason. Use `ws-sessions list -a` to include scheduled children.
+
+Pass `allow_nothing=True` to `Sessions.ask` or `aask` for the same policy.
+A runner accepting `allow_nothing` may return
+`Answer("No changes", status="nothing")`. For older signatures the helper
+adds a task instruction and interprets an exact first line of `NOTHING`
+as a quiet answer. Without opt-in, even a typed quiet answer arrives
+as an ordinary report.
+
+Runners accepting `origin` get a dictionary with the initiating `session`
+and `run` (possibly `None`). Scheduled runs add `schedule`, `fire`, and
+`deadline` in Unix seconds. A helper built inside a runner for its child
+inherits that attribution. The runner still controls the child's grants.
+
+**A fresh interactive terminal ask forks the last committed home state.** Pending
 edits earlier in the same command stay in the caller's commit. To share
 them, finish the edit in a separate call first (in turn mode, wait for
 the commit), or pipe the new text with `cat draft | ws-sessions ask -`.

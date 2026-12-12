@@ -52,7 +52,74 @@ time zone defaults to `UTC` and applies to new schedules without `--tz`.
 
 The clock offers the latest due occurrence first after downtime. For each recurring schedule it retains up to 50 older missed occurrences from the preceding day. The wake callback also signals notes delivered during crash recovery. At host startup, check the shared inbox for notes that were already delivered before the last shutdown. Hosts that open workspaces in another process should reopen the session before reading a remote land. A resident handle can continue to see its earlier snapshot.
 
-The roadmap describes subsequent work for delegates, Studio clients and external schedulers. [Schedules roadmap](roadmap/schedules.md)
+### Delegating from a workspace schedule
+
+A host can let a scheduled command spend model calls. To grant that
+permission, yield the workspace **and its shared Sessions helper** as a
+pair. Yielding the ordinary workspace or toolset alone keeps delegation
+off, including when its interactive tools support `ws-sessions`.
+Previews with `ws-cron run` and published apps never inherit this grant.
+
+For an already open `ws`, keep the helper alive across fires. The host
+controls which occurrences get the pair and what the runner may do.
+
+```python
+from contextlib import nullcontext
+from nontainer.sessions import Sessions
+
+calls = store.calls(ws.session)
+delegates = Sessions(ws, runner, calls=calls, inbox=calls.inbox)
+
+def open_for_fire(session, fire):
+    assert session == ws.session  # This example serves one workspace.
+    if fire.name == "review":
+        return nullcontext((ws, delegates))
+    return nullcontext(ws)
+```
+
+Run the clock or `run_fire` on a worker thread. An async runner needs
+its own running event loop, supplied when constructing `Sessions` or
+through `loop=`. Close the helper after stopping the clock, using
+`await delegates.aclose()` for async runners. To list and collect the
+same jobs interactively, give the foreground toolset this helper too.
+
+```sh
+ws-cron add --name review @hourly 'python collect.py && ws-sessions ask --allow-nothing "Review the new data and report anomalies"'
+```
+
+The home session owns the child. A writable fire checkpoints its scratch
+files at the ask so the child sees what `collect.py` wrote. A read-only
+fire uses its selected base. Delegate edits stay on their own branch.
+A fire can list, collect, pin, cancel or resume only its own children.
+Resume requires a completed child in the same occurrence. Use fresh
+names for repeated fires. A scheduled ask refuses `--fork-from`.
+Delegates cannot start schedules.
+
+**The fire waits for its delegates before landing.** Without `--wait`
+the shell continues immediately. The fire still holds its scheduler slot
+and prevents overlap until its delegates finish. Uncollected reports
+join the fire's single buffered note. An uncollected failed or lost run
+fails the fire. With `--wait` the shell receives the answer directly.
+A foreground message never interrupts that wait.
+
+A kill or timeout cancels async runs and drops the pending scratch changes
+and reports. A synchronous runner already executing can keep spending
+until it returns. The fire ends at its deadline and discards that answer.
+Runners should propagate cancellation to their own nested work.
+
+`ws-sessions list -a` includes scheduled jobs and `ws-cron log NAME`
+shows the retained runs. `Child.fire` identifies the owning occurrence.
+When the clock compacts a fire row, it also removes its finished children
+and their branches. Pin a branch to keep it, or resume it in a foreground
+turn after the fire ends. The ordinary idle sweep then applies.
+
+The [roadmap](roadmap/schedules.md) describes a future split between
+landing and delegate completion. Currently `run_fire` returns a settled
+result with empty `outstanding`. There is no second completion callback.
+
+Upgrade all processes sharing a store before using scheduled delegation
+or quiet answers. Earlier readers cannot decode the new child field or
+the `nothing` status.
 
 ### Reading schedule status
 
