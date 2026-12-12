@@ -7,9 +7,9 @@ from contextlib import contextmanager
 from threading import Event
 from typing import Any
 
-from .errors import WorkspaceError
-from .sessions import Sessions, run_action
-from .wsverb import FerrySpec, tag
+from ..errors import WorkspaceError
+from ..sessions import Sessions, run_action
+from ..wsverb import FerrySpec, tag
 
 FERRY = FerrySpec(
     "ws-sessions",
@@ -113,7 +113,10 @@ def terminal_sessions(
                         return None
                 if not options["task"].strip():
                     raise ValueError("ask needs a task")
-            call = sessions.calls.get(ws._call_id)
+            call_id = ws.call_id
+            if call_id is None:
+                raise ValueError("ws-sessions requires a running terminal call")
+            call = sessions.calls.get(call_id)
             if call.kill_requested or not call.running:
                 raise ValueError("terminal call stopped")
             warning = ""

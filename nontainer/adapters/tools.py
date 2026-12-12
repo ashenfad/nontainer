@@ -724,7 +724,7 @@ class Toolset:
             from ..sessions import Sessions
 
             if isinstance(sessions, Sessions):
-                if self.terminal_sessions and sessions._ws is not workspace:
+                if self.terminal_sessions and sessions.workspace is not workspace:
                     raise ValueError("ws-sessions needs a helper for this workspace")
                 built = sessions
         # The table the calls go in: a helper's (its delegates' runs are
@@ -1204,7 +1204,7 @@ class Toolset:
         def work(ws: Workspace) -> Any:
             if delegate_wait is None:
                 return ws.terminal(command, cwd=cwd or root)
-            from ..wssessions import terminal_sessions
+            from .wssessions import terminal_sessions
 
             stopped = _stopped_by_interrupt(ws, cancelled)
             with terminal_sessions(
