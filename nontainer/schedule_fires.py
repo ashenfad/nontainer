@@ -17,13 +17,13 @@ from typing import TYPE_CHECKING, Any
 from .calls import hold_close, let_close, schedule_scratch
 from .calltable import Call, CallRows, CallTable, LiveCall, summarize
 from .errors import CallLost, HeadMoved, LandConflict, WorkspaceError
+from .schedule_terminal import FireTerminal
 
 if TYPE_CHECKING:
     from kvgit import Commit
 
     from .inbox import Inbox, NoteImage
     from .schedule_specs import ScheduleSpec
-    from .sessions import Sessions
     from .store import Store
     from .workspace import TerminalResult, Workspace
 
@@ -269,8 +269,8 @@ def run_fire(
     """Run one occurrence at most once per occurrence key.
 
     The factory receives only admitted occurrences. It yields the existing
-    workspace or its Toolset, and controls its lifetime. Yield a pair
-    ``(workspace, sessions)`` to explicitly grant terminal delegation.
+    workspace or its Toolset, and controls its lifetime. Yield the result of
+    ``nontainer.adapters.wssessions.scheduled_sessions(helper)`` to grant delegation.
     The helper must use this session's shared call table and run async
     delegates on another thread's event loop.
     """
@@ -393,11 +393,11 @@ def run_fire(
         waking = _recover(store, table, registry, inbox, now=now, exclude=fire.id)
         try:
             with open(session, fire) as opened:
-                ws, custom_inbox, sessions = _workspace(opened, session)
+                ws, custom_inbox, terminal = _workspace(opened, session)
                 if custom_inbox is not None:
                     inbox = custom_inbox
                 result = _execute(
-                    store, ws, registry, table, live, fire, timeout, arm, sessions
+                    store, ws, registry, table, live, fire, timeout, arm, terminal
                 )
         except Exception as error:
             # If landing was already completed, its row is authoritative even
@@ -437,19 +437,19 @@ def run_fire(
 
 def _workspace(
     opened: Any, session: str
-) -> tuple[Workspace, Inbox | None, Sessions | None]:
+) -> tuple[Workspace, Inbox | None, FireTerminal | None]:
     from .inbox import Inbox
-    from .sessions import Sessions
     from .workspace import Workspace
 
-    sessions = None
+    terminal = None
     inbox = None
     workspace = None
     parts = opened if isinstance(opened, tuple) else (opened,)
     for part in parts:
-        if isinstance(part, Sessions):
-            sessions = part
-        elif isinstance(part, Workspace):
+        if isinstance(part, FireTerminal):
+            terminal = part
+            part = terminal.workspace
+        if isinstance(part, Workspace):
             workspace = part
             inbox = getattr(part, "_schedule_inbox", None) or inbox
         elif isinstance(part, Inbox):
@@ -461,20 +461,9 @@ def _workspace(
         raise WorkspaceError(
             f"open() must yield the existing workspace for {session!r}"
         )
-    if sessions is not None:
-        if (
-            workspace.frozen
-            or sessions.workspace is not workspace
-            or not sessions.calls.shared
-        ):
-            raise WorkspaceError(
-                "fire delegation requires the home workspace and store.calls(session)"
-            )
-        if sessions._on_runner_loop():
-            raise WorkspaceError(
-                "run the fire on a worker, outside its delegate event loop"
-            )
-    return workspace, inbox, sessions
+    if terminal is not None and terminal.workspace is not workspace:
+        raise WorkspaceError("the fire terminal must belong to the opened workspace")
+    return workspace, inbox, terminal
 
 
 def _execute(
@@ -486,7 +475,7 @@ def _execute(
     fire: Fire,
     timeout: threading.Event,
     arm: Callable[[float], None],
-    sessions: Sessions | None,
+    terminal: FireTerminal | None,
 ) -> FireResult:
     from .schedule_terminal import delegated_terminal, fire_terminal
 
@@ -546,10 +535,10 @@ def _execute(
             if interrupted is not None:
                 _end(table, live, interrupted)
                 return interrupted
-            if sessions is None:
+            if terminal is None:
                 outcome = fire_terminal(scratch, fire.command)
             else:
-                outcome = delegated_terminal(scratch, execution, sessions, live)
+                outcome = delegated_terminal(scratch, execution, terminal, live)
             if not spec.can_write:
                 outcome = _explain_readonly(outcome)
             result = _interrupted(fire, live, timeout)

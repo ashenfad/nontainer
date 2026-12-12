@@ -9,6 +9,7 @@ import pytest
 
 from nontainer import Answer, Store
 from nontainer.adapters.tools import Toolset
+from nontainer.adapters.wssessions import scheduled_sessions
 from nontainer.schedule_fires import kill_fires, recover_fires, run_fire
 from nontainer.schedule_registry import ScheduleRegistry
 from nontainer.sessions import Sessions
@@ -49,7 +50,7 @@ def fire(ws, sessions=None, **options):
         "home",
         "job",
         registry=ScheduleRegistry(ws.store),
-        open=lambda *_: nullcontext((ws, sessions) if sessions else ws),
+        open=lambda *_: nullcontext(scheduled_sessions(sessions) if sessions else ws),
         manual=True,
         **options,
     )
@@ -367,3 +368,26 @@ def test_same_session_name_on_another_store_is_not_a_grant(home, tmp_path):
             result = fire(home, sessions)
             assert result.state == "failed" and "home store" in result.error
             assert not runner.requests
+
+
+async def test_prepared_grant_checks_loop_on_dispatch(home):
+    class AsyncRunner:
+        async def run(self, session, task, *, budget):
+            return "not reached"
+
+    define(home, "ws-sessions ask check", options="timeout=2s")
+    sessions = helper(home, AsyncRunner())
+    try:
+        grant = await asyncio.to_thread(scheduled_sessions, sessions)
+        result = run_fire(
+            home.store,
+            "home",
+            "job",
+            registry=ScheduleRegistry(home.store),
+            open=lambda *_: nullcontext(grant),
+            manual=True,
+        )
+        assert result.state == "failed" and "event loop" in result.error
+        assert sessions.list() == []
+    finally:
+        await sessions.aclose()

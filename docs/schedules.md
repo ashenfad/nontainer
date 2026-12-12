@@ -55,16 +55,17 @@ The clock offers the latest due occurrence first after downtime. For each recurr
 ### Delegating from a workspace schedule
 
 A host can let a scheduled command spend model calls. To grant that
-permission, yield the workspace **and its shared Sessions helper** as a
-pair. Yielding the ordinary workspace or toolset alone keeps delegation
+permission, yield `scheduled_sessions(delegates)` from the fire opener.
+Yielding the ordinary workspace or toolset alone keeps delegation
 off, including when its interactive tools support `ws-sessions`.
 Previews with `ws-cron run` and published apps never inherit this grant.
 
 For an already open `ws`, keep the helper alive across fires. The host
-controls which occurrences get the pair and what the runner may do.
+controls which occurrences can delegate and what the runner may do.
 
 ```python
 from contextlib import nullcontext
+from nontainer.adapters.wssessions import scheduled_sessions
 from nontainer.sessions import Sessions
 
 calls = store.calls(ws.session)
@@ -73,7 +74,7 @@ delegates = Sessions(ws, runner, calls=calls, inbox=calls.inbox)
 def open_for_fire(session, fire):
     assert session == ws.session  # This example serves one workspace.
     if fire.name == "review":
-        return nullcontext((ws, delegates))
+        return nullcontext(scheduled_sessions(delegates))
     return nullcontext(ws)
 ```
 

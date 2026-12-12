@@ -10,6 +10,7 @@ from threading import Event
 from typing import Any
 
 from ..errors import WorkspaceError
+from ..schedule_terminal import FireTerminal
 from ..sessions import Sessions, run_action
 from ..wsverb import FerrySpec, tag
 
@@ -219,3 +220,26 @@ def terminal_sessions(
         finally:
             del runtime.commands[FERRY.verb]
             del runtime.framework_commands[FERRY.verb]
+
+
+def scheduled_sessions(sessions: Sessions) -> FireTerminal:
+    """Explicitly grant the home session's helper for one scheduled command.
+
+    Return this from the fire opener only for occurrences allowed to spend
+    model calls. The host owns the helper and its workspace.
+    """
+    ws = sessions.workspace
+    if ws.frozen or not sessions.calls.shared:
+        raise WorkspaceError(
+            "fire delegation requires the home workspace and store.calls(session)"
+        )
+
+    def mount(scratch, stopped):
+        # The opener can reuse a grant built on a different thread.
+        if sessions._on_runner_loop():
+            raise WorkspaceError(
+                "run the fire on a worker, outside its delegate event loop"
+            )
+        return terminal_sessions(scratch, sessions, lambda: stopped, False, Event())
+
+    return FireTerminal(ws, sessions.calls, mount)
