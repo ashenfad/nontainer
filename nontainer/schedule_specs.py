@@ -36,6 +36,7 @@ _ISO = re.compile(
 _OPTIONS = {
     "home",
     "since",
+    "until",
     "tz",
     "notify",
     "overlap",
@@ -96,6 +97,11 @@ class ScheduleSpec:
     shortest_gap: float | None
     _cron: _Cron | None = field(repr=False, compare=False)
     _zone: ZoneInfo = field(repr=False, compare=False)
+    until: float | None = None
+
+    def expired(self, now: float) -> bool:
+        """The exclusive upper bound applies to automatic starts only."""
+        return self.until is not None and now >= self.until
 
     @property
     def can_write(self) -> bool:
@@ -111,7 +117,8 @@ class ScheduleSpec:
         """First future calendar time, respecting the start of a recurring schedule."""
         if self.at is None and self.since is not None:
             now = max(now, self.since)
-        return self.next_after(now)
+        due = self.next_after(now)
+        return None if due is not None and self.expired(due) else due
 
     def previous_at(self, instant: float) -> float | None:
         """The last nominal due time at or before a UTC timestamp."""
@@ -508,7 +515,10 @@ def parse_schedule(name: str, contents: str | bytes, session: str) -> ScheduleSp
     )
     when, command = _when_and_command(line)
     at, cron, shortest_gap = None, None, None
+    until = parse_time(options["until"], zone) if "until" in options else None
     if when.startswith("@at "):
+        if until is not None:
+            raise ValueError("until applies only to recurring schedules")
         at = parse_time(when[4:], zone)
     else:
         if "late" in options:
@@ -530,6 +540,7 @@ def parse_schedule(name: str, contents: str | bytes, session: str) -> ScheduleSp
         path=path,
         home=home,
         since=since,
+        until=until,
         when=when,
         command=command,
         tz=tz,

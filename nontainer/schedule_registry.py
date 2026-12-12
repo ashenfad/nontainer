@@ -100,6 +100,8 @@ def _effective_state(
 
     if spec.state == "not enabled here" or delegate:
         return "not enabled here", None
+    if spec.expired(now):
+        return ("running" if spec.name in running else "done"), None
     if _one_shot_settled(spec, calls, now):
         return "done", None
     if spec.paused or paused:

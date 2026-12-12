@@ -230,6 +230,8 @@ def _decision(
         if invalid is not None:
             return result("skipped", f"invalid schedule: {invalid.message}"), False
         return result("gone", "schedule file is gone"), False
+    if not fire.manual and spec.expired(fire.started):
+        return result("skipped", "schedule has expired"), False
     too_early = spec.at is None and spec.since is not None and fire.due < spec.since
     if not fire.manual and (too_early or not spec.matches(fire.due)):
         return result("skipped", "stale schedule time"), False
@@ -275,7 +277,12 @@ def run_fire(
     delegates on another thread's event loop.
     """
     started = time.monotonic()
+    live_clock = now is None
     now = time.time() if now is None else now
+
+    def admission_time() -> float:
+        return time.time() if live_clock else now + (time.monotonic() - started)
+
     head, spec, invalid = _lookup(store, session, name, root=root)
     if head is None:
         return FireResult("gone", error="session is gone", missed=missed)
@@ -397,7 +404,16 @@ def run_fire(
                 if custom_inbox is not None:
                     inbox = custom_inbox
                 result = _execute(
-                    store, ws, registry, table, live, fire, timeout, arm, terminal
+                    store,
+                    ws,
+                    registry,
+                    table,
+                    live,
+                    fire,
+                    timeout,
+                    arm,
+                    terminal,
+                    admission_time,
                 )
         except Exception as error:
             # If landing was already completed, its row is authoritative even
@@ -476,6 +492,7 @@ def _execute(
     timeout: threading.Event,
     arm: Callable[[float], None],
     terminal: FireTerminal | None,
+    admission_time: Callable[[], float],
 ) -> FireResult:
     from .schedule_terminal import delegated_terminal, fire_terminal
 
@@ -535,6 +552,17 @@ def _execute(
             if interrupted is not None:
                 _end(table, live, interrupted)
                 return interrupted
+            # Opening the workspace or preparing the scratch session can
+            # cross the cutoff. Once started, the command keeps its deadline.
+            if not fire.manual and spec.expired(admission_time()):
+                result = FireResult(
+                    "skipped",
+                    base=base,
+                    error="schedule has expired",
+                    missed=fire.missed,
+                )
+                _end(table, live, result)
+                return result
             if terminal is None:
                 outcome = fire_terminal(scratch, fire.command)
             else:

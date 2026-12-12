@@ -16,6 +16,8 @@ ws-cron add --name collect --tz Europe/Berlin '0 8 * * 1-5' 'python collect.py'
 
 Put options first. Quote the time expression and command separately. Single quotes defer variables such as `$CRON_DUE` until the run. Check the next time and zone printed. If held, report the reason.
 
+For a temporary check, add `--until +2h` or `--until 2026-12-24T17:00` to `ws-cron add`. Use `ws-cron next NAME -n 5` to check the times. No automatic run starts at or after the cutoff, even after downtime. Running commands can finish. A finished recurring job stays as `done`. Edit `until=` to extend it or remove the job with `ws-cron rm NAME`.
+
 Finished or expired one-shots show as `done`. The next successful creation with `ws-at` or `ws-cron add` removes those files.
 
 One-shots (even `+20m`) and recurring jobs at least an hour apart can write files and cache by default. A recurring job with a shortest interval under an hour is read-only unless you pass `--writes`. Give each job its own output paths.
