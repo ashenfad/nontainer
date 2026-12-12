@@ -55,6 +55,7 @@
         },
         "status": {
           "enum": [
+            "nothing",
             "answered",
             "declined",
             "capped",
