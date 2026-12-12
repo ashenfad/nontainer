@@ -1,0 +1,110 @@
+{
+  "version": 1,
+  "answer": {
+    "branch": "lead.scout",
+    "ref": "lead.scout@abc",
+    "changed": {
+      "seed": ["notes.md"],
+      "elsewhere": ["draft.txt"]
+    },
+    "artifacts": [["example", "/workspace/plot.png"]],
+    "uncommitted": false,
+    "provenance": {
+      "session": "lead.scout",
+      "commit": "abc",
+      "chain": ["lead@def", "lead.scout@abc"],
+      "started": 1700000000.25,
+      "finished": 1700000002,
+      "model": "scripted"
+    }
+  },
+  "cases": [
+    {
+      "status": "answered",
+      "text": "  héllo\n世界\n\n",
+      "raw": "  héllo\n世界\n\n",
+      "exit": 0
+    },
+    {
+      "status": "answered",
+      "text": "{\"ok\":true}",
+      "raw": "{\"ok\":true}",
+      "exit": 0
+    },
+    {
+      "status": "nothing",
+      "text": "No changes",
+      "raw": "",
+      "exit": 0
+    },
+    {
+      "status": "failed",
+      "text": "Runner error",
+      "raw": "",
+      "exit": 1
+    },
+    {
+      "status": "declined",
+      "text": "Cannot inspect",
+      "raw": "",
+      "exit": 1
+    },
+    {
+      "status": "capped",
+      "text": "Out of turns",
+      "raw": "",
+      "exit": 1
+    },
+    {
+      "status": "killed",
+      "text": "Stopped",
+      "raw": "",
+      "exit": 1
+    },
+    {
+      "status": "lost",
+      "text": "Lease expired",
+      "raw": "",
+      "exit": 1
+    }
+  ],
+  "job": {
+    "name": "lead.scout",
+    "task": "inspect",
+    "status": "running",
+    "ref": null,
+    "started": 1700000000.25,
+    "finished": null,
+    "touched": 1700000000.25,
+    "changed": {
+      "seed": [],
+      "elsewhere": []
+    },
+    "pinned": false,
+    "uncommitted": false,
+    "origin": null,
+    "asks": [
+      {
+        "id": "a1",
+        "task": "also check",
+        "state": "sent",
+        "asked": 1700000001,
+        "run": "r"
+      }
+    ],
+    "call": "t4"
+  },
+  "invalid": [
+    "ask --raw x",
+    "ask --json x",
+    "ask --wait --raw --json x",
+    "ask --wait --raw --raw x",
+    "ask --wait --json --json x",
+    "ask --wait --name --raw scout x",
+    "result --json --raw scout",
+    "list --raw",
+    "list --json --json",
+    "cancel --json scout",
+    "pin --raw scout"
+  ]
+}

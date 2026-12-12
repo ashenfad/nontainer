@@ -135,6 +135,13 @@ same jobs interactively, give the foreground toolset this helper too.
 ws-cron add --name review @hourly 'python collect.py && ws-sessions ask --allow-nothing "Review the new data and report anomalies"'
 ```
 
+When another command needs the reply, use [terminal output formats](sessions.md#terminal-delegation).
+For example, a quiet check sends no note, and a failed delegate fails the pipeline.
+
+```sh
+ws-cron add --name triage @daily 'ws-sessions ask --wait --allow-nothing --raw "Flag new anomalies in report.md" | ws-wake -'
+```
+
 The home session owns the child. A writable fire checkpoints its scratch
 files at the ask so the child sees what `collect.py` wrote. A read-only
 fire uses its selected base. Delegate edits stay on their own branch.

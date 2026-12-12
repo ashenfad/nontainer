@@ -34,6 +34,21 @@ ws-cron ls
 
 Use `ws-cron pause NAME` and `ws-cron resume NAME` to pause or resume. For a schedule marked `not enabled here`, resume enables it in this workspace. Remove a schedule with `ws-cron rm NAME` or cancel a one-shot with `ws-at -r NAME`.
 
+## Checks that need judgment
+
+Use a script for a fixed rule. If scheduled delegation is enabled, use
+`ws-sessions` when the check needs judgment. Skip `--name` on recurring asks.
+
+```sh
+ws-cron add --name review @daily 'ws-sessions ask --wait --allow-nothing --raw "Report new anomalies in report.md" | ws-wake -'
+```
+
+`--raw` pipes just the reply. A quiet check writes nothing and sends no
+note. Use `--json` instead for a script that checks `status` and `text`.
+It includes a quiet reason with status `nothing`, so avoid piping JSON
+directly to `ws-wake`. Only `answered` and `nothing` succeed. An interrupted
+wait can leave the pipe empty and fail. A preview cannot start delegates.
+
 ## Test and troubleshoot
 
 - Test scripts on copies or synthetic inputs with separate output paths and cache keys. Never overwrite a user upload to simulate a change. Stub external writes or use a test endpoint.

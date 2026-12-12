@@ -1,16 +1,52 @@
 """Opt-in terminal delegation. Run lock-sensitive cases in a bounded process."""
 
+import json
 import subprocess
 import sys
 import threading
 from contextlib import nullcontext
+from pathlib import Path
 
 import pytest
 
-from nontainer import Store
+from nontainer import Answer, Job, Store
 from nontainer.adapters.tools import Toolset
+from nontainer.adapters.wssessions import _answer_output, _record
 from nontainer.inbox import Inbox
+from nontainer.protocol import Ask
 from nontainer.sessions import Sessions
+
+VECTORS = json.loads(
+    (
+        Path(__file__).parents[1] / "nontainer/conformance/sessions/output.json"
+    ).read_text(encoding="utf-8")
+)
+
+
+@pytest.mark.parametrize("case", VECTORS["cases"])
+def test_shared_answer_contract(case):
+    expected = dict(VECTORS["answer"], status=case["status"], text=case["text"])
+    native = dict(expected)
+    if case["status"] in ("killed", "lost"):
+        native["status"] = "failed"
+        native["provenance"] = {case["status"]: True, "started": 1700000000.25}
+        expected["provenance"] = native["provenance"]
+    answer = Answer(**native)
+    for waited in (True, False):
+        code, out, err = _answer_output(answer, "raw", waited)
+        assert (code, out, bool(err)) == (case["exit"], case["raw"], bool(case["exit"]))
+        code, out, err = _answer_output(answer, "json", waited)
+        assert (code, json.loads(out), err) == (case["exit"], expected, "")
+        assert _answer_output(answer, "human", waited)[0] == case["exit"]
+
+
+def test_shared_job_contract():
+    expected = VECTORS["job"]
+    job = Job(
+        **{**expected, "asks": tuple(Ask(**a) for a in expected["asks"]), "changed": {}}
+    )
+    assert json.loads(json.dumps(_record(job))) == expected
+
 
 BRIEF = "Review the diff.\nReport conflicts.\n"
 PIPE = r"printf 'Review the diff.\nReport conflicts.\n' | ws-sessions ask --wait -"
@@ -163,6 +199,7 @@ def test_new_delegate_reads_committed_home_and_stdin_without_splitting_call(
     "args",
     [
         "ask",
+        *VECTORS["invalid"],
         "ask a b",
         "ask ''",
         "ask --allow-nothing --allow-nothing x",
@@ -219,6 +256,20 @@ def test_empty_pipe_and_quoted_task_fork_view_pin_and_resume(setup):
         ("lead.reviewer", "-again"),
     ]
     assert not sessions.inbox.pending()
+
+
+def test_interrupted_json_wait_keeps_the_receipt_out_of_stdout(setup):
+    ws, runner, sessions = setup
+    tools = terminal(setup, wait_limit=0.01)
+    runner.gate.clear()
+    try:
+        out = tools.terminal("ws-sessions ask --name job --wait --json work > receipt")
+        assert out.is_error and "stopped waiting" in out.text
+        assert ws.files.read("receipt") == b""
+    finally:
+        runner.gate.set()
+    sessions.close()
+    assert len(sessions.inbox.pending()) == 1
 
 
 @pytest.mark.parametrize("stop", ["kill", "cancel", "turn"])
@@ -383,6 +434,10 @@ def test_guest_oversized_reply_can_be_read_on_the_next_call(tmp_path, mode):
             assert not sessions.inbox.pending()
         assert runner.tasks == [("lead.scout", "review")]
 
+        oversized = tools.terminal("ws-sessions result --json scout > machine")
+        assert oversized.is_error and "oversized output saved" in oversized.text
+        assert ws.files.read("machine") == b""
+
 
 def test_guest_cannot_save_a_reply_can_retry_result(tmp_path, monkeypatch):
     pytest.importorskip("dud")
@@ -445,3 +500,40 @@ def test_unrequested_typed_nothing_is_an_ordinary_answer(setup):
     assert sessions.result(job.name).status == "answered"
     (note,) = sessions.inbox.pending()
     assert "still deliver" in note.text
+
+
+@pytest.mark.parametrize("mode", ["fork", "in_place"])
+def test_output_formats_through_shell(setup, mode):
+    ws, runner, sessions = setup
+    tools = terminal(setup, calls=mode)
+    runner.run = lambda *a, **kw: "  hello\nworld  "
+    assert not tools.terminal(
+        "ws-sessions ask --wait --raw --name scout -- --json | cat > reply"
+    ).is_error
+    assert ws.files.read("reply") == b"  hello\nworld  "
+    assert not tools.terminal(
+        "ws-sessions result scout --json > saved && ws-sessions ls --json > jobs"
+    ).is_error
+    saved = json.loads(ws.files.read("saved"))
+    assert saved["text"] == "  hello\nworld  "
+    assert saved["status"] == "answered"
+    assert saved["branch"] == "lead.scout"
+    assert saved["provenance"]["started"] < 1e11
+    assert json.loads(ws.files.read("jobs"))[0]["name"] == saved["branch"]
+    runner.run = lambda *a, **kw: Answer("No findings", status="nothing")
+    assert not tools.terminal(
+        "ws-sessions ask --wait --json --name quiet --allow-nothing check > saved"
+    ).is_error
+    saved = json.loads(ws.files.read("saved"))
+    assert (saved["status"], saved["text"]) == ("nothing", "No findings")
+    assert not tools.terminal("ws-sessions result --raw quiet > empty").is_error
+    assert ws.files.read("empty") == b""
+    runner.run = lambda *a, **kw: Answer("bad", status="failed")
+    assert tools.terminal(
+        "ws-sessions ask --name bad --wait --json check > failure"
+    ).is_error
+    assert json.loads(ws.files.read("failure"))["status"] == "failed"
+    failure = tools.terminal("ws-sessions result --raw bad > empty")
+    assert failure.is_error and "failed" in failure.text
+    assert ws.files.read("empty") == b""
+    assert not sessions.inbox.pending()
