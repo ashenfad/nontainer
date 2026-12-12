@@ -167,12 +167,24 @@ def test_the_result_verb_takes_back_the_note_of_the_answer_it_returns(helper):
     assert str(new.answer) == "did second"
 
 
+@pytest.mark.parametrize("fail_first_put", [False, True])
 def test_the_result_verb_before_the_note_is_put_keeps_it_from_being_put(
-    helper, monkeypatch
+    helper, monkeypatch, fail_first_put
 ):
     """The verb can read an answer recorded and not yet noted; the
     run's own put that follows adds nothing, so the answer isn't said
     twice."""
+    if fail_first_put:
+        # The collector, rather than the landing worker, reaches the
+        # inbox first and encounters a transient failure.
+        put = helper.inbox.put
+
+        def unavailable_once(*args, **kwargs):
+            monkeypatch.setattr(helper.inbox, "put", put)
+            raise OSError("the inbox is down")
+
+        monkeypatch.setattr(helper.inbox, "put", unavailable_once)
+
     post = Sessions._post
     hooked: list[bool] = []
     collected: list[str] = []
@@ -192,6 +204,7 @@ def test_the_result_verb_before_the_note_is_put_keeps_it_from_being_put(
         assert time.time() < deadline, "the run never put its note"
         time.sleep(0.01)
     assert collected == ["did polish"]
+    helper._reconcile()
     assert helper.inbox.pending() == []
     assert helper._outstanding() == []
 
