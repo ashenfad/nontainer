@@ -127,21 +127,40 @@ There are two places a clock helps. It can start a curator's pass.
 It can also keep something the curator helped build up to date.
 Those jobs have different owners and lifetimes.
 
-**Running a pass today.** The host can use a [scheduled workspace
-command](../schedules.md) in a coordinator session to check for new
-evidence. Give the check a read-only view of the eligible workers'
-heads and the last accepted watermark. If nothing changed, exit
-quietly. Otherwise signal the host, for example with `ws-wake` in
-the coordinator. Keep `wiki` and `lib` under host control.
+**Running a pass today.** A [workspace schedule](../schedules.md)
+can signal the host with `ws-wake`, or the host can grant a coordinator
+[scheduled delegation](../schedules.md#delegating-from-a-workspace-schedule).
+In the [offline example](../../examples/scheduled_curator.py), run
+`uv run python -m examples.scheduled_curator` to advance a real scheduler
+three minutes without waiting. The read-only cron command pipes
+candidate references to the helper.
 
-The host can already start a [maintainer's pass](#the-maintainers-pass)
-from `wiki` with `Sessions.ask(task, inherit="fresh")` and mount the
-changed traces at the commits it selected. Planned
-[scheduled delegation](schedules.md#round-20-workspace-delegation)
-would let a command ask directly. The host still chooses the corpus,
-excludes trials and decides what lands. Advance the watermark only
-after accepting the pass, and only to the commits it actually covered.
-A failed pass leaves the evidence for the next attempt.
+```sh
+pending-traces | ws-sessions ask --allow-nothing -
+```
+
+The host supplies `pending-traces` and grants `scheduled_sessions(helper)`
+for this job. Only changed, granted workers outside the trial set appear
+on stdin, as full `session@commit` references. Empty stdin skips the ask.
+A fresh child of the coordinator mounts those pinned traces and reads new
+runs since each worker's accepted commit. A quiet answer costs one ask
+and delivers no note. A proposal wakes the coordinator for review even
+if the host rejects it.
+
+The host reads the settled answer before ticking again, since the next
+occurrence can retire the child. Only on acceptance does the host commit
+the covered heads and any proposal together in the wiki. Failed and
+rejected passes leave the evidence pending. The child never edits
+`wiki` or `lib`. To start a separate pass from `wiki`, the host can
+still use `Sessions.ask(task, inherit="fresh")`.
+
+This experiment assumes one serial clock, a trusted runner and schedule,
+and linear worker histories with trusted neutral traces. It checks the
+rendered run IDs against the turn commits and stops for review on a
+checkout, merge, missing ancestor or missing run. Selection within a
+store relies on trusted host code. A general agent with cross-session
+`ws-git` access could read beyond that selection. The example exercises
+delivery and acceptance only. It has no model, builder or release gate.
 
 **What a pass might produce.** Suppose several sessions rebuild the
 same document index. The maintainer records the duplication and cites
