@@ -6,8 +6,7 @@ the whole local flag surface that fits a frame: GET pipelines, POST,
 -i/-w, error shapes (unknown flag, external URL, HTTP status), and
 ``-o`` captures including same-script use.
 
-Each test gets a fresh session per rung. Shell features stay within
-both shells (no ``printf`` — termish lacks it).
+Each test gets a fresh session per rung and uses syntax both shells support.
 """
 
 import json

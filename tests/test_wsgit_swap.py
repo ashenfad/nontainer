@@ -29,8 +29,9 @@ def ws():
 
 
 def tree(ws):
-    """Every file and directory under the root, as `find` lists them."""
-    return ws.terminal("find .").stdout.split()
+    """Every file and directory below the root, relative to it."""
+    paths = ws.terminal("find . -mindepth 1").stdout.splitlines()
+    return [path.removeprefix("./") for path in paths]
 
 
 def status(ws):

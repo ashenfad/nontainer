@@ -9,11 +9,12 @@ def test_fire_pipefail_keeps_output_and_control_operators():
         assert fire_terminal(ws, "false | cat").exit_code == 1
         assert fire_terminal(ws, "false | cat || echo handled").stdout == "handled\n"
         result = fire_terminal(ws, "ls /missing 2>&1 | cat")
-        assert result.exit_code and "missing" in result.stdout
+        assert result.exit_code == 2
+        assert "missing" in result.stdout
         assert ws.terminal("false | cat").exit_code == 0
 
 
-def test_pipefail_preserves_injected_status_and_script_arguments():
+def test_pipefail_preserves_rightmost_failure_and_script_arguments():
     from termish import CommandResult
 
     def error(ctx):
@@ -21,7 +22,7 @@ def test_pipefail_preserves_injected_status_and_script_arguments():
         return CommandResult(exit_code=7)
 
     with Store(memory=True) as store, store.open("x", commands={"error": error}) as ws:
-        result = fire_terminal(ws, "error 'two words' | cat")
+        result = fire_terminal(ws, "false | error 'two words' | cat")
         assert result.stdout == "two words"
         assert result.exit_code == 7
 
