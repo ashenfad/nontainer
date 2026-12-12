@@ -1,11 +1,13 @@
 """The normal terminal entry points and their working-tree behavior."""
 
+import re
 from datetime import UTC, datetime
+from importlib.resources import files
 from types import SimpleNamespace
 
 import pytest
 
-from nontainer import Store
+from nontainer import Store, skills
 from nontainer.schedule_fires import FireResult
 from nontainer.schedule_registry import ScheduleRegistry
 from nontainer.wscron import register_wscron
@@ -16,6 +18,30 @@ def scheduled():
     with Store(memory=True) as store, store.open("main", root="/jobs") as ws:
         register_wscron(ws)
         yield ws, store, ScheduleRegistry(store)
+
+
+def test_mounted_scheduling_examples_edit_in_place():
+    mounts = skills.mounts(files("nontainer") / "skills" / "scheduling")
+    with Store(memory=True) as store, store.open("main", mounts=mounts) as ws:
+        register_wscron(ws)
+        guide = ws.files.read("skills/scheduling/SKILL.md").decode()
+        create, edit = re.findall(r"```sh\n(.*?)```", guide, re.S)
+
+        def run(example):
+            for command in example.splitlines():
+                result = ws.terminal(command)
+                assert result.exit_code == 0, result
+            return result.stdout
+
+        run(create)
+        before = ws.files.read("cron/collect.cron")
+        listing = run(edit)
+        assert "30 8 * * 1-5" in listing and "check-ci" in listing
+        assert ws.files.read("cron/collect.cron") == before.replace(
+            b"\n0 8 ", b"\n30 8 "
+        )
+        reminders = run("ws-at -l")
+        assert "check-ci" in reminders and "collect" not in reminders
 
 
 def test_add_and_list_see_working_tree_before_commit(scheduled):
