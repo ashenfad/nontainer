@@ -2751,7 +2751,7 @@ class Sessions:
                 )
             return (
                 ("recorded", said, row.id, carried),
-                {row.id: encode_answer(said)},
+                {row.id: encode_answer(said, full=True)},
                 self._table.trim(rows),
             )
 

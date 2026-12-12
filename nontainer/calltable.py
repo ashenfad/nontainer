@@ -105,7 +105,7 @@ BOUND_RUNS = 8
 #: kept besides.
 KEEP = 100
 
-#: The most of a call's output a table keeps, in characters.
+#: Character budget for ordinary call output and delegate previews.
 MAX_OUTPUT = 256 * 1024
 
 #: The most of a command a call's summary keeps, in characters.
@@ -517,22 +517,28 @@ def _decode_rows(raw: bytes) -> CallRows:
     )
 
 
-def encode_answer(answer: Answer) -> str:
-    """A delegate's answer as its row's output: the whole
-    :class:`~nontainer.Answer`, as JSON, its text cut to keep it within
-    :data:`MAX_OUTPUT`."""
+def encode_answer(answer: Answer, *, full: bool = False) -> str:
+    """Encode a delegate preview, or the lossless body stored outside the rows."""
     from .conformance.codec import dump
 
     text = json.dumps(dump(answer), separators=(",", ":"))
+    if full:
+        return text
     over = len(text) - MAX_OUTPUT
     if over <= 0:
         return text
-    marker = f"\n[... the rest of the answer, {over} characters, was not kept]"
+    marker = f"\n[Preview shortened. Read the full reply with result for {answer.branch or 'the delegate'}.]"
     keep = max(0, len(answer.text) - over - len(marker) - 64)
     cut = replace(answer, text=answer.text[:keep] + marker)
     # Changed paths alone can exceed the budget. Replacing a short
     # reply with a longer truncation marker would lose text and grow it.
     return min(text, json.dumps(dump(cut), separators=(",", ":")), key=len)
+
+
+def _preview(output: str) -> str:
+    if len(output) <= MAX_OUTPUT:
+        return output
+    return encode_answer(decode_answer(output))
 
 
 def decode_answer(text: str) -> Answer:
@@ -1163,7 +1169,8 @@ class CallTable:
         row = self.get(call_id)
         if row.running and row.fire is not None:
             return None  # The output body may contain a draft awaiting land.
-        return self._records.outputs([call_id]).get(call_id)
+        body = self._records.outputs([call_id]).get(call_id)
+        return _preview(body) if row.child and body else body
 
     def children(self) -> dict[str, Child]:
         """Every delegate's child the table records, by name. A read."""
@@ -1888,7 +1895,7 @@ def note_parts(call: Call, output: str | None) -> tuple[str, str, dict[str, Any]
     from .answers import killed_answer, lost_answer, render_answer
 
     if call.state == "done" and output is not None:
-        answer = decode_answer(output)
+        answer = decode_answer(_preview(output))
     elif call.state == "lost":
         answer = lost_answer(call)
     else:

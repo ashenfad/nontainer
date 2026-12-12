@@ -453,3 +453,32 @@ def test_putting_a_job_back_keeps_what_an_unsay_wrote_meanwhile(
         child = table.children()[job.name]
         assert child.unsaid and not child.expired
         assert sessions.list() == []
+
+
+def test_large_answer_reopens_losslessly_with_bounded_notes_then_sweeps(parent, store):
+    from nontainer.calltable import MAX_OUTPUT
+    from nontainer.adapters.tools import Toolset
+
+    text = 'α🙂"quoted"\n' * 40000 + "END\n\n"
+    calls = store.calls(parent.session)
+    with Sessions(
+        parent, Scripted(store, text), inbox=calls.inbox, calls=calls
+    ) as first:
+        job = first.ask("write", name="large")
+        assert heard(first) == [job.name]
+        (note,) = first.inbox.pending()
+        assert "Preview shortened" in note.text and len(note.text) < MAX_OUTPUT
+        assert "END" not in note.answer.text
+        assert len(calls.output(job.call)) <= MAX_OUTPUT
+
+    other = store.calls(parent.session)
+    with Sessions(parent, Scripted(store), inbox=other.inbox, calls=other) as second:
+        assert second.result(job.name).text == text
+        tools = Toolset(parent, sessions=second, sessions_interface="terminal")
+        out = tools.terminal("ws-sessions result --raw large | cat > copy")
+        assert not out.is_error
+        assert parent.files.read("copy") == text.encode()
+        assert not second.inbox.pending()
+        age(second, job.name, 120)
+        assert second.calls.sweep(idle=60, min_age=0) == [job.name]
+        assert not other.records.outputs([job.call])

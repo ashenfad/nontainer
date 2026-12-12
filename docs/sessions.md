@@ -577,8 +577,11 @@ stdout stays empty and the command exits nonzero.
 The complete rendered output is saved under that name in the workspace
 root. Read it in the next terminal call. For example, after
 `ws-sessions result scout > pointer` reports a saved file, use
-`cat "$(cat pointer)"` from the root. The usual call-table limit on
-retained answer text still applies.
+`cat "$(cat pointer)"` from the root. The call table stores the complete answer in the
+run's separate output until it is swept or forgotten. Notes and `ws-ps out`
+can show a shortened preview. Use `ws-sessions result --raw NAME > report`
+to recover the retained text without the terminal display limit. This
+cannot restore text already cut by older writers.
 
 ```sh
 printf 'Review the diff.\nReport conflicts.\n' | ws-sessions ask --wait -
