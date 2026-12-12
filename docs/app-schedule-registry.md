@@ -1,0 +1,80 @@
+# Deployment schedule registry
+
+Use `nontainer.apps.AppScheduleRegistry` to share admission decisions across
+clocks. Choose a stable deployment ID per installation, even if two installations
+serve the same publication version. All clocks need the same kvgit store and
+limits. The registry uses one compare-and-swap document per deployment outside
+session branches and publication commits. Writes serialize within a deployment.
+The host supplies Unix timestamps, discovery, route validation and execution.
+
+## Admit one occurrence
+
+The lifecycle owner calls `bind` on activation and version changes. Repeating
+a binding preserves timing state. A clock takes a snapshot **before** reading
+definitions from that version. This example assumes the host passes a complete
+list from `discover()` and a `validate_route(name)` callback that raises
+`ValueError` for an invalid or missing POST handler.
+
+```python
+from time import time
+from nontainer.apps import AppScheduleRegistry
+
+registry = AppScheduleRegistry(store)
+registry.bind("acme", "v1", now=time())
+
+def claim_daily(discover, validate_route):
+    view = registry.snapshot("acme")
+    if view is None or not view.enabled:
+        return None
+    try:
+        entries = discover(view.version)
+    except Exception as exc:
+        registry.suspend(view, str(exc))
+        return None
+    now = time()
+    fresh = registry.reconcile(view, entries, validate_route=validate_route, now=now)
+    if fresh is None or fresh.discovery_error or "daily" not in fresh.schedules:
+        return None
+    due = fresh.schedules["daily"].previous_at(now)
+    if due is not None:
+        return registry.admit(fresh, "daily", due, now=now)
+```
+
+Only a returned run authorizes a POST. Use its pinned `version`, `route`, `body`,
+`id`, UTC nominal `due` and occurrence key `fire`. Settle it once with
+`registry.finish(run, "ok", now=time())` for a 2xx response. Other outcomes
+are `failed`, `cancelled` and `unknown`, with optional `error=` text.
+An unresolved run stays in `snapshot("acme").running` indefinitely.
+The host owns cancellation and recovery. External writes can outlive a
+handler, so use a business key or `fire` to deduplicate them.
+
+## Discovery and controls
+
+- Supply a complete list. Defaults are 1,000 entries, 1,000,000 bytes total
+  and 64,000 bytes per body, measured as compact ASCII-escaped JSON.
+  A failed read, non-list or exceeded total limit suspends the deployment.
+  Its prior definitions remain inspectable. A successful empty list removes
+  every definition. A stale `reconcile` or `suspend` returns `None` when
+  another discovery or binding change has won. Discard that batch.
+- Each entry requires a workspace-style schedule `id`, a `route` and either
+  `at` (ISO timestamp with explicit offset) or `cron` (workspace grammar,
+  optional IANA `tz`, default UTC). Optional fields are a JSON `body` and
+  `late` duration, default `1h`, maximum `1d`. Unknown fields, bad entries
+  and all occurrences of duplicate IDs appear in `errors` by ID.
+  `ignored` reports unusable IDs by zero-based position.
+- Recurring work starts strictly after first valid discovery. Changing
+  cadence or zone, switching from a one-shot or recreating a removed ID
+  resets that cutoff. Suspension, route and body edits preserve it.
+  A one-shot can already be due on first discovery.
+- Use `set_hold("acme", "daily", "under review")` and release with `None`.
+  Holds survive schedule removal. Disable on unpublish with
+  `bind("acme", "v1", enabled=False, now=time())`. After re-enabling,
+  only occurrences due at or after that time qualify.
+- Admission checks the current generation, controls and latest occurrence
+  atomically. The late window includes its endpoint. Expired occurrences
+  record `missed`, and competing occurrences of a running ID record
+  `overlap`. Repeated claims leave the first decision intact.
+- The newest 50 settled decisions per deployment appear in `history` by
+  default. Compact claims survive through due plus one day. Reconciliation
+  drops older claims, keeping the latest for each present ID so a completed
+  reminder can stay in discovery without generating repeated misses.

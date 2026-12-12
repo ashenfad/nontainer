@@ -1,0 +1,448 @@
+"""Host-owned reconciliation and admission for a deployment's scheduled POSTs."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import re
+from collections.abc import Callable
+from dataclasses import asdict, dataclass
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any, Literal
+
+from .._kvdoc import KvDocument, compact_json
+from ..schedule_specs import (
+    get_zone,
+    parse_duration,
+    previous_cron,
+    schedule_path,
+    validate_cron,
+)
+
+if TYPE_CHECKING:
+    from ..store import Store
+
+_DAY = 86400
+_AT = re.compile(
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}"
+    r"(?::[0-9]{2}(?:[.][0-9]{1,6})?)?(?:Z|[+-][0-9]{2}:[0-5][0-9])"
+)
+_FIELDS = {"id", "at", "cron", "tz", "late", "route", "body"}
+
+
+@dataclass(frozen=True)
+class AppSchedule:
+    id: str
+    route: str
+    body: Any
+    at: float | None
+    cron: str | None
+    tz: str
+    late: int
+    cutoff: float | None
+
+    def previous_at(self, now: float) -> float | None:
+        """Latest occurrence at or before now, respecting recurring activation."""
+        if self.at is not None:
+            return self.at if self.at <= now else None
+        assert self.cron is not None and self.cutoff is not None
+        due = previous_cron(self.cron, get_zone(self.tz), now)
+        return due if due is not None and due > self.cutoff else None
+
+
+@dataclass(frozen=True)
+class AppScheduleRun:
+    deployment: str
+    version: str
+    id: str
+    due: float
+    fire: str
+    route: str
+    body: Any
+    started: float
+
+
+@dataclass(frozen=True)
+class AppScheduleRecord:
+    version: str
+    id: str
+    due: float
+    fire: str
+    state: str
+    started: float | None
+    finished: float
+    error: str | None
+
+
+@dataclass(frozen=True)
+class AppScheduleSnapshot:
+    deployment: str
+    version: str
+    generation: int
+    enabled: bool
+    resumed: float | None
+    discovery_error: str | None
+    schedules: dict[str, AppSchedule]
+    errors: dict[str, str]
+    ignored: dict[int, str]
+    holds: dict[str, str]
+    running: dict[str, AppScheduleRun]
+    history: tuple[AppScheduleRecord, ...]
+
+
+def _snapshot(deployment, state):
+    return AppScheduleSnapshot(
+        deployment,
+        state["version"],
+        state["generation"],
+        state["enabled"],
+        state.get("resumed"),
+        state.get("discovery_error"),
+        {k: AppSchedule(**v) for k, v in state.get("schedules", {}).items()},
+        state.get("errors", {}),
+        {int(k): v for k, v in state.get("ignored", {}).items()},
+        state.get("holds", {}),
+        {k: AppScheduleRun(**v) for k, v in state.get("running", {}).items()},
+        tuple(AppScheduleRecord(**v) for v in state.get("history", [])),
+    )
+
+
+def _check_id(name):
+    if not isinstance(name, str):
+        raise ValueError("missing or invalid schedule id")
+    schedule_path(name)  # same ID grammar as workspace schedules
+
+
+def _entry(row, validate_route, max_body_bytes):
+    # A decoded NaN or lone surrogate must not reach the POST or poison peers.
+    json.dumps(row, allow_nan=False, ensure_ascii=False).encode("utf-8")
+    unknown = row.keys() - _FIELDS
+    if unknown:
+        raise ValueError(f"unknown fields: {', '.join(sorted(unknown))}")
+    if ("at" in row) == ("cron" in row):
+        raise ValueError("specify exactly one of at or cron")
+    for key in ("route", "at", "cron", "tz", "late"):
+        if key in row and not isinstance(row[key], str):
+            raise ValueError(f"{key} must be a string")
+    if not row.get("route"):
+        raise ValueError("missing route")
+    late = parse_duration(row.get("late", "1h"))
+    if late > _DAY:
+        raise ValueError("late cannot exceed 1d")
+    zone = row.get("tz", "UTC")
+    if "at" in row:
+        if "tz" in row or not _AT.fullmatch(row["at"]):
+            raise ValueError("at requires an explicit UTC offset and no tz")
+        at = datetime.fromisoformat(row["at"]).astimezone(UTC).timestamp()
+    else:
+        at = None
+        try:
+            get_zone(zone)
+        except OSError as exc:
+            raise ValueError("invalid time zone") from exc
+        validate_cron(row["cron"], require_occurrence=True)
+    body = row.get("body")
+    if "body" in row and len(compact_json(body)) > max_body_bytes:
+        raise ValueError("body exceeds byte limit")
+    # Ensure deeply nested bodies can be embedded in the registry document.
+    if body is not None:
+        compact_json({"schedules": {row["id"]: {"body": body}}})
+    validate_route(row["route"])
+    return AppSchedule(
+        row["id"], row["route"], body, at, row.get("cron"), zone, late, None
+    )
+
+
+def _validate(entries, validate_route, max_body_bytes):
+    positions = {}
+    schedules, errors, ignored = {}, {}, {}
+    for index, row in enumerate(entries):
+        name = row.get("id") if isinstance(row, dict) else None
+        try:
+            _check_id(name)
+        except ValueError as exc:
+            ignored[index] = str(exc)
+            continue
+        positions.setdefault(name, []).append(index)
+    for name, indices in positions.items():
+        if len(indices) > 1:
+            errors[name] = f"duplicate id at indices {indices}"
+            continue
+        try:
+            schedules[name] = _entry(
+                entries[indices[0]], validate_route, max_body_bytes
+            )
+        except (ValueError, OverflowError, RecursionError) as exc:
+            errors[name] = str(exc)
+    return schedules, errors, ignored
+
+
+class AppScheduleRegistry:
+    """One CAS document per deployment, independent of sessions and publications.
+
+    All times are Unix seconds. Take a snapshot *before* discovery. Reconcile
+    or suspend returns None if another read or binding change won the race.
+    """
+
+    def __init__(
+        self,
+        store: Store,
+        *,
+        history: int = 50,
+        max_entries: int = 1000,
+        max_bytes: int = 1_000_000,
+        max_body_bytes: int = 64_000,
+    ):
+        if min(history, max_entries, max_bytes, max_body_bytes) < 1:
+            raise ValueError("history and limits must be positive")
+        self.store = store
+        self.history = history
+        self.max_entries = max_entries
+        self.max_bytes = max_bytes
+        self.max_body_bytes = max_body_bytes
+
+    def _doc(self, deployment):
+        if not isinstance(deployment, str) or not deployment:
+            raise ValueError("expected a nonempty deployment ID")
+        return KvDocument(
+            self.store.repo.store,
+            f"@nontainer/app-schedules/{deployment}/",
+            body_dir="bodies/",
+            empty=dict,
+            encode=compact_json,
+            decode=json.loads,
+            dump=compact_json,
+            load=json.loads,
+            what="app schedule registry",
+        )
+
+    def snapshot(self, deployment: str) -> AppScheduleSnapshot | None:
+        state = self._doc(deployment).state()
+        return _snapshot(deployment, state) if state else None
+
+    def bind(
+        self, deployment: str, version: str, *, now: float, enabled: bool = True
+    ) -> AppScheduleSnapshot:
+        """Set the active version. Disable on unpublish. Rebinding is idempotent."""
+        if not isinstance(version, str) or not version or not math.isfinite(now):
+            raise ValueError("expected a version and finite timestamp")
+
+        def change(state, read):
+            if state.get("version") != version or state["enabled"] != enabled:
+                if enabled and state.get("enabled") is False:
+                    state["resumed"] = now
+                state.update(
+                    version=version,
+                    enabled=enabled,
+                    generation=state.get("generation", 0) + 1,
+                    discovery_error="awaiting discovery",
+                )
+            return _snapshot(deployment, state), {}, set()
+
+        return self._doc(deployment).change(change)
+
+    def set_hold(self, deployment: str, id: str, reason: str | None) -> None:
+        """Hold an ID across version changes and removals. None releases it."""
+        _check_id(id)
+        if reason is not None and (not isinstance(reason, str) or not reason.strip()):
+            raise ValueError("expected a nonempty hold reason or None")
+
+        def change(state, read):
+            if not state:
+                raise ValueError("unknown deployment")
+            holds = state.setdefault("holds", {})
+            if reason:
+                holds[id] = reason
+            else:
+                holds.pop(id, None)
+            return None, {}, set()
+
+        self._doc(deployment).change(change)
+
+    def _publish(self, view, edit):
+        def change(state, read):
+            if (
+                state.get("generation") != view.generation
+                or state["version"] != view.version
+                or not state["enabled"]
+            ):
+                return None, {}, set()
+            edit(state)
+            state["generation"] += 1
+            return _snapshot(view.deployment, state), {}, set()
+
+        return self._doc(view.deployment).change(change)
+
+    def suspend(
+        self, view: AppScheduleSnapshot, error: str
+    ) -> AppScheduleSnapshot | None:
+        """Report a failed read. Keep the last complete view for inspection."""
+        return self._publish(
+            view,
+            lambda state: state.update(discovery_error=error or "discovery failed"),
+        )
+
+    def reconcile(
+        self,
+        view: AppScheduleSnapshot,
+        entries: object,
+        *,
+        validate_route: Callable[[str], None],
+        now: float,
+    ) -> AppScheduleSnapshot | None:
+        """Apply one complete JSON list. The route validator raises ValueError."""
+        if not math.isfinite(now):
+            raise ValueError("expected finite timestamp")
+        if not isinstance(entries, list) or len(entries) > self.max_entries:
+            return self.suspend(view, "expected a list within the entry limit")
+        try:
+            raw = compact_json(entries)
+            if len(raw) > self.max_bytes:
+                return self.suspend(view, "discovery exceeds byte limit")
+            rows = json.loads(raw)
+        except (TypeError, ValueError, RecursionError):
+            return self.suspend(view, "expected JSON entries")
+        try:
+            valid, errors, ignored = _validate(
+                rows, validate_route, self.max_body_bytes
+            )
+        except Exception as exc:
+            # Only a validator's ValueError denotes a bad route. An unavailable
+            # validator cannot vouch for any of the returned definitions.
+            return self.suspend(view, f"schedule validation failed: {exc}")
+
+        def edit(state):
+            # Only invalid IDs retain old cadence metadata. Missing IDs lose it.
+            old = state.get("cadences", {})
+            cadences = {key: old[key] for key in errors if key in old}
+            schedules = {}
+            for name, spec in valid.items():
+                row = vars(spec).copy()
+                if spec.cron is not None:
+                    previous = old.get(name)
+                    cadence = [spec.cron, spec.tz]
+                    cutoff = (
+                        previous[2] if previous and previous[:2] == cadence else now
+                    )
+                    cadences[name] = [*cadence, cutoff]
+                    row["cutoff"] = cutoff
+                schedules[name] = row
+            state.update(
+                schedules=schedules,
+                cadences=cadences,
+                errors=errors,
+                ignored=ignored,
+                discovery_error=None,
+            )
+            # Keep the latest decision for a long-lived one-shot or sparse cron
+            # so it cannot turn into a new miss after its late window closes.
+            claims = state.get("claims", {})
+            for name, dues in list(claims.items()):
+                keep = max(dues) if name in schedules or name in errors else None
+                claims[name] = [due for due in dues if due == keep or due + _DAY >= now]
+                if len(claims[name]) < len(dues):
+                    # A slow clock cannot reopen a window after another clock
+                    # has already reclaimed its deduplication evidence.
+                    state["pruned"] = max(now, state.get("pruned", now))
+                if not claims[name]:
+                    del claims[name]
+
+        return self._publish(view, edit)
+
+    def _record(self, state, record):
+        state.setdefault("claims", {}).setdefault(record.id, []).append(record.due)
+        history = state.setdefault("history", [])
+        history.insert(0, asdict(record))
+        del history[self.history :]
+
+    def admit(
+        self, view: AppScheduleSnapshot, id: str, due: float, *, now: float
+    ) -> AppScheduleRun | None:
+        """Return the pinned POST to the winner only. Record misses and overlaps."""
+        if not math.isfinite(now) or not math.isfinite(due):
+            raise ValueError("expected finite timestamps")
+
+        def change(state, read):
+            if (
+                state.get("generation") != view.generation
+                or state["version"] != view.version
+                or not state["enabled"]
+                or state["discovery_error"]
+                or id in state.get("holds", {})
+                or id not in state["schedules"]
+                or due < state.get("resumed", -math.inf)
+                or due in state.get("claims", {}).get(id, [])
+            ):
+                return None, {}, set()
+            spec = AppSchedule(**state["schedules"][id])
+            nominal = spec.previous_at(now)
+            if nominal != due or (
+                now <= due + spec.late and due + _DAY < state.get("pruned", -math.inf)
+            ):
+                return None, {}, set()
+            fire = hashlib.sha256(
+                compact_json([view.deployment, id, nominal])
+            ).hexdigest()
+            running = state.setdefault("running", {})
+            if now > due + spec.late or id in running:
+                if id in running and running[id]["due"] == due:
+                    return None, {}, set()
+                outcome = "missed" if now > due + spec.late else "overlap"
+                self._record(
+                    state,
+                    AppScheduleRecord(
+                        state["version"], id, due, fire, outcome, None, now, None
+                    ),
+                )
+                return None, {}, set()
+            run = AppScheduleRun(
+                view.deployment,
+                state["version"],
+                id,
+                nominal,
+                fire,
+                spec.route,
+                spec.body,
+                now,
+            )
+            running[id] = vars(run).copy()
+            return run, {}, set()
+
+        return self._doc(view.deployment).change(change)
+
+    def finish(
+        self,
+        run: AppScheduleRun,
+        outcome: Literal["ok", "failed", "cancelled", "unknown"],
+        *,
+        now: float,
+        error: str | None = None,
+    ) -> bool:
+        """Settle a running occurrence once, even after disable or rollback."""
+        if outcome not in ("ok", "failed", "cancelled", "unknown") or not math.isfinite(
+            now
+        ):
+            raise ValueError("invalid outcome or timestamp")
+
+        def change(state, read):
+            running = state.get("running", {})
+            if run.id not in running or running[run.id]["fire"] != run.fire:
+                return False, {}, set()
+            active = AppScheduleRun(**running.pop(run.id))
+            self._record(
+                state,
+                AppScheduleRecord(
+                    active.version,
+                    active.id,
+                    active.due,
+                    active.fire,
+                    outcome,
+                    active.started,
+                    now,
+                    error,
+                ),
+            )
+            return True, {}, set()
+
+        return self._doc(run.deployment).change(change)

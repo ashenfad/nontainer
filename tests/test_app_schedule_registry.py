@@ -1,0 +1,312 @@
+"""The host's reconciliation and admission boundary. No worker or clock."""
+
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+
+import pytest
+
+from nontainer import Store
+from nontainer.apps import AppScheduleRegistry
+
+NOW = 1_735_689_600  # 2025-01-01 00:00 UTC
+DAY = 86400
+ONCE = dict(id="a", at="2024-12-31T16:00:00-08:00", route="_post")
+REPEAT = dict(id="a", cron="* * * * *", route="_post")
+
+
+def validate(route):
+    if route not in ("_post", "refresh"):
+        raise ValueError("unknown route")
+
+
+def refresh(registry, view, entries, now=NOW):
+    return registry.reconcile(view, entries, now=now, validate_route=validate)
+
+
+@pytest.fixture
+def registry():
+    with Store(memory=True) as store:
+        yield AppScheduleRegistry(store, history=1)
+
+
+def test_complete_read_isolates_bad_rows_and_rejects_all_duplicates(registry):
+    view = registry.bind("app", "v1", now=NOW)
+    view = refresh(registry, view, [ONCE, dict(ONCE, id="b"), dict(ONCE, id="gone")])
+    view = refresh(
+        registry,
+        view,
+        [
+            ONCE,
+            None,
+            dict(ONCE, id="b", route="missing"),
+            dict(ONCE, id=[]),
+            dict(ONCE, at="bad"),
+            dict(ONCE, id="ok"),
+            ONCE,
+            {},
+        ],
+    )
+    assert view.ignored.keys() == {1, 3, 7}
+    assert "[0, 4, 6]" in view.errors["a"]
+    assert view.errors["b"] == "unknown route"
+    assert view.schedules.keys() == {"ok"}
+    for name in ("a", "b", "gone"):
+        assert registry.admit(view, name, NOW, now=NOW) is None
+    assert registry.admit(view, "ok", NOW, now=NOW)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"at": "2025-01-01T00:00:00"},
+        {"at": "not a date"},
+        {"at": 0},
+        {"at": "2025-01-01T00:00Z", "tz": "UTC"},
+        {"cron": "@daily", "at": ONCE["at"]},
+        {"cron": "bad"},
+        {"cron": "0 0 31 2 *"},
+        {"cron": "@daily", "tz": "Missing/Zone"},
+        {"cron": "@daily", "tz": []},
+        {"cron": "@daily", "late": True},
+        {"cron": "@daily", "late": "1d1s"},
+        {"cron": "@daily", "timeout": "5m"},
+        {"cron": "@daily", "body": "x" * 64001},
+        {"route": 42, "cron": "@daily"},
+        {},
+    ],
+)
+def test_invalid_entry_never_uses_old_definition(registry, bad):
+    view = refresh(registry, registry.bind("app", "v1", now=NOW), [ONCE])
+    view = refresh(
+        registry, view, [{"id": "a", "route": "_post", **bad}, dict(ONCE, id="b")]
+    )
+    assert view.errors.keys() == {"a"}
+    assert view.schedules.keys() == {"b"}
+    assert registry.admit(view, "a", NOW, now=NOW) is None
+
+
+@pytest.mark.parametrize(
+    "entries", [{"error": "bad"}, [ONCE] * 3, [dict(ONCE, body="x" * 200)]]
+)
+def test_incomplete_discovery_suspends_everything_before_validation(registry, entries):
+    reg = AppScheduleRegistry(registry.store, max_entries=2, max_bytes=200)
+    view = refresh(reg, reg.bind("app", "v1", now=NOW), [ONCE])
+    failed = reg.reconcile(
+        view, entries, validate_route=lambda _: pytest.fail("partial read"), now=NOW
+    )
+    assert failed.discovery_error and failed.schedules == view.schedules
+    assert reg.admit(view, "a", NOW, now=NOW) is None
+    assert reg.admit(failed, "a", NOW, now=NOW) is None
+    assert reg.suspend(view, "stale") is None
+    failed = reg.suspend(failed, "timeout")
+    assert failed.discovery_error == "timeout"
+    recovered = refresh(reg, failed, [ONCE])
+    assert not recovered.discovery_error
+    assert reg.admit(recovered, "a", NOW, now=NOW)
+
+
+def test_cutoffs_survive_suspension_restart_and_route_edits(tmp_path):
+    with Store(tmp_path) as store:
+        reg = AppScheduleRegistry(store)
+        view = refresh(reg, reg.bind("app", "v1", now=NOW), [REPEAT])
+        assert reg.admit(view, "a", NOW, now=NOW) is None
+        view = refresh(reg, view, [dict(REPEAT, cron="bad")])
+        reg.suspend(view, "timed out")
+    with Store(tmp_path) as store:
+        reg = AppScheduleRegistry(store)
+        view = reg.bind("app", "v2", now=NOW + 120)
+        row = dict(REPEAT, route="refresh", body={"data": [1]}, late="1d", tz="UTC")
+        view = refresh(reg, view, [row], NOW + 120)
+        assert view.schedules["a"].cutoff == NOW
+        row["body"]["data"].append(2)
+        view.schedules["a"].body["data"].append(3)
+        assert reg.admit(view, "a", NOW + 60, now=NOW + 120) is None
+        run = reg.admit(view, "a", NOW + 120, now=NOW + 120)
+        assert run.route == "refresh" and run.body == {"data": [1]}
+        run.body["data"].append(4)
+        assert reg.snapshot("app").running["a"].body == {"data": [1]}
+        assert reg.finish(run, "failed", now=NOW + 125, error="500")
+        assert not reg.finish(run, "ok", now=NOW + 125)
+        assert reg.snapshot("app").history[0].error == "500"
+
+
+def test_changed_cadence_zone_rollback_and_recreation_reset_cutoff(registry):
+    view = registry.bind("app", "v1", now=NOW)
+    for step, row in enumerate(
+        (
+            REPEAT,
+            dict(REPEAT, tz="America/Denver"),
+            dict(REPEAT, cron="@daily"),
+            REPEAT,
+            ONCE,
+            REPEAT,
+            None,
+            REPEAT,
+        )
+    ):
+        now = NOW + step * 60
+        if step == 3:
+            view = registry.bind("app", "v2", now=now)
+            view = registry.bind("app", "v1", now=now)
+        view = refresh(registry, view, [row] if row else [], now)
+        if row and "cron" in row:
+            assert view.schedules["a"].cutoff == now
+            assert registry.admit(view, "a", now, now=now) is None
+
+
+def test_binding_and_hold_are_checked_at_admission(registry):
+    view = refresh(registry, registry.bind("app", "v1", now=NOW), [ONCE])
+    registry.set_hold("app", "a", "operator review")
+    assert registry.admit(view, "a", NOW, now=NOW) is None
+    registry.bind("app", "v2", now=NOW)
+    rollback = registry.bind("app", "v1", now=NOW)
+    assert refresh(registry, view, []) is None
+    assert registry.admit(rollback, "a", NOW, now=NOW) is None
+    rollback = refresh(registry, rollback, [ONCE])
+    assert rollback.holds["a"] == "operator review"
+    registry.set_hold("app", "a", None)
+    assert registry.admit(view, "a", NOW, now=NOW) is None
+    registry.bind("app", "v1", now=NOW, enabled=False)
+    assert registry.admit(rollback, "a", NOW, now=NOW) is None
+    registry.bind("app", "v1", now=NOW + 60)
+    resumed = registry.bind("app", "v1", now=NOW + 61)
+    resumed = refresh(
+        registry, resumed, [ONCE, dict(ONCE, id="b", at="2025-01-01T00:01Z")], NOW + 61
+    )
+    assert registry.admit(resumed, "a", NOW, now=NOW + 61) is None
+    assert registry.admit(resumed, "b", NOW + 60, now=NOW + 61)
+
+
+@pytest.mark.parametrize("delta", [0, 60])
+def test_two_clocks_race_same_read(tmp_path, monkeypatch, delta):
+    with Store(tmp_path) as first, Store(tmp_path) as second:
+        clocks = [AppScheduleRegistry(store) for store in (first, second)]
+        view = refresh(clocks[0], clocks[0].bind("app", "v1", now=NOW), [REPEAT])
+        barrier = Barrier(2)
+
+        def race(reg, due):
+            kv = reg.store.repo.store
+            cas = kv.cas_many
+
+            def together(*args):
+                monkeypatch.setattr(kv, "cas_many", cas)
+                barrier.wait(timeout=5)
+                return cas(*args)
+
+            monkeypatch.setattr(kv, "cas_many", together)
+            return reg.admit(view, "a", due, now=due)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            runs = list(pool.map(race, clocks, [NOW + 60, NOW + 60 + delta]))
+        (winner,) = [run for run in runs if run]
+        state = clocks[0].snapshot("app")
+        assert state.running == {"a": winner}
+        assert [r.state for r in state.history] == (["overlap"] if delta else [])
+        assert clocks[1].finish(winner, "ok", now=NOW + 121)
+        for due in (NOW + 60, NOW + 60 + delta):
+            assert clocks[0].admit(view, "a", due, now=due) is None
+        assert clocks[1].snapshot("app").history[0].state == "ok"
+
+
+def test_claim_outlives_history_removal_window_extension_and_rollback(registry):
+    first = registry.bind("app", "v1", now=NOW)
+    first = refresh(registry, first, [dict(ONCE, late="1m"), dict(ONCE, id="b")])
+    run = registry.admit(first, "a", NOW, now=NOW + 60)
+    assert registry.finish(run, "ok", now=NOW + 70)
+    assert registry.admit(first, "b", NOW, now=NOW + 3601) is None
+    empty = refresh(
+        registry, registry.bind("app", "v2", now=NOW + 3601), [], NOW + 3601
+    )
+    assert [r.state for r in empty.history] == ["missed"]
+    first = registry.bind("app", "v1", now=NOW + DAY)
+    first = refresh(
+        registry,
+        first,
+        [dict(ONCE, late="1d"), dict(ONCE, id="b", late="1d")],
+        NOW + DAY,
+    )
+    assert registry.admit(first, "a", NOW, now=NOW + DAY) is None
+    assert registry.admit(first, "b", NOW, now=NOW + DAY) is None
+    assert registry.snapshot("app").history == empty.history
+    other = refresh(
+        registry,
+        registry.bind("other", "v1", now=NOW + DAY),
+        [dict(ONCE, late="1d")],
+        NOW + DAY,
+    )
+    assert registry.admit(other, "a", NOW, now=NOW + DAY).fire != run.fire
+
+
+def test_running_survives_claim_retention_and_unpublish(registry):
+    view = refresh(registry, registry.bind("app", "v1", now=NOW), [REPEAT])
+    run = registry.admit(view, "a", NOW + 60, now=NOW + 60)
+    later = NOW + 2 * DAY
+    view = refresh(registry, view, [REPEAT], later)
+    assert registry.admit(view, "a", later, now=later) is None
+    disabled = registry.bind("app", "v1", enabled=False, now=later)
+    assert disabled.running == {"a": run}
+    assert disabled.history[0].state == "overlap"
+    assert registry.finish(run, "unknown", now=later)
+    assert registry.snapshot("app").history[0].state == "unknown"
+
+
+def test_validation_failure_closes_admission_and_retains_previous_view(registry):
+    def unavailable(route):
+        raise RuntimeError("mount unavailable")
+
+    view = refresh(registry, registry.bind("app", "v1", now=NOW), [ONCE])
+    failed = registry.reconcile(view, [ONCE], now=NOW, validate_route=unavailable)
+    assert "mount unavailable" in failed.discovery_error
+    assert failed.schedules == view.schedules
+    assert registry.admit(failed, "a", NOW, now=NOW) is None
+
+
+def test_pruning_never_reopens_a_window_for_a_slow_clock(registry):
+    view = refresh(registry, registry.bind("app", "v1", now=NOW), [ONCE])
+    run = registry.admit(view, "a", NOW, now=NOW)
+    registry.finish(run, "ok", now=NOW)
+    view = refresh(registry, view, [], NOW + DAY + 1)
+    assert not registry._doc("app").state()["claims"]
+    view = refresh(registry, view, [ONCE], NOW)
+    assert registry.admit(view, "a", NOW, now=NOW) is None
+
+
+def test_hold_landing_between_read_and_claim_prevents_admission(registry, monkeypatch):
+    view = refresh(registry, registry.bind("app", "v1", now=NOW), [ONCE])
+    kv = registry.store.repo.store
+    cas = kv.cas_many
+
+    def hold_first(*args):
+        monkeypatch.setattr(kv, "cas_many", cas)
+        registry.set_hold("app", "a", "review")
+        return cas(*args)
+
+    monkeypatch.setattr(kv, "cas_many", hold_first)
+    assert registry.admit(view, "a", NOW, now=NOW) is None
+    assert not registry.snapshot("app").running
+
+
+def test_bad_json_values_do_not_hide_duplicates_or_suspend_valid_peers(registry):
+    view = registry.bind("app", "v1", now=NOW)
+    rows = [
+        ONCE,
+        dict(ONCE, body=float("nan")),
+        dict(ONCE, id="b", body={"nested": float("inf")}),
+        dict(ONCE, id="c", body="\ud800"),
+        dict(ONCE, id="d", body={"message": "九時です"}),
+    ]
+    view = refresh(registry, view, rows)
+    assert view.errors.keys() == {"a", "b", "c"}
+    assert "[0, 1]" in view.errors["a"]
+    assert registry.admit(view, "d", NOW, now=NOW).body == rows[-1]["body"]
+
+
+@pytest.mark.parametrize(
+    ("name", "reason"), [("", "held"), (None, "held"), ("a", ""), ("a", False)]
+)
+def test_bad_holds_cannot_release_existing_holds(registry, name, reason):
+    registry.bind("app", "v1", now=NOW)
+    registry.set_hold("app", "a", "review")
+    with pytest.raises(ValueError):
+        registry.set_hold("app", name, reason)
+    assert registry.snapshot("app").holds == {"a": "review"}

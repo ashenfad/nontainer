@@ -36,6 +36,7 @@ from .dispatch import (
     request,
 )
 from .driver import AppDriver, DriveReport, DriveSpec
+from .schedules import AppScheduleRegistry
 from .testapp import (
     ActionResult,
     Capture,
@@ -56,6 +57,7 @@ def __getattr__(name):
 
 __all__ = [
     "AppRuntime",
+    "AppScheduleRegistry",
     "app_runtime",
     "AppsConfig",
     "DEFAULT_SCRIPT_HOSTS",
