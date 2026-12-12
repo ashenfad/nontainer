@@ -5,6 +5,7 @@ from __future__ import annotations
 import posixpath
 import re
 import shlex
+from collections.abc import Iterator
 from math import ceil
 from time import time
 from typing import TYPE_CHECKING, Any
@@ -35,6 +36,7 @@ _CRON_HELP = """\
 usage: ws-cron add [options] 'WHEN' 'COMMAND'
        ws-cron add [options] --every 5m 'COMMAND'
        ws-cron ls
+       ws-cron next NAME [-n N]
        ws-cron log NAME [-n N] [--failed]
        ws-cron run NAME
        ws-cron pause NAME | resume NAME | rm NAME
@@ -44,8 +46,13 @@ like @hourly or @daily. Quote WHEN and the command separately, using
 single quotes so variables like $CRON_DUE expand at fire time.
 Options: --name NAME --tz ZONE --notify fail|none --overlap skip
          --timeout DURATION --writes
-Schedules closer than an hour apart have a read-only workspace unless
-you pass --writes. To leave a reminder, use ws-at +20m 'ws-wake "check CI"'.
+Schedules can write files by default. Those less than an hour apart
+are read-only unless you pass --writes.
+ws-cron ls lists all schedules. ws-at -l lists only one-shots.
+ws-cron next previews calendar times without running the command (default
+3, range 1 to 100), even for paused, held or copied schedules.
+The next successful ws-cron add or ws-at removes settled one-shot files.
+To leave a reminder, use ws-at +20m 'ws-wake "check CI"'.
 Use ws-cron run NAME to test with the fire's environment and pipefail.
 The test uses a disposable workspace and discards its ws-wake notes.
 """
@@ -57,7 +64,10 @@ usage: ws-at [options] TIME 'COMMAND'
 Use a time like 2026-12-11T09:00 or a relative delay like +20m.
 Options: --name NAME --tz ZONE --notify fail|none --overlap skip
          --timeout DURATION --writes --late DURATION
-A one-shot accepts a missed fire for one hour by default, up to one day.
+One-shots can write files by default. They accept a missed fire for one
+hour by default, up to one day. ws-at -l lists only one-shots, while
+ws-cron ls lists all schedules. Use ws-cron next NAME to preview a time.
+The next successful ws-at or ws-cron add removes settled one-shot files.
 """
 _COMMON_OPTIONS = {"name", "tz", "notify", "overlap", "timeout"}
 _DEFAULT_LOG_LIMIT = 20
@@ -145,6 +155,8 @@ class _ScheduleCommand:
         if sub in ("ls", "list"):
             _no_args(sub, args)
             ctx.stdout.write(self._listing())
+        elif sub == "next":
+            ctx.stdout.write(self._next(args))
         elif sub == "log":
             ctx.stdout.write(self._log(args))
         elif sub == "run":
@@ -309,15 +321,10 @@ class _ScheduleCommand:
         mode = "may write files" if spec.can_write else "read-only files"
         lines = [f"{spec.name} — {spec.path}", f"{spec.when} ({spec.tz}) — {mode}"]
         zone = get_zone(spec.tz)
-        cursor = self.now
-        for _ in range(3):
-            due = spec.next_after(cursor)
-            if due is None:
-                break
+        for due in _preview(spec, spec.next_nominal(self.now), 3):
             lines.append(
                 f"  {format_time(due, zone)} (in {format_duration(ceil(due - self.now))})"
             )
-            cursor = due
         if hold:
             lines.append(f"held: {hold}")
         return "\n".join(lines) + "\n"
@@ -361,9 +368,15 @@ class _ScheduleCommand:
         output = f"{label} {spec.path}\n"
         return output + (f"held: {hold}\n" if hold else "")
 
-    def _listing(self, *, one_shots: bool = False) -> str:
-        specs, errors = self._working()
-        rows = []
+    def _states(
+        self, specs: dict[str, ScheduleSpec], *, preview: bool = False
+    ) -> dict[str, tuple[str, float | None]]:
+        from .schedule_registry import (
+            ScheduleRegistry,
+            _effective_state,
+            _running_names,
+        )
+
         store = self.ws.store
         commit, committed, _ = store.schedules(self.home, root=self.ws.root)
         reconciled = self.registry.reconciled(self.home)
@@ -378,22 +391,75 @@ class _ScheduleCommand:
                 indexed = {}
         else:
             indexed = {}
+        calls = store.calls(self.home).records.rows()
+        running = _running_names(calls)
+        delegate = ScheduleRegistry(store).is_delegate(self.home)
+        paused = self.registry.paused(self.home)
+        states = {}
+        for name, spec in specs.items():
+            hold = self.registry.hold(self.home, name, spec.revision)
+            state, due = _effective_state(
+                spec,
+                calls,
+                self.now,
+                delegate=delegate,
+                paused=paused,
+                held=hold is not None,
+                running=running,
+            )
+            if preview and state in {"paused", "held", "not enabled here"}:
+                due = spec.next_nominal(self.now)
+            label: str = state
+            if state in {"paused", "held"} and (hold or paused):
+                reason = (
+                    hold.reason if hold else "schedules are paused for this session"
+                )
+                label = f"paused (held: {reason})" if spec.paused else f"held: {reason}"
+            elif state in {"active", "running"}:
+                if name not in committed or committed[name].revision != spec.revision:
+                    label = "takes effect when this call ends"
+                elif name not in indexed or indexed[name].revision != spec.revision:
+                    label = "syncing"
+            states[name] = label, due
+        return states
+
+    def _next(self, args: list[str]) -> str:
+        if not args:
+            raise _Usage("next takes a schedule name")
+        name, *options = args
+        limit = 3
+        if options:
+            if len(options) != 2 or options[0] != "-n":
+                raise _Usage("expected ws-cron next NAME [-n N]")
+            digits = options[1].lstrip("0")
+            if not re.fullmatch(r"[0-9]{1,3}", digits) or int(digits) > 100:
+                raise _Usage("-n needs a number from 1 to 100")
+            limit = int(digits)
+        spec = self._spec(name)
+        state, first = self._states({name: spec}, preview=True)[name]
+        zone = get_zone(spec.tz)
+        times = []
+        if first is not None and first > self.now:
+            times = [format_time(due, zone) for due in _preview(spec, first, limit)]
+        return f"{name}  {spec.tz}  {state}\n" + ("\n".join(times) or "-") + "\n"
+
+    def _listing(self, *, one_shots: bool = False) -> str:
+        specs, errors = self._working()
+        if one_shots:
+            specs = {name: spec for name, spec in specs.items() if spec.at is not None}
+            errors = {}
+        states = self._states(specs) if specs else {}
+        rows = []
         for name in sorted(specs.keys() | errors.keys()):
             if name in errors:
-                if not one_shots:
-                    error = errors[name]
-                    rows.append(f"{name}  invalid: {error.message}")
+                error = errors[name]
+                rows.append(f"{name}  invalid: {error.message}")
                 continue
             spec = specs[name]
-            if one_shots and spec.at is None:
-                continue
-            state = self._state(spec, committed.get(name), indexed.get(name))
-            due = spec.next_after(self.now)
-            if spec.at is not None:
-                due = spec.at
+            state, due = states[name]
             next_due = (
                 format_time(due, get_zone(spec.tz))
-                if due is not None and state != "done"
+                if due is not None and due >= self.now
                 else "-"
             )
             status = self.registry.status(self.home, name)
@@ -417,29 +483,10 @@ class _ScheduleCommand:
         if not rows:
             return "no one-shot schedules\n" if one_shots else "no schedules\n"
         return (
-            "NAME  WHEN  STATE  NEXT  LAST  TODAY  COMMAND\n" + "\n".join(rows) + "\n"
+            "NAME  WHEN  STATE  NEXT  LAST  TODAY(UTC)  COMMAND\n"
+            + "\n".join(rows)
+            + "\n"
         )
-
-    def _state(
-        self,
-        spec: ScheduleSpec,
-        committed: ScheduleSpec | None,
-        indexed: ScheduleSpec | None,
-    ) -> str:
-        if self._settled(spec):
-            return "done"
-        if spec.state == "not enabled here":
-            return spec.state
-        hold = self._hold(spec)
-        if spec.state == "paused":
-            return f"paused (held: {hold})" if hold else "paused"
-        if hold:
-            return f"held: {hold}"
-        if committed is None or committed.revision != spec.revision:
-            return "takes effect when this call ends"
-        if indexed is None or indexed.revision != spec.revision:
-            return "syncing"
-        return "active"
 
     def _log(self, args: list[str]) -> str:
         if not args:
@@ -464,6 +511,11 @@ class _ScheduleCommand:
             ][:limit]
         if not records:
             return f"no fires for {name}\n"
+        try:
+            zone = get_zone(self._spec(name).tz)
+        except (ValueError, OSError):
+            # Retained history can outlive the file or a valid definition.
+            zone = None
         delegates = {}
         for call in self.ws.store.calls(self.home).calls():
             if call.child and call.run:
@@ -472,7 +524,7 @@ class _ScheduleCommand:
         for record in records:
             code = "-" if record.exit is None else record.exit
             lines.append(
-                f"{format_time(record.due)}  {record.state}  {code}  "
+                f"{format_time(record.due, zone)}  {record.state}  {code}  "
                 f"{record.duration:.1f}s  {record.commit or '-'}  {record.base or '-'}"
             )
             for call in delegates.get(record.id, ()):
@@ -480,6 +532,18 @@ class _ScheduleCommand:
             tail = record.output_tail or record.error or ""
             lines.extend(f"  {line}" for line in tail.rstrip().splitlines())
         return "\n".join(lines) + "\n"
+
+
+def _preview(spec: ScheduleSpec, first: float | None, limit: int) -> Iterator[float]:
+    if first is None:
+        return
+    yield first
+    due = first
+    for _ in range(limit - 1):
+        due = spec.next_after(due)
+        if due is None:
+            break
+        yield due
 
 
 def _parse_add(args: list[str], *, one_shot: bool) -> tuple[dict[str, str], list[str]]:

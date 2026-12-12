@@ -107,6 +107,12 @@ class ScheduleSpec:
             return self.at if self.at is not None and instant < self.at else None
         return self._cron.search(instant, self._zone, forward=True)
 
+    def next_nominal(self, now: float) -> float | None:
+        """First future calendar time, respecting the start of a recurring schedule."""
+        if self.at is None and self.since is not None:
+            now = max(now, self.since)
+        return self.next_after(now)
+
     def previous_at(self, instant: float) -> float | None:
         """The last nominal due time at or before a UTC timestamp."""
         if self._cron is None:

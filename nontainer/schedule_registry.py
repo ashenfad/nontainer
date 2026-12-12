@@ -45,10 +45,13 @@ class FireRecord:
     """Unix time the outcome finished or was observed, if recorded."""
 
 
+_State = Literal["active", "paused", "held", "not enabled here", "done", "running"]
+
+
 @dataclass(frozen=True)
 class ScheduleStatus:
     spec: ScheduleSpec
-    state: Literal["active", "paused", "held", "not enabled here", "done", "running"]
+    state: _State
     next_due: float | None
     hold: Hold | None
     last: FireRecord | None
@@ -72,6 +75,44 @@ def _job_status(job, day: str) -> tuple[FireRecord | None, dict[str, int]]:
     records = job.get("records", [])
     last = _record_from_row(job, records[0]) if records else None
     return last, job.get("days", {}).get(day, {})
+
+
+def _running_names(calls: CallRows) -> set[str]:
+    return {
+        call.fire["name"]
+        for call in calls.calls.values()
+        if call.running and call.fire is not None
+    }
+
+
+def _effective_state(
+    spec: ScheduleSpec,
+    calls: CallRows,
+    now: float,
+    *,
+    delegate: bool,
+    paused: bool,
+    held: bool,
+    running: set[str],
+) -> tuple[_State, float | None]:
+    """Use the same eligibility rules for committed and working definitions."""
+    from .schedule_fires import _one_shot_settled, fire_id
+
+    if spec.state == "not enabled here" or delegate:
+        return "not enabled here", None
+    if _one_shot_settled(spec, calls, now):
+        return "done", None
+    if spec.paused or paused:
+        return "paused", None
+    if held:
+        return "held", None
+    if spec.at is None:
+        return ("running" if spec.name in running else "active"), spec.next_nominal(now)
+    occurrence = calls.calls.get(fire_id(spec.name, spec.at))
+    if occurrence is not None and occurrence.running:
+        return "running", None
+    # Hosts can still dispatch a late one-shot at its original due time.
+    return "active", spec.at if now <= spec.at + spec.late else None
 
 
 class ScheduleRegistry:
@@ -237,8 +278,6 @@ class ScheduleRegistry:
         branch changes during the read, retry against its new head.
         ``now`` is a Unix timestamp used to determine next due times and counts.
         """
-        from .schedule_fires import _one_shot_settled, fire_id
-
         now = time.time() if now is None else now
         day = str(int(now // 86400))
         for _ in range(CHANGE_ATTEMPTS):
@@ -260,40 +299,25 @@ class ScheduleRegistry:
         control = json.loads(raw.get(control_key, b"{}"))
         paused = control.get("paused", False)
         calls = _decode_rows(raw[calls_key]) if calls_key in raw else CallRows()
-        running = {
-            call.fire["name"]
-            for call in calls.calls.values()
-            if call.running and call.fire is not None
-        }
+        running = _running_names(calls)
         statuses = {}
         for name, spec in specs.items():
             hold = self._hold(control, name, spec.revision)
             last, counts = _job_status(json.loads(raw.get(job_keys[name], b"{}")), day)
-            next_due = None
-            one_shot = (
-                calls.calls.get(fire_id(name, spec.at)) if spec.at is not None else None
+            state, next_due = _effective_state(
+                spec,
+                calls,
+                now,
+                delegate=control.get("delegate", False),
+                paused=paused,
+                held=hold is not None,
+                running=running,
             )
-            if spec.home != session or control.get("delegate"):
-                state = "not enabled here"
-            elif _one_shot_settled(spec, calls, now):
-                state = "done"
-            elif spec.paused or paused:
-                state = "paused"
-            elif hold is not None:
-                state = "held"
-            elif spec.at is None:
-                state = "running" if name in running else "active"
-                anchor = now if spec.since is None else max(now, spec.since)
-                next_due = spec.next_after(anchor)
-            elif one_shot is not None and one_shot.running:
-                state = "running"
-            else:
-                state = "active"
-                next_due = spec.at if now <= spec.at + spec.late else None
             statuses[name] = ScheduleStatus(spec, state, next_due, hold, last, counts)
         return ScheduleSnapshot(commit, statuses, errors, paused)
 
     def fires(self, session: str, name: str, n: int | None = 10) -> list[FireRecord]:
+        """History in descending due order, sorted before trimming on write."""
         if n is not None and n < 0:
             raise ValueError("n must be non-negative")
         job = self._read(session, f"jobs/{name}")
