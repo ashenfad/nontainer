@@ -5,29 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 0.23.0 - 2026-12-11
 
 ### Added
 
-- **[Published app clock](docs/app-schedule-clock.md)** refreshes schedules on host ticks and deployment hints, then runs due POSTs with bounded concurrency and cancellation on unpublish.
-
-- **[Scheduled app dispatch](docs/apps.md#scheduled-app-dispatch)** lets a host discover schedules and invoke one internal POST on a frozen publication. `Publication.open(execute=True)` enables execution even when every route is private.
-
-- **Scheduled terminal commands** add one-shot and recurring jobs, host controls, and wake notes. [Scheduled terminal commands](docs/schedules.md)
-
-- **Batched schedule status and run timestamps** are available through `ScheduleRegistry.statuses` and `FireRecord`.
-
-- **[Deployment schedule registry](docs/app-schedule-registry.md)** lets hosts reconcile app schedules and claim occurrences atomically across clocks.
-
-- **Terminal delegation** is available with `sessions_interface="terminal"` on `Toolset`, Agno and MCP. [Using ws-sessions](docs/sessions.md#terminal-delegation)
+- **[Scheduled terminal commands](docs/schedules.md)** support one-shot and recurring jobs, durable holds and wake notes. A host can read status in a batch with `ScheduleRegistry.statuses` and inspect actual start and finish times on `FireRecord`.
+- **[Published app schedules](docs/apps.md#scheduled-app-dispatch)** run private routes on frozen publications, including headless apps. The host opts in with `Publication.open(execute=True)`. A [deployment registry](docs/app-schedule-registry.md) coordinates claims across clocks. The [host-driven clock](docs/app-schedule-clock.md) refreshes definitions, limits concurrency and requests cancellation on unpublish.
+- **[Terminal delegation](docs/sessions.md#terminal-delegation)** exposes `ws-sessions` through `sessions_interface="terminal"` on `Toolset`, Agno and MCP. The dedicated tool remains the default when sessions are configured.
 
 ### Changed
 
-- **Breaking: the local terminal requires [termish 0.5.0](https://github.com/ashenfad/termish/releases/tag/v0.5.0) or later.** Scheduled commands use its native `pipefail`. In all local terminals, `find .` now includes `.` and prefixes descendants with `./`. Use `find . -mindepth 1` to skip the starting directory. A missing path makes `ls` exit with status 2. The parser rejects unterminated quotes and unsupported operators such as `&` and `;;`.
-- **Breaking: `Wake()` has an unbounded budget**. Pass `budget=10` for the former limit.
-- **Breaking: `Wake.ended` settles or requeues the opening notes from `Wake.take`**.
-- **Breaking: Agno's `WorkspaceTools` defaults to the shared inbox on stores that support schedules**. Pass `inbox=Inbox()` for a private queue.
-- **Storage: call tables gain scheduled fire rows and compact claims**. Upgrade all writers sharing a store, since 0.22.2 cannot read fire rows or preserve compact claims.
+- **Storage upgrade.** Upgrade all writers sharing a store before enabling schedules. Version 0.22.2 cannot read scheduled fire rows or preserve compact claims. Keep the writers on the new version once those records exist.
+- **Breaking change.** [`Wake()`](docs/api/inbox.md#the-wake-policy-nontainerwake) now has an unbounded budget. Pass `budget=10` for the former limit. If your loop uses `Wake.take`, call `Wake.ended` after each turn to settle or requeue opening notes. Handle `NotYet.at` in Unix seconds. Failed wakes retry after one minute and then five minutes. A third failure stops automatic waking until the principal speaks.
+- **Breaking change.** Agno's `WorkspaceTools` defaults to the shared inbox on stores that support schedules. Pass `inbox=Inbox()` for a private queue.
+- **Breaking change.** The local terminal requires [termish 0.5.0](https://github.com/ashenfad/termish/releases/tag/v0.5.0) or later. Scheduled commands use native `pipefail`. In all local terminals, `find .` now includes `.` and prefixes descendants with `./`. Use `find . -mindepth 1` to skip the starting directory. A missing path makes `ls` exit with status 2. The parser rejects unterminated quotes and unsupported operators such as `&` and `;;`.
 
 ### Fixed
 
