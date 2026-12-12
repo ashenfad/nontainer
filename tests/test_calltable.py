@@ -1332,7 +1332,7 @@ def test_a_delegates_latest_run_outlasts_the_trim():
     assert sorted(table.records.rows().calls) == ["t2", "t4"]
 
 
-def test_an_answer_too_long_for_a_row_is_cut_with_a_marker():
+def test_large_answer_keeps_a_bounded_preview_and_lossless_body():
     from nontainer import Answer
     from nontainer.calltable import MAX_OUTPUT, decode_answer, encode_answer
 
@@ -1341,6 +1341,7 @@ def test_an_answer_too_long_for_a_row_is_cut_with_a_marker():
     assert len(text) <= MAX_OUTPUT
     back = decode_answer(text)
     assert back.branch == "s.kid"
-    assert back.text.endswith("was not kept]")
+    assert "Preview shortened" in back.text
+    assert decode_answer(encode_answer(long, full=True)) == long
     short = Answer(text="done", branch="s.kid")
     assert decode_answer(encode_answer(short)) == short
