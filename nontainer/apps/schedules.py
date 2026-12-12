@@ -89,6 +89,27 @@ class AppScheduleSnapshot:
     holds: dict[str, str]
     running: dict[str, AppScheduleRun]
     history: tuple[AppScheduleRecord, ...]
+    claims: dict[str, list[float]]
+
+    def candidates(self, now: float) -> dict[str, float]:
+        """Unsettled nominal times worth checking against a fresh discovery.
+
+        Include possible misses and overlaps for admission to decide. Never
+        use this snapshot alone as authority to run.
+        """
+        due = {}
+        if self.enabled and not self.discovery_error:
+            for name, spec in self.schedules.items():
+                nominal = spec.previous_at(now)
+                if (
+                    nominal is not None
+                    and name not in self.holds
+                    and (self.resumed is None or nominal >= self.resumed)
+                    and nominal not in self.claims.get(name, ())
+                    and (name not in self.running or self.running[name].due != nominal)
+                ):
+                    due[name] = nominal
+        return due
 
 
 def _snapshot(deployment, state):
@@ -105,6 +126,7 @@ def _snapshot(deployment, state):
         state.get("holds", {}),
         {k: AppScheduleRun(**v) for k, v in state.get("running", {}).items()},
         tuple(AppScheduleRecord(**v) for v in state.get("history", [])),
+        state.get("claims", {}),
     )
 
 
@@ -357,9 +379,17 @@ class AppScheduleRegistry:
         del history[self.history :]
 
     def admit(
-        self, view: AppScheduleSnapshot, id: str, due: float, *, now: float
+        self,
+        view: AppScheduleSnapshot,
+        id: str,
+        due: float,
+        *,
+        now: float,
+        allow_start: bool = True,
     ) -> AppScheduleRun | None:
-        """Return the pinned POST to the winner only. Record misses and overlaps."""
+        """Return the pinned POST to the winner only. Record misses and overlaps
+        even when allow_start=False leaves runnable work for another tick.
+        """
         if not math.isfinite(now) or not math.isfinite(due):
             raise ValueError("expected finite timestamps")
 
@@ -395,6 +425,8 @@ class AppScheduleRegistry:
                         state["version"], id, due, fire, outcome, None, now, None
                     ),
                 )
+                return None, {}, set()
+            if not allow_start:
                 return None, {}, set()
             run = AppScheduleRun(
                 view.deployment,

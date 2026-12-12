@@ -1472,6 +1472,8 @@ frozen workspace with an executor like any other.
 
 ### Scheduled app dispatch
 
+To drive discovery and dispatch together, use the [published app clock](app-schedule-clock.md).
+
 A host can run a private handler after the authoring session is gone.
 For the [two-file daily rollup](roadmap/app-schedules.md#what-the-app-author-writes),
 assume the host already has the publication `pub`, its database grant
