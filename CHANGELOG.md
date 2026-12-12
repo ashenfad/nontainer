@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **[Scheduled app dispatch](docs/apps.md#scheduled-app-dispatch)** lets a host discover schedules and invoke one internal POST on a frozen publication. `Publication.open(execute=True)` enables execution even when every route is private.
+
 - **Scheduled terminal commands** add one-shot and recurring jobs, host controls, and wake notes. [Scheduled terminal commands](docs/schedules.md)
 
 - **Batched schedule status and run timestamps** are available through `ScheduleRegistry.statuses` and `FireRecord`.

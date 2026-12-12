@@ -20,6 +20,7 @@ Usage::
 
 from .browser import configure_browser, shutdown_browser
 from .contract import (
+    Cron,
     HttpError,
     Request,
     Response,
@@ -31,6 +32,7 @@ from .dispatch import (
     DEFAULT_SCRIPT_HOSTS,
     AppRuntime,
     AppsConfig,
+    ScheduleDiscoveryError,
     app_runtime,
     enable_apps,
     request,
@@ -61,6 +63,8 @@ __all__ = [
     "DEFAULT_SCRIPT_HOSTS",
     "enable_apps",
     "request",
+    "Cron",
+    "ScheduleDiscoveryError",
     "Request",
     "Response",
     "HttpError",
