@@ -280,7 +280,15 @@ class _Cron:
             if forward
             else max(1, today - _GREGORIAN_CYCLE)
         )
-        for ordinal in range(today, end + (1 if forward else -1), 1 if forward else -1):
+        # A fold can return to yesterday after midnight already fired.
+        # Check that next date first, still comparing each slot in UTC.
+        start = today
+        if not forward and local.fold and today < date.max.toordinal():
+            midnight = datetime.fromordinal(today + 1)
+            if _local_timestamp(midnight, zone) <= instant:
+                start += 1
+        step = 1 if forward else -1
+        for ordinal in range(start, end + step, step):
             day = date.fromordinal(ordinal)
             if not self.on(day):
                 continue
