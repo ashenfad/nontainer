@@ -392,7 +392,7 @@ def test_cancelling_wait_leaves_answer_pending(setup):
 
 
 @pytest.mark.parametrize("mode", ["in_place", "fork"])
-def test_guest_oversized_reply_can_be_read_on_the_next_call(tmp_path, mode):
+def test_guest_oversized_reply_survives_pipes_and_redirection(tmp_path, mode):
     pytest.importorskip("dud")
     from nontainer.answers import render_answer
     from nontainer.executor_dud import DudExecutor
@@ -416,35 +416,29 @@ def test_guest_oversized_reply_can_be_read_on_the_next_call(tmp_path, mode):
         tools = Toolset(
             ws, sessions=sessions, sessions_interface="terminal", calls=mode
         )
-        saved = set()
         for command in ("ask --name scout --wait review", "result scout"):
-            out = tools.terminal(f"ws-sessions {command} > pointer")
+            out = tools.terminal(f"ws-sessions {command} | cat > report")
             assert not out.is_error, out
-            assert "workspace root" in out.text
-            path = ws.files.read("pointer").decode().strip()
-            assert path.startswith("ws-sessions-") and path.endswith(".txt")
-            assert path not in saved
-            saved.add(path)
             answer = sessions.result("scout")
-            assert answer.text == "CLEAR"
             expected = (render_answer(answer, terminal=True) + "\n").encode()
             assert len(expected) > 1024 * 1024
-            assert ws.files.read(path) == expected
-            assert tools.terminal(f"head -1 {path}").text.strip() == "CLEAR"
+            assert ws.files.read("report") == expected
             assert not sessions.inbox.pending()
+        out = tools.terminal("ws-sessions result --json scout > record")
+        assert not out.is_error, out
+        record = json.loads(ws.files.read("record"))
+        assert len(record["changed"]["elsewhere"]) == 5500
         assert runner.tasks == [("lead.scout", "review")]
-
-        oversized = tools.terminal("ws-sessions result --json scout > machine")
-        assert oversized.is_error and "oversized output saved" in oversized.text
-        assert ws.files.read("machine") == b""
+        assert not any("ws-sessions-" in name for name in ws.files.list())
 
 
-def test_guest_cannot_save_a_reply_can_retry_result(tmp_path, monkeypatch):
+def test_guest_large_text_is_exact_on_first_wait_and_result(tmp_path):
     pytest.importorskip("dud")
-    from nontainer.adapters import wssessions
     from nontainer.executor_dud import DudExecutor
 
+    text = 'α🙂"\\\n\0' * 151000 + "end\n\n"
     runner = Runner()
+    runner.run = lambda *a, **kw: text
     with (
         Store(tmp_path / "store") as store,
         store.open(
@@ -453,16 +447,47 @@ def test_guest_cannot_save_a_reply_can_retry_result(tmp_path, monkeypatch):
         Sessions(ws, runner, inbox=Inbox()) as sessions,
     ):
         tools = Toolset(ws, sessions=sessions, sessions_interface="terminal")
-        ws.files.write("ws-sessions-existing.txt", "keep me")
-        with monkeypatch.context() as patch:
-            patch.setattr(wssessions, "_FRAME_BUDGET", 16)
-            patch.setattr(wssessions, "token_hex", lambda n: "existing")
-            out = tools.terminal("ws-sessions ask --name scout --wait review")
-        assert out.is_error and "retry ws-sessions result" in out.text
-        assert ws.files.read("ws-sessions-existing.txt") == b"keep me"
-        assert "CLEAR" in tools.terminal("ws-sessions result scout").text
-        assert runner.tasks == [("lead.scout", "review")]
-        assert not sessions.inbox.pending()
+        for command in ("ask --wait --name scout --raw review", "result --raw scout"):
+            out = tools.terminal(f"ws-sessions {command} | cat > report")
+            assert not out.is_error, out
+            assert ws.files.read("report") == text.encode()
+        runner.run = lambda *a, **kw: Answer(text, status="failed")
+        out = tools.terminal(
+            "ws-sessions ask --wait --name problem --json check > failure"
+        )
+        assert out.is_error
+        assert json.loads(ws.files.read("failure"))["text"] == text
+
+
+def test_chunk_reads_are_bound_to_the_live_registration_and_consumed_once(monkeypatch):
+    from types import SimpleNamespace
+
+    from termish import CommandResult
+
+    from nontainer.adapters.wssessions import _Replies
+    from nontainer.wsverb import FerrySpec, WsVerbHostHandler, tag
+
+    monkeypatch.setattr(_Replies, "SIZE", 3)
+    streams = _Replies()
+    commands = {}
+    handler = WsVerbHostHandler(SimpleNamespace(_lock=threading.RLock()), commands)
+
+    def register(replies):
+        commands["demo"] = tag(lambda: None, FerrySpec("demo", read_chunk=replies.read))
+
+    register(streams)
+    token = streams.start(None, "abcdef", [], CommandResult())["more"]
+    last = handler.read_chunk("demo", token)
+    assert last == {"more": "", "piece": "ZGVm"}
+    with pytest.raises(ValueError, match="expired"):
+        handler.read_chunk("demo", token)
+    token = streams.start(None, "unfinished", [], CommandResult())["more"]
+    commands.clear()
+    with pytest.raises(ValueError, match="active"):
+        handler.read_chunk("demo", token)
+    register(_Replies())
+    with pytest.raises(ValueError, match="expired"):
+        handler.read_chunk("demo", token)
 
 
 def test_quiet_fallback_is_opt_in_and_leaves_no_newline(setup):

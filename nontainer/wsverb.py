@@ -91,6 +91,9 @@ class FerrySpec:
     """``(ws, stdout, landed, result) -> triple`` for an answer past
     the budget. Required when ``budget`` is set."""
 
+    read_chunk: Callable[[str], dict] | None = field(default=None, compare=False)
+    """Read a continuation from this live command registration only."""
+
 
 def abspath(cwd: str, arg: str) -> str:
     """A path argument as a workspace-absolute path: an absolute one
@@ -146,7 +149,22 @@ for p, b in t.get("files", {{}}).items():
         os.makedirs(d, exist_ok=True)
     with open(p, "wb") as f:
         f.write(base64.b64decode(b))
-sys.stdout.write(t["stdout"])
+if "piece" in t:
+    import subprocess
+    part = t
+    while True:
+        sys.stdout.buffer.write(base64.b64decode(part["piece"], validate=True))
+        if not part["more"]:
+            break
+        # The hostcall client uses the same per-exec pipes as the shell.
+        fds = tuple(int(os.environ[k]) for k in ("DUD_HOSTCALL_REQ", "DUD_HOSTCALL_RESP"))
+        p = subprocess.run(["dud-hostcall", "{object}", "read_chunk", "{verb}", part["more"]],
+                           stdout=subprocess.PIPE, pass_fds=fds)
+        if p.returncode:
+            sys.exit(p.returncode)
+        part = json.loads(p.stdout)
+else:
+    sys.stdout.write(t["stdout"])
 sys.stderr.write(t["stderr"])
 sys.exit(t["exit_code"])
 '
@@ -213,7 +231,9 @@ print(base64.b64encode(data).decode())') || return $?
   else
     {call}
   fi"""
-            out.append(SHELL_TEMPLATE.format(verb=name, call_home=call))
+            out.append(
+                SHELL_TEMPLATE.format(verb=name, object=DUD_OBJECT, call_home=call)
+            )
     return REENTER + "".join(out) if out else ""
 
 
@@ -317,7 +337,7 @@ def map_argv(mapper: Any, argv: list[str], spec: FerrySpec) -> list[str]:
 class WsVerbHostHandler:
     """The dud host object fronting every ``ws-*`` verb on guest rungs.
 
-    One public method, ``run(verb, cwd, *argv)`` — the shape
+    The main method, ``run(verb, cwd, *argv)``, has the shape
     ``dud-hostcall`` delivers (every word past METHOD arrives
     verbatim). It invokes the LIVE command from the registry of the
     runtime whose executor ferried it (so post-open registration and
@@ -326,7 +346,9 @@ class WsVerbHostHandler:
 
     The triple comes back JSON-safe
     (``{"stdout","stderr","exit_code"}``, plus base64 ``"files"`` for
-    captures); the guest function splits it onto the real streams.
+    captures). A verb can instead return base64 stdout pieces with a
+    continuation token for ``read_chunk``. Only the first request runs
+    the command. The guest function splits the result onto real streams.
     """
 
     def __init__(self, ws: Any, commands: Mapping[str, Any]):
@@ -341,6 +363,13 @@ class WsVerbHostHandler:
 
     def run(self, verb: str, cwd: str, *argv: str) -> dict:
         return self._run(verb, cwd, argv, b"")
+
+    def read_chunk(self, verb: str, token: str) -> dict:
+        with self._ws._lock:
+            spec = spec_of(self._commands.get(verb))
+            if spec is None or spec.read_chunk is None:
+                raise ValueError("command has no active output stream")
+            return spec.read_chunk(token)
 
     def run_stdin(self, verb: str, cwd: str, encoded: str, *argv: str) -> dict:
         import base64

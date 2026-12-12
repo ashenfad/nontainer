@@ -570,14 +570,15 @@ on a scratch branch with `calls="fork"`. Raw `ws.terminal` calls, schedule
 previews and publications receive no such grant. A [workspace schedule](schedules.md#delegating-from-a-workspace-schedule)
 requires a separate opt-in from the host.
 The executor must support injected commands or the guest verb ferry.
-Guest stdin is limited to 65,536 bytes. When the encoded output exceeds
-768 KiB, the default format returns a filename on stdout and a notice on
-stderr. With `--raw` or `--json` the filename appears only on stderr,
-stdout stays empty and the command exits nonzero.
-The complete rendered output is saved under that name in the workspace
-root. Read it in the next terminal call. For example, after
-`ws-sessions result scout > pointer` reports a saved file, use
-`cat "$(cat pointer)"` from the root. The call table stores the complete answer in the
+Guest stdin to `ws-sessions ask -` is limited to 65,536 bytes.
+Dud delivers large replies in chunks within the same command. Redirection
+and pipes receive the original output, including trailing newlines.
+The guest creates no extra workspace files. A transfer failure exits
+nonzero and can leave partial output, so check command success before
+publishing a file. For example, use
+`ws-sessions result --raw scout > draft && mv draft report.md`.
+
+The call table stores the complete answer in the
 run's separate output until it is swept or forgotten. Notes and `ws-ps out`
 can show a shortened preview. Use `ws-sessions result --raw NAME > report`
 to recover the retained text without the terminal display limit. This
