@@ -8,8 +8,7 @@ dud rung only via sync-on-verb, plus the stage-first composition
 golden both rungs must agree on byte-for-byte.
 
 Each test gets a fresh session per rung, so assertions stay exact
-regardless of order. Shell features are restricted to what both shells
-offer (heredocs, ``;`` — termish has no ``printf``).
+regardless of order. The scripts use syntax both shells support.
 """
 
 import re

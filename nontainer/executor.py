@@ -1707,8 +1707,9 @@ class LocalExecutor:
     # -- shell -----------------------------------------------------------
 
     def exec_shell(self, script: str) -> TerminalResult:
-        from termish import TerminalError, execute
-        from termish.parser import ParseError
+        from termish import ParseError, TerminalError, execute
+
+        from .schedule_terminal import pipefail
 
         self._check_open()
         ctx = self._require_ctx()
@@ -1719,10 +1720,9 @@ class LocalExecutor:
         # workspace root, unless the runtime's environment sets one.
         env.setdefault("HOME", ctx.root)
         try:
-            from .schedule_terminal import execute_pipefail, pipefail
-
-            run = execute_pipefail if pipefail.get() else execute
-            output = run(script, ctx.fs, commands=ctx.commands, env=env)
+            output = execute(
+                script, ctx.fs, commands=ctx.commands, env=env, pipefail=pipefail.get()
+            )
             exit_code, stderr = 0, ""
         except ParseError as e:
             output, exit_code, stderr = "", 2, f"parse error: {e}"

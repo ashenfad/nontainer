@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking: the local terminal requires [termish 0.5.0](https://github.com/ashenfad/termish/releases/tag/v0.5.0) or later.** Scheduled commands use its native `pipefail`. In all local terminals, `find .` now includes `.` and prefixes descendants with `./`. Use `find . -mindepth 1` to skip the starting directory. A missing path makes `ls` exit with status 2. The parser rejects unterminated quotes and unsupported operators such as `&` and `;;`.
 - **Breaking: `Wake()` has an unbounded budget**. Pass `budget=10` for the former limit.
 - **Breaking: `Wake.ended` settles or requeues the opening notes from `Wake.take`**.
 - **Breaking: Agno's `WorkspaceTools` defaults to the shared inbox on stores that support schedules**. Pass `inbox=Inbox()` for a private queue.

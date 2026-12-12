@@ -78,7 +78,7 @@ def test_terminal_stderr_appears_once_named_once(tool_ws):
 
 
 def test_terminal_discarded_stderr_is_not_shown(tool_ws):
-    assert _terminal(tool_ws, "ls /workspace/app 2>/dev/null") == "[exit code 1]"
+    assert _terminal(tool_ws, "ls /workspace/app 2>/dev/null") == "[exit code 2]"
 
 
 def test_terminal_stderr_written_to_a_file_is_not_shown(tool_ws):
