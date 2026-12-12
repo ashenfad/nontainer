@@ -1,6 +1,7 @@
 """A workspace fire spends model calls only through its explicit home helper."""
 
 import asyncio
+import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
@@ -391,3 +392,27 @@ async def test_prepared_grant_checks_loop_on_dispatch(home):
         assert sessions.list() == []
     finally:
         await sessions.aclose()
+
+
+def test_scheduled_output_pipelines(home):
+    with helper(home, Runner()) as sessions:
+        define(home, "ws-sessions ask --wait --raw check | ws-wake -")
+        assert fire(home, sessions).state == "ok"
+        assert [note.text for note in sessions.inbox.pending()] == ["Review this"]
+        define(home, "ws-sessions ask --wait --raw --allow-nothing check | ws-wake -")
+        assert fire(home, sessions).state == "ok"
+        define(home, "ws-sessions ask --wait --allow-nothing --json check | cat > data")
+        assert fire(home, sessions).state == "ok"
+        record = json.loads(home.files.read("data"))
+        assert (record["status"], record["text"]) == ("nothing", "No changes")
+        assert [note.text for note in sessions.inbox.pending()] == ["Review this"]
+
+
+def test_failed_delegation_fails_a_raw_pipeline(home):
+    runner = Runner()
+    runner.run = lambda *a, **kw: Answer("unavailable", status="failed")
+    with helper(home, runner) as sessions:
+        define(home, "ws-sessions ask --wait --raw check | wc -c")
+        result = fire(home, sessions)
+        assert result.state == "failed"
+        assert "unavailable" in result.output_tail

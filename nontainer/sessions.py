@@ -3466,9 +3466,11 @@ def run_action(
     terminal: bool = False,
     allow_nothing: bool = False,
     all_jobs: bool = False,
+    output: Callable[[Answer | list[Job]], str] | None = None,
 ) -> str:
     """Dispatch one ``sessions`` tool call and render its result.
 
+    A terminal can supply its own output renderer for answers and job lists.
     With terminal=True, refusals raise for a nonzero exit. Otherwise
     every refusal comes back as text rather than an exception: a tool
     result is what the model reads, and "no job named x" is something
@@ -3517,12 +3519,21 @@ def run_action(
                 allow_nothing=allow_nothing,
             )
             if isinstance(out, Answer):
+                if output:
+                    return output(out)
                 if terminal and out.status == "nothing":
                     return ""
                 return render_answer(out, terminal=terminal)
             if wait and stop is not None:
                 return _waited(
-                    sessions, out, task, stop, sent=bool(resume), wakes=wakes, verb=verb
+                    sessions,
+                    out,
+                    task,
+                    stop,
+                    sent=bool(resume),
+                    wakes=wakes,
+                    verb=verb,
+                    output=output,
                 )
             if allow_nothing:
                 return f"Asked {out.name}. If it finds nothing, nothing wakes you. Read it with {verb} result {out.name}."
@@ -3537,14 +3548,19 @@ def run_action(
                 jobs = [j for j in jobs if rows.children[j.name].fire == enclosing.id]
             elif terminal and not all_jobs:
                 jobs = [j for j in jobs if rows.children[j.name].fire is None]
-            return render_jobs(jobs, verb=verb)
+            return output(jobs) if output else render_jobs(jobs, verb=verb)
         if action in ("result", "cancel", "pin"):
             if not name.strip():
                 return f"sessions {action} needs a name (`sessions list` has them)."
             if action == "result":
                 # Read here, the answer's pending note would only say it
                 # again.
-                return render_answer(sessions.collect(name), terminal=terminal)
+                answer = sessions.collect(name)
+                return (
+                    output(answer)
+                    if output
+                    else render_answer(answer, terminal=terminal)
+                )
             # The job's own name, not the one typed: a short name finds
             # its child, and the verbs these lines suggest take the whole
             # branch name (ws-git knows no short one).
@@ -3606,6 +3622,7 @@ def _waited(
     sent: bool,
     wakes: bool = False,
     verb: str = "sessions",
+    output: Callable[[Answer | list[Job]], str] | None = None,
 ) -> str:
     """The rest of an ask with ``wait`` that ``stop`` may cut short: the
     answer, or what the ask did and why the wait ended."""
@@ -3628,6 +3645,8 @@ def _waited(
 
     answer = sessions._wait_until(job.name, look)
     if answer is not None:
+        if output:
+            return output(answer)
         if verb == "ws-sessions" and answer.status == "nothing":
             return ""
         return render_answer(answer, terminal=verb == "ws-sessions")

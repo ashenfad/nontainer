@@ -571,7 +571,9 @@ previews and publications receive no such grant. A [workspace schedule](schedule
 requires a separate opt-in from the host.
 The executor must support injected commands or the guest verb ferry.
 Guest stdin is limited to 65,536 bytes. When the encoded output exceeds
-768 KiB, the guest receives a filename on stdout and a notice on stderr.
+768 KiB, the default format returns a filename on stdout and a notice on
+stderr. With `--raw` or `--json` the filename appears only on stderr,
+stdout stays empty and the command exits nonzero.
 The complete rendered output is saved under that name in the workspace
 root. Read it in the next terminal call. For example, after
 `ws-sessions result scout > pointer` reports a saved file, use
@@ -592,6 +594,30 @@ Quote one task or use `-` for stdin. Empty stdin skips the ask successfully.
 Use `--paths '[]'` for an empty view, `--inherit fresh|full` for the
 conversation and `--fork-from REF` for another starting point.
 `ls` and `kill` are aliases for `list` and `cancel`. Refusals exit nonzero.
+
+Use `--raw` or `--json` with `ask --wait` and `result`. Pick one.
+
+```sh
+ws-sessions ask --wait --raw 'Summarize the changes' > summary.md
+ws-sessions result --json reviewer | python handle.py
+ws-sessions list --json
+```
+
+- `--raw` writes the reply verbatim, without a footer or added newline.
+  A quiet answer writes zero bytes. Errors go to stderr.
+- `--json` writes one answer with `status`, `text`, `branch`, `ref`,
+  `changed` (arrays `seed` and `elsewhere`), `artifacts`, `provenance` and
+  `uncommitted`. A quiet reply has `status: "nothing"` and its reason in
+  `text`. To consume JSON written by the delegate itself, ask for it in
+  the task and use `--raw`.
+- `list --json` writes an array of jobs. CLI timestamps are Unix seconds,
+  including times in answer provenance and follow-up asks.
+
+For a completed answer, `answered` and `nothing` exit 0. `failed`, `killed`,
+`lost`, `declined` and `capped` exit nonzero in every format. JSON still
+includes the record. If no answer is available (for example, an interrupted
+wait), both machine formats exit nonzero with a diagnostic on stderr and
+empty stdout. Empty piped input to `ask -` skips the ask and exits 0.
 
 **Quiet checks.** `ws-sessions ask --allow-nothing "Report anomalies"`
 allows a delegate to finish without sending a note. Add `--wait` to get
