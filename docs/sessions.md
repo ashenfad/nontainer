@@ -569,7 +569,13 @@ The verb is available during this toolset's terminal calls, including
 on a scratch branch with `calls="fork"`. A raw `ws.terminal` call, a
 scheduled command or preview, and a publication receive no such grant.
 The executor must support injected commands or the guest verb ferry.
-Guest stdin is limited to 65,536 bytes.
+Guest stdin is limited to 65,536 bytes. When the encoded output exceeds
+768 KiB, the guest receives a filename on stdout and a notice on stderr.
+The complete rendered output is saved under that name in the workspace
+root. Read it in the next terminal call. For example, after
+`ws-sessions result scout > pointer` reports a saved file, use
+`cat "$(cat pointer)"` from the root. The usual call-table limit on
+retained answer text still applies.
 
 ```sh
 printf 'Review the diff.\nReport conflicts.\n' | ws-sessions ask --wait -

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import posixpath
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from secrets import token_hex
 from threading import Event
 from typing import Any
 
@@ -11,12 +13,55 @@ from ..errors import WorkspaceError
 from ..sessions import Sessions, run_action
 from ..wsverb import FerrySpec, tag
 
+# Leave room for the rest of Dud's 1 MiB hostcall frame.
+_FRAME_BUDGET = 768 * 1024
+
+
+def _over_budget(
+    ws: Any, out: str, landed: list[tuple[str, str, bytes]], result: Any
+) -> dict:
+    """Save rendered stdout in the current call, including on scratch.
+    The guest cannot redirect a response that never crossed the ferry.
+    """
+    name = f"ws-sessions-{token_hex(8)}.txt"
+    try:
+        # This stages the file and flags the guest for sync on the next
+        # call. A separate file_write would commit mid-command.
+        path = posixpath.join(ws.root, name)
+        if ws.files.fs.exists(path):
+            raise FileExistsError(path)
+        ws.files.fs.write(path, out.encode())
+    except Exception as exc:
+        return {
+            "stdout": "",
+            "stderr": (
+                f"ws-sessions: could not save oversized output ({type(exc).__name__}). "
+                "For a delegate reply, retry ws-sessions result NAME.\n"
+            ),
+            "exit_code": 1,
+        }
+    # Keep the pointer usable with > and report it even if a pipe
+    # consumes stdout. The command may also have a pending-edits warning.
+    warning = result.stderr if result is not None else ""
+    return {
+        "stdout": name + "\n",
+        "stderr": (warning or "")
+        + (
+            f"ws-sessions: oversized output saved to {name} in the workspace root. "
+            "Read it on the next terminal call.\n"
+        ),
+        "exit_code": result.exit_code if result is not None else 0,
+    }
+
+
 FERRY = FerrySpec(
     "ws-sessions",
     map_bare_paths=False,
     path_flags=("--path",),
     stderr_prefix=True,
     stdin=True,
+    budget=lambda: _FRAME_BUDGET,
+    over_budget=_over_budget,
 )
 HELP = """usage: ws-sessions ask [--wait] [--name NAME | --resume NAME]
                        [--path PATH ... | --paths JSON] [--inherit fresh|full]
