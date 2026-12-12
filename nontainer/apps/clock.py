@@ -17,10 +17,10 @@ class _Hint:
     """The only capability offered to an app. No deployment selector."""
 
     def __init__(self):
-        self._pending = Event()
+        self._refresh_requested = Event()
 
     def changed(self) -> None:
-        self._pending.set()
+        self._refresh_requested.set()
 
 
 @dataclass
@@ -71,7 +71,7 @@ class AppScheduleClock:
         self._hints: dict[str, _Hint] = {}
         self._running: dict[Future, _Job] = {}
         self._hint_lock = Lock()
-        self._lock = Lock()
+        self._clock_lock = Lock()
         self._closed = False
 
     def hint(self, deployment: str) -> _Hint:
@@ -102,7 +102,7 @@ class AppScheduleClock:
             raise ValueError("discovery and jobs must use the same frozen revision")
         if "cron" in discovery.workspace.runtime.python_config.host_objects:
             raise ValueError("do not grant host.cron during discovery")
-        with self._lock:
+        with self._clock_lock:
             hint = self.hint(deployment)
             grants = jobs.workspace.runtime.python_config.host_objects
             if grants.get("cron", hint) is not hint:
@@ -125,7 +125,7 @@ class AppScheduleClock:
 
     def unwatch(self, deployment: str) -> None:
         """Detach locally after draining. Does not change the shared binding."""
-        with self._lock:
+        with self._clock_lock:
             self._reap()
             if any(job.run.deployment == deployment for job in self._running.values()):
                 raise RuntimeError("drain running jobs before detaching")
@@ -140,7 +140,7 @@ class AppScheduleClock:
         if now is not None and not math.isfinite(now):
             raise ValueError("expected a finite timestamp")
         clock = time.time if now is None else lambda: now
-        with self._lock:
+        with self._clock_lock:
             if self._closed:
                 raise RuntimeError("clock is closed")
             self._reap()
@@ -174,7 +174,7 @@ class AppScheduleClock:
     def _poll(self, view, target, clock):
         now = clock()
         prior = view.candidates(now)
-        pending = target.hint._pending
+        pending = target.hint._refresh_requested
         if (
             not prior
             and not pending.is_set()
@@ -270,12 +270,12 @@ class AppScheduleClock:
 
     def drain(self) -> None:
         """Wait for scheduled POSTs, surfacing registry settlement failures."""
-        with self._lock:
+        with self._clock_lock:
             self._reap(wait=True)
 
     def close(self) -> None:
         """Stop local admission and wait for all admitted work to settle."""
-        with self._lock:
+        with self._clock_lock:
             self._closed = True
             self._pool.shutdown()
             self._reap(wait=True)
