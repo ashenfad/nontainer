@@ -326,9 +326,16 @@ def _cron(expression: str) -> _Cron:
     )
 
 
-def validate_cron(expression: str) -> None:
-    """Validate a standalone WHEN before combining it with a command line."""
-    _cron(expression)
+def validate_cron(expression: str, *, require_occurrence: bool = False) -> None:
+    """Check syntax and optionally reject impossible dates such as February 31."""
+    cron = _cron(expression)
+    if require_occurrence:
+        _calendar_gap(cron)
+
+
+def previous_cron(expression: str, zone: ZoneInfo, instant: float) -> float | None:
+    """The latest nominal occurrence at or before a Unix timestamp."""
+    return _cron(expression).search(instant, zone, forward=False)
 
 
 @lru_cache(maxsize=512)
