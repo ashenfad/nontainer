@@ -1375,6 +1375,7 @@ class Executor(Protocol):
 JobStatus = Literal[
     "running",
     "answered",
+    "nothing",
     "declined",
     "capped",
     "killed",
@@ -1388,7 +1389,7 @@ JobStatus = Literal[
 #: cancelled by its caller and can have its branch swept; an answer is
 #: none of those, because an answer exists only once the run is over
 #: and says what the run came to.
-AnswerStatus = Literal["answered", "declined", "capped", "failed"]
+AnswerStatus = Literal["nothing", "answered", "declined", "capped", "failed"]
 
 
 #: What became of a follow-up asked of a job (:class:`Ask`). ``sent``
@@ -1528,7 +1529,7 @@ class Answer:
     of this string; nothing here adds or strips one."""
 
     status: AnswerStatus = "answered"
-    """One of :data:`AnswerStatus` — ``answered``, ``declined``,
+    """One of :data:`AnswerStatus` — ``answered``, ``nothing``, ``declined``,
     ``capped`` or ``failed``. A delegate that declines or runs out of
     budget still answers, the text saying so, rather than raising."""
 
@@ -1595,7 +1596,10 @@ class SessionRunner(Protocol):
     ``forked_at`` is optional in the signature as well as in value: a
     caller passes it only to a runner whose signature accepts it (by
     name or through ``**kwargs``), so a runner written without it keeps
-    working unchanged.
+    working unchanged. The same rule applies to ``allow_nothing``, a
+    boolean permitting a quiet answer, and ``origin``, a dictionary with
+    ``session`` and ``run`` plus ``schedule``, ``fire`` and ``deadline``
+    (Unix seconds) for a scheduled run.
 
     A reply is the answer only when the child has nothing outstanding.
     A delegate may delegate, and one that ends its turn to wait for its

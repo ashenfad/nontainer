@@ -65,6 +65,7 @@ import weakref
 from collections.abc import Awaitable, Callable, Iterable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from functools import partial
 from typing import TYPE_CHECKING, Any, Literal
@@ -193,26 +194,72 @@ def _is_async(runner: Any) -> bool:
     return inspect.iscoroutinefunction(getattr(runner, "run", None))
 
 
-def _accepts_forked_at(runner: "SessionRunner") -> bool:
-    """Whether ``runner.run`` takes the fork point.
+# A helper constructed inside its own runner inherits attribution only.
+# It still has its own table, turn scope, inbox and grants.
+_RUN_ORIGIN: ContextVar[tuple[str, dict[str, Any] | None] | None] = ContextVar(
+    "nontainer_run_origin", default=None
+)
 
-    A runner belongs to the embedder, and one written against a
-    signature that has no ``forked_at`` must keep working — so the fork
-    point is passed only where the signature accepts it, by name or
-    through ``**kwargs``. A signature does not change, so this is read
-    once per runner rather than once per job.
-    """
-    try:
-        params = inspect.signature(runner.run).parameters
-    except (TypeError, ValueError):
-        return False  # no signature to read: the call without it is safe
-    if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()):
-        return True
-    found = params.get("forked_at")
-    return found is not None and found.kind in (
-        inspect.Parameter.KEYWORD_ONLY,
-        inspect.Parameter.POSITIONAL_OR_KEYWORD,
-    )
+
+@dataclass(frozen=True)
+class _RunOptions:
+    allow_nothing: bool = False
+    origin: dict[str, Any] | None = None
+
+    @contextmanager
+    def running(self, name: str) -> Iterator[None]:
+        token = _RUN_ORIGIN.set((name, self.origin))
+        try:
+            yield
+        finally:
+            _RUN_ORIGIN.reset(token)
+
+    def prepare(
+        self, runner: Any, task: str, base: str | None
+    ) -> tuple[str, dict[str, Any]]:
+        """Only offer new keywords to runners that accept them."""
+        try:
+            params = inspect.signature(runner.run).parameters
+        except (TypeError, ValueError):
+            params = {}
+        any_kwargs = any(
+            p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
+        )
+        available = dict(
+            forked_at=base,
+            allow_nothing=self.allow_nothing,
+            origin=dict(self.origin) if self.origin else None,
+        )
+        extra = {
+            k: v
+            for k, v in available.items()
+            if any_kwargs
+            or (
+                k in params
+                and params[k].kind
+                in (
+                    inspect.Parameter.KEYWORD_ONLY,
+                    inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                )
+            )
+        }
+        if self.allow_nothing and "allow_nothing" not in extra:
+            task += "\n\nIf there is nothing to report, answer NOTHING on the first line, then give a short reason."
+        return task, extra
+
+    def answer(self, out: Any, extra: dict[str, Any]) -> Answer:
+        answer = out if isinstance(out, Answer) else Answer(text=str(out))
+        if not self.allow_nothing and answer.status == "nothing":
+            return replace(answer, status="answered")
+        if (
+            self.allow_nothing
+            and "allow_nothing" not in extra
+            and answer.status == "answered"
+        ):
+            first, _, rest = answer.text.partition("\n")
+            if first.rstrip("\r") == "NOTHING":
+                return replace(answer, status="nothing", text=rest.strip())
+        return answer
 
 
 class Sessions:
@@ -311,6 +358,10 @@ class Sessions:
         self._ws = workspace
         self._terminal = threading.local()
         self._runner = runner
+        parent = _RUN_ORIGIN.get()
+        self._parent_origin = (
+            parent[1] if parent and parent[0] == workspace.session else None
+        )
         self._budget = budget
         self._max_workers = max_workers
         self._given_loop = loop
@@ -444,6 +495,7 @@ class Sessions:
         fork_from: "str | Any | None" = None,
         resume: str | None = None,
         wait: bool = False,
+        allow_nothing: bool = False,
         budget: Any = None,
         runner: "SessionRunner | AsyncSessionRunner | None" = None,
     ) -> "Job | Answer":
@@ -452,6 +504,11 @@ class Sessions:
         Returns a :class:`Job` — the child's name, and the handle for
         every later verb — or, with ``wait=True``, blocks until the
         runner is done and returns the :class:`Answer`.
+
+        With ``allow_nothing=True``, an answer of status ``nothing`` is
+        retained for ``result`` but sends no note. Runners can accept
+        ``allow_nothing`` to supply that status directly. Otherwise the task
+        includes instructions for the first-line NOTHING convention.
 
         The child is a fork under a pet name scoped to this session
         (``parent.sleepy-otter``), taken at a real commit: uncommitted
@@ -535,6 +592,7 @@ class Sessions:
         self._check_turn()
         options = dict(
             name=name,
+            allow_nothing=allow_nothing,
             paths=paths,
             inherit=inherit,
             fork_from=fork_from,
@@ -557,6 +615,8 @@ class Sessions:
             for key in ("paths", "inherit", "fork_from", "budget", "runner")
             if options[key] is not None
         ]
+        if options["allow_nothing"]:
+            shaping.append("allow_nothing")
         if wait and self._loop is not None and _running_loop() is self._loop:
             # Whichever run answers (the one in flight, or one it carries
             # the ask into) may be an async run on this loop, which a
@@ -588,6 +648,7 @@ class Sessions:
         fork_from: "str | Any | None",
         resume: str | None,
         wait: bool,
+        allow_nothing: bool,
         budget: Any,
         runner: "SessionRunner | AsyncSessionRunner | None",
     ) -> "Job | Answer":
@@ -651,6 +712,7 @@ class Sessions:
                 base,
                 self._budget if budget is None else budget,
                 resuming=resuming,
+                allow_nothing=allow_nothing,
                 runner=runner,
                 source=source,
             )
@@ -814,6 +876,19 @@ class Sessions:
         the note of a run being stopped whose runner has yet to return:
         the caller hands the model the stop now."""
         _, row, answer = self._answer(name)
+        if row.quiet:
+            # A scheduled answer belongs to the fire's buffered note until
+            # a caller collects it. It never gets an independent inbox item.
+            if not row.heard:
+
+                def heard(rows, read):
+                    current = rows.calls.get(row.id)
+                    if current is not None and current.child_run == row.child_run:
+                        rows.calls[row.id] = replace(current, heard=True)
+                    return None, {}, set()
+
+                self._table.records.change(heard)
+            return answer
         # The collector can reach the inbox before the landing worker.
         # If that first put failed, a withdrawal found nothing, and the
         # worker (or reconciliation) would queue the answer again. Retry
@@ -1475,6 +1550,7 @@ class Sessions:
         budget: Any,
         *,
         resuming: bool = False,
+        allow_nothing: bool = False,
         runner: "SessionRunner | AsyncSessionRunner | None" = None,
         source: str | None = None,
     ) -> "tuple[Job, Future]":
@@ -1519,9 +1595,32 @@ class Sessions:
             run = self._run_id(token)
             now = time.time()
             scope, turn_run = self._ask_owner()
+            enclosing = getattr(self._terminal, "call", None)
+            fire = enclosing.fire if enclosing is not None else None
+            fire_id = fire["id"] if fire else None
+            origin = self._parent_origin or {
+                "session": self._ws.session,
+                "run": turn_run,
+            }
+            if fire:
+                origin = dict(
+                    origin,
+                    schedule=fire["name"],
+                    fire=fire_id,
+                    deadline=fire["deadline"],
+                )
 
             def install(rows: CallRows, read: Any) -> Any:
                 asked_in = self._table.admit(rows, scope, turn_run, "sessions ask")
+                if fire_id is not None:
+                    parent = rows.calls.get(fire_id)
+                    if (
+                        parent is None
+                        or not parent.running
+                        or parent.kill_requested
+                        or parent.owner != enclosing.owner
+                    ):
+                        raise ScopeClosed("the fire stopped before delegation")
                 current = rows.children.get(name)
                 latest = rows.latest(name)
                 if self._held(latest, now):
@@ -1533,11 +1632,26 @@ class Sessions:
                 # Checked again here, in the change that installs the run:
                 # a sweep, here or in another helper, may have expired the
                 # child since the resume looked, and be deleting its branch.
+                if not resuming and current and current.expired and current.fire:
+                    raise ScopeClosed(
+                        "a scheduled branch with this name is being removed"
+                    )
                 if resuming and (current is None or current.expired):
                     raise BranchExpired(self._swept(name))
                 if resuming and current is not None:
+                    if fire_id != current.fire:
+                        if fire_id is not None or (
+                            current.fire in rows.calls
+                            and rows.calls[current.fire].running
+                        ):
+                            raise SessionsError(
+                                "a running fire can only resume its own child"
+                            )
                     record = replace(
-                        current, touched=now, origin=job.origin or current.origin
+                        current,
+                        touched=now,
+                        origin=job.origin or current.origin,
+                        fire=fire_id,
                     )
                     if record.unsaid:
                         # Asked for again: said, by this turn's run.
@@ -1548,6 +1662,7 @@ class Sessions:
                     record = Child(
                         name,
                         base=base,
+                        fire=fire_id,
                         source=source,
                         origin=job.origin,
                         touched=now,
@@ -1564,6 +1679,7 @@ class Sessions:
                     now,
                     scope=scope,
                     turn_run=asked_in,
+                    quiet=fire_id is not None,
                 )
                 return (
                     (_job(record, row), record.base, row.id, current),
@@ -1589,7 +1705,13 @@ class Sessions:
             runner = self._runner if runner is None else runner
             try:
                 future = self._schedule_locked(
-                    name, prompt, budget, token, runner, base
+                    name,
+                    prompt,
+                    budget,
+                    token,
+                    runner,
+                    base,
+                    _RunOptions(allow_nothing, origin),
                 )
             except BaseException:
                 self._children.pop(token, None)
@@ -1621,6 +1743,7 @@ class Sessions:
         token: int,
         runner: Any,
         base: str | None,
+        options: _RunOptions,
     ) -> Future:
         """Put run ``token`` on a worker, or on the loop for an async
         runner; under the lock, in the section that reserved its branch,
@@ -1633,12 +1756,12 @@ class Sessions:
                 assert self._loop is not None
                 self._async_runs.add(token)
                 future = asyncio.run_coroutine_threadsafe(
-                    self._awork(name, prompt, budget, token, runner, base),
+                    self._awork(name, prompt, budget, token, runner, base, options),
                     self._loop,
                 )
             else:
                 future = self._pool.submit(
-                    self._work, name, prompt, budget, token, runner, base
+                    self._work, name, prompt, budget, token, runner, base, options
                 )
         except BaseException:
             self._run_args.pop(token, None)
@@ -1695,6 +1818,12 @@ class Sessions:
                 raise SessionsError(self._stopping(name))
             if not row.running:
                 return None
+            if row.quiet or getattr(
+                getattr(self._terminal, "call", None), "fire", None
+            ):
+                raise SessionsError(
+                    "wait for the scheduled child to finish before resuming"
+                )
             if shaping:
                 raise SessionsError(
                     f"{name} is still working, so this ask goes into its current "
@@ -2187,7 +2316,8 @@ class Sessions:
         budget: Any,
         token: int,
         runner: Any,
-        base: str | None = None,
+        base: str | None,
+        options: _RunOptions,
     ) -> Answer:
         """The worker body: run, then land. Never raises.
 
@@ -2196,13 +2326,13 @@ class Sessions:
         runner's failure as ``failed`` with the exception's text, and a
         failure to land the answer as the answer plus what went wrong.
         """
-        extra = self._extra(runner, base)
         try:
             self._retire_strays(name, self._run_id(token))
             try:
-                with self._as_worker():
-                    out = runner.run(name, task, budget=budget, **extra)
-                answer = out if isinstance(out, Answer) else Answer(text=str(out))
+                prompt, extra = options.prepare(runner, task, base)
+                with self._as_worker(), options.running(name):
+                    out = runner.run(name, prompt, budget=budget, **extra)
+                answer = options.answer(out, extra)
             except BaseException as exc:  # noqa: BLE001 - the job must resolve
                 answer = Answer(text=_error_text(exc), status="failed")
             return self._settle(name, task, answer, token)
@@ -2225,14 +2355,14 @@ class Sessions:
         budget: Any,
         token: int,
         runner: Any,
-        base: str | None = None,
+        base: str | None,
+        options: _RunOptions,
     ) -> Answer:
         """:meth:`_work` for an async runner, on the helper's loop: the
         run awaits a slot (``max_workers``), and the landing, which does
         store work, runs on a thread. A cancel stops the run (see
         :meth:`cancel`); its answer is then discarded as any cancelled
         job's is. Never raises."""
-        extra = self._extra(runner, base)
         with self._lock:
             if token in self._stillborn:
                 # Cancelled before it began; the cancel freed it.
@@ -2245,12 +2375,14 @@ class Sessions:
         try:
             await asyncio.to_thread(self._retire_strays, name, self._run_id(token))
             try:
+                prompt, extra = options.prepare(runner, task, base)
                 assert self._slots is not None
                 async with self._slots:
-                    out = await runner.run(  # type: ignore[misc]
-                        name, task, budget=budget, **extra
-                    )
-                answer = out if isinstance(out, Answer) else Answer(text=str(out))
+                    with options.running(name):
+                        out = await runner.run(  # type: ignore[misc]
+                            name, prompt, budget=budget, **extra
+                        )
+                answer = options.answer(out, extra)
             except asyncio.CancelledError:
                 answer = Answer(text="the run was stopped", status="failed")
             except BaseException as exc:  # noqa: BLE001 - the job must resolve
@@ -2262,14 +2394,6 @@ class Sessions:
                 self._async_runs.discard(token)
                 self._run_args.pop(token, None)
             self._release(name, token)
-
-    def _extra(self, runner: Any, base: str | None) -> dict[str, Any]:
-        """The fork point, for a runner whose signature accepts it: an
-        embedder's runner written without the parameter gets the call it
-        was written for."""
-        if not _accepts_forked_at(runner):
-            return {}
-        return {"forked_at": base}
 
     def _settle(self, name: str, task: str, answer: Answer, token: int) -> Answer:
         """Land the run's answer. Never raises: a failure to land is the
@@ -2589,6 +2713,9 @@ class Sessions:
             if unanswered:
                 said = replace(answer, text=answer.text + unanswered_text(unanswered))
             if asks:
+                # A later follow-up never opted in to silence.
+                if said.status == "nothing":
+                    said = replace(said, status="answered")
                 provenance = dict(said.provenance)
                 provenance["asks"] = [{"task": a.task, "state": a.state} for a in asks]
                 said = replace(said, provenance=provenance)
@@ -2597,6 +2724,7 @@ class Sessions:
                 state="done",
                 finished=now,
                 answered=said.status,
+                quiet=row.quiet or said.status == "nothing",
                 ref=said.ref,
                 changed=dict(said.changed),
                 uncommitted=said.uncommitted,
@@ -2714,7 +2842,18 @@ class Sessions:
             if not stale and not closed:
                 self._children[token] = child
                 try:
-                    self._schedule_locked(name, prompt, budget, token, runner, base)
+                    self._schedule_locked(
+                        name,
+                        prompt,
+                        budget,
+                        token,
+                        runner,
+                        base,
+                        _RunOptions(
+                            origin=self._parent_origin
+                            or {"session": self._ws.session, "run": row.run}
+                        ),
+                    )
                 except BaseException as exc:  # noqa: BLE001 - resolve it below
                     self._children.pop(token, None)
                     failure = exc
@@ -2868,6 +3007,7 @@ def _run_call(
     *,
     scope: str | None = None,
     turn_run: str | None = None,
+    quiet: bool = False,
 ) -> Call:
     """Add a row for run ``run`` of child ``name``, asked ``task``,
     running under the table ``owner`` names, in turn attempt ``scope`` of
@@ -2890,6 +3030,7 @@ def _run_call(
         asks=asks,
         scope=scope,
         run=turn_run,
+        quiet=quiet,
     )
     rows.calls[row_id] = row
     return row
@@ -3323,6 +3464,8 @@ def run_action(
     stop: "Callable[[], str | None] | None" = None,
     wakes: bool = False,
     terminal: bool = False,
+    allow_nothing: bool = False,
+    all_jobs: bool = False,
 ) -> str:
     """Dispatch one ``sessions`` tool call and render its result.
 
@@ -3371,18 +3514,30 @@ def run_action(
                 fork_from=fork_from or None,
                 resume=resume or None,
                 wait=wait and stop is None,
+                allow_nothing=allow_nothing,
             )
             if isinstance(out, Answer):
+                if terminal and out.status == "nothing":
+                    return ""
                 return render_answer(out, terminal=terminal)
             if wait and stop is not None:
                 return _waited(
                     sessions, out, task, stop, sent=bool(resume), wakes=wakes, verb=verb
                 )
+            if allow_nothing:
+                return f"Asked {out.name}. If it finds nothing, nothing wakes you. Read it with {verb} result {out.name}."
             if resume:
                 return render_sent(out, task, wakes=wakes, verb=verb)
             return render_job(out, wakes=wakes, verb=verb)
         if action == "list":
-            return render_jobs(sessions.list(), verb=verb)
+            rows = sessions._rows()
+            jobs = _jobs(rows)
+            enclosing = getattr(sessions._terminal, "call", None)
+            if enclosing is not None and enclosing.fire is not None:
+                jobs = [j for j in jobs if rows.children[j.name].fire == enclosing.id]
+            elif terminal and not all_jobs:
+                jobs = [j for j in jobs if rows.children[j.name].fire is None]
+            return render_jobs(jobs, verb=verb)
         if action in ("result", "cancel", "pin"):
             if not name.strip():
                 return f"sessions {action} needs a name (`sessions list` has them)."
@@ -3473,5 +3628,7 @@ def _waited(
 
     answer = sessions._wait_until(job.name, look)
     if answer is not None:
+        if verb == "ws-sessions" and answer.status == "nothing":
+            return ""
         return render_answer(answer, terminal=verb == "ws-sessions")
     return render_unwaited(job, task, why[0], sent=sent, wakes=wakes)

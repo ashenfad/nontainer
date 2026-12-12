@@ -23,6 +23,7 @@ if TYPE_CHECKING:
 
     from .inbox import Inbox, NoteImage
     from .schedule_specs import ScheduleSpec
+    from .sessions import Sessions
     from .store import Store
     from .workspace import TerminalResult, Workspace
 
@@ -89,6 +90,7 @@ class FireResult:
 class _Execution:
     fire: Fire
     paused_at_start: bool = False
+    delegate_error: str | None = None
     notes: list[tuple[str, tuple[NoteImage, ...]]] = field(default_factory=list)
 
 
@@ -264,10 +266,13 @@ def run_fire(
     skip: str | None = None,
     root: str | None = None,
 ) -> FireResult:
-    """Run one occurrence without a model, at most once per occurrence key.
+    """Run one occurrence at most once per occurrence key.
 
     The factory receives only admitted occurrences. It yields the existing
-    workspace or its Toolset, and controls its lifetime.
+    workspace or its Toolset, and controls its lifetime. Yield a pair
+    ``(workspace, sessions)`` to explicitly grant terminal delegation.
+    The helper must use this session's shared call table and run async
+    delegates on another thread's event loop.
     """
     started = time.monotonic()
     now = time.time() if now is None else now
@@ -388,10 +393,12 @@ def run_fire(
         waking = _recover(store, table, registry, inbox, now=now, exclude=fire.id)
         try:
             with open(session, fire) as opened:
-                ws, custom_inbox = _workspace(opened, session)
+                ws, custom_inbox, sessions = _workspace(opened, session)
                 if custom_inbox is not None:
                     inbox = custom_inbox
-                result = _execute(store, ws, registry, table, live, fire, timeout, arm)
+                result = _execute(
+                    store, ws, registry, table, live, fire, timeout, arm, sessions
+                )
         except Exception as error:
             # If landing was already completed, its row is authoritative even
             # when releasing the workspace subsequently fails.
@@ -428,15 +435,21 @@ def run_fire(
         live.forget()
 
 
-def _workspace(opened: Any, session: str) -> tuple[Workspace, Inbox | None]:
+def _workspace(
+    opened: Any, session: str
+) -> tuple[Workspace, Inbox | None, Sessions | None]:
     from .inbox import Inbox
+    from .sessions import Sessions
     from .workspace import Workspace
 
+    sessions = None
     inbox = None
     workspace = None
     parts = opened if isinstance(opened, tuple) else (opened,)
     for part in parts:
-        if isinstance(part, Workspace):
+        if isinstance(part, Sessions):
+            sessions = part
+        elif isinstance(part, Workspace):
             workspace = part
             inbox = getattr(part, "_schedule_inbox", None) or inbox
         elif isinstance(part, Inbox):
@@ -448,7 +461,20 @@ def _workspace(opened: Any, session: str) -> tuple[Workspace, Inbox | None]:
         raise WorkspaceError(
             f"open() must yield the existing workspace for {session!r}"
         )
-    return workspace, inbox
+    if sessions is not None:
+        if (
+            workspace.frozen
+            or sessions.workspace is not workspace
+            or not sessions.calls.shared
+        ):
+            raise WorkspaceError(
+                "fire delegation requires the home workspace and store.calls(session)"
+            )
+        if sessions._on_runner_loop():
+            raise WorkspaceError(
+                "run the fire on a worker, outside its delegate event loop"
+            )
+    return workspace, inbox, sessions
 
 
 def _execute(
@@ -460,8 +486,9 @@ def _execute(
     fire: Fire,
     timeout: threading.Event,
     arm: Callable[[float], None],
+    sessions: Sessions | None,
 ) -> FireResult:
-    from .schedule_terminal import fire_terminal
+    from .schedule_terminal import delegated_terminal, fire_terminal
 
     hold_close(ws)
     try:
@@ -519,7 +546,10 @@ def _execute(
             if interrupted is not None:
                 _end(table, live, interrupted)
                 return interrupted
-            outcome = fire_terminal(scratch, fire.command)
+            if sessions is None:
+                outcome = fire_terminal(scratch, fire.command)
+            else:
+                outcome = delegated_terminal(scratch, execution, sessions, live)
             if not spec.can_write:
                 outcome = _explain_readonly(outcome)
             result = _interrupted(fire, live, timeout)
@@ -539,6 +569,8 @@ def _execute(
                 error=None if outcome else f"command exited {outcome.exit_code}",
                 missed=fire.missed,
             )
+            if execution.delegate_error and result.state == "ok":
+                result = replace(result, state="failed", error=execution.delegate_error)
             if spec.can_write and scratch.uncommitted:
                 scratch.commit({"tool": "ws-cron"})
             final, refused = _schedule_changes(store, scratch, base, spec.path)
@@ -996,7 +1028,11 @@ def _recover(
     snapshot = table.records.rows()
     wall_time = time.time()
     if any(
-        row.fire is not None and table.lapsed(row, wall_time)
+        (
+            row.fire is not None
+            or (row.child in snapshot.children and snapshot.children[row.child].fire)
+        )
+        and table.lapsed(row, wall_time)
         for row in snapshot.calls.values()
     ):
         table.reconcile()
@@ -1012,7 +1048,7 @@ def _recover(
             name = row.fire["name"]
             discard_holds |= name in held_names
             held_names.add(name)
-        trim |= _compactable(row, now)
+        trim |= _compactable(row, now) and row.fire.get("trimming_until", 0) <= now
         if row.running or (row.recorded and row.noted):
             continue
         fire = _fire(row)
@@ -1030,6 +1066,14 @@ def _recover(
                 continue
             row = _current_row(table, row.id)
         elif row.state == "lost" and row.fire["result"] is None:
+            for child in snapshot.calls.values():
+                if (
+                    child.child
+                    and child.running
+                    and child.run == row.id
+                    and child.scope == row.scope
+                ):
+                    table._request_kill(child.id)
             draft = row.fire.get("draft")
             commit = (
                 _landed_commit(store, fire)
@@ -1071,7 +1115,7 @@ def _recover(
     if discard_holds:
         _discard_older_holds(store, table)
     if trim:
-        _trim(table, now, exclude=exclude)
+        _trim(store, table, now, exclude=exclude)
     return waking
 
 
@@ -1142,23 +1186,87 @@ def _compactable(row: Call, now: float) -> bool:
     )
 
 
-def _trim(table: CallTable, now: float, *, exclude: str | None = None) -> None:
+def _trim(
+    store: Store, table: CallTable, now: float, *, exclude: str | None = None
+) -> None:
+    # Fence resumes and pins before deleting branches as the idle sweep does.
+    # A second clock can retry a crashed deletion after the lease, including
+    # the case where the branches are gone but their records are still here.
     def trim(rows, read):
         for id, expires in list(rows.fire_claims.items()):
             if now > expires:
                 del rows.fire_claims[id]
-        removed = {
-            row.id
-            for row in rows.calls.values()
-            if row.id != exclude and _compactable(row, now)
-        }
-        for id in removed:
-            row = rows.calls.pop(id)
-            if now <= row.fire["expires"]:
-                rows.fire_claims[id] = row.fire["expires"]
+        removed = set()
+        claimed = {}
+        children = {}
+        for child in rows.children.values():
+            if child.fire is not None:
+                children.setdefault(child.fire, []).append(child)
+        running = {r.child for r in rows.calls.values() if r.running and r.child}
+        for row in list(rows.calls.values()):
+            if (
+                row.id == exclude
+                or not _compactable(row, now)
+                or row.fire.get("trimming_until", 0) > now
+            ):
+                continue
+            owned = children.get(row.id, ())
+            if any(child.name in running for child in owned):
+                continue  # A stopped synchronous runner still holds the branch.
+            names = []
+            for child in owned:
+                if child.pinned:
+                    rows.children[child.name] = replace(child, fire=None)
+                else:
+                    rows.children[child.name] = replace(child, expired=True)
+                    names.append(child.name)
+            if names:
+                claimed[row.id] = names
+                rows.calls[row.id] = replace(
+                    row,
+                    fire={
+                        **row.fire,
+                        "trimming": table.owner,
+                        "trimming_until": now + 90,
+                    },
+                )
+            else:
+                forget(rows, row, removed)
+        return claimed, {}, removed
+
+    def forget(rows, row, removed):
+        del rows.calls[row.id]
+        removed.add(row.id)
+        if now <= row.fire["expires"]:
+            rows.fire_claims[row.id] = row.fire["expires"]
+
+    claimed = table.records.change(trim)
+    if not claimed:
+        return
+    names = [name for group in claimed.values() for name in group]
+    try:
+        gone = set(table._expire(store, names, min_age=3600))
+    except Exception:
+        _log.warning("expiring scheduled delegates failed", exc_info=True)
+        return
+
+    def finish(rows, read):
+        removed = set()
+        for id, group in claimed.items():
+            row = rows.calls.get(id)
+            if not row or row.fire.get("trimming") != table.owner:
+                continue
+            if not gone.issuperset(group):
+                continue
+            for name in group:
+                del rows.children[name]
+                for run in rows.runs(name):
+                    del rows.calls[run.id]
+                    removed.add(run.id)
+            forget(rows, row, removed)
         return None, {}, removed
 
-    table.records.change(trim)
+    table.records.change(finish)
 
 
 def _external_kill(registry: Any, fire: Fire) -> None:

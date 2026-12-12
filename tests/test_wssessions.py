@@ -165,7 +165,7 @@ def test_new_delegate_reads_committed_home_and_stdin_without_splitting_call(
         "ask",
         "ask a b",
         "ask ''",
-        "ask --allow-nothing x",
+        "ask --allow-nothing --allow-nothing x",
         "ask --inherit maybe x",
         "ask --name a --resume b x",
         "ask --fork-from unknown x",
@@ -408,3 +408,40 @@ def test_guest_cannot_save_a_reply_can_retry_result(tmp_path, monkeypatch):
         assert "CLEAR" in tools.terminal("ws-sessions result scout").text
         assert runner.tasks == [("lead.scout", "review")]
         assert not sessions.inbox.pending()
+
+
+def test_quiet_fallback_is_opt_in_and_leaves_no_newline(setup):
+    ws, runner, sessions = setup
+    tools = terminal(setup)
+
+    def answer(session, task, *, budget):
+        runner.tasks.append(task)
+        return "NOTHING\nNo matching issue"
+
+    runner.run = answer
+    out = tools.terminal(
+        "ws-sessions ask --wait --allow-nothing --name quiet check > report"
+    )
+    assert not out.is_error
+    assert ws.files.read("report") == b""
+    assert "NOTHING" in runner.tasks[0]
+    assert sessions.result("quiet").text == "No matching issue"
+    assert sessions.result("quiet").status == "nothing"
+    assert not sessions.inbox.pending()
+    out = tools.terminal("ws-sessions ask --wait --name loud check")
+    assert "NOTHING" in out.text
+    assert runner.tasks[1] == "check"
+    assert sessions.result("loud").status == "answered"
+
+
+def test_unrequested_typed_nothing_is_an_ordinary_answer(setup):
+    from nontainer import Answer
+
+    _, runner, sessions = setup
+    runner.run = lambda *args, **kwargs: Answer("still deliver", status="nothing")
+    job = sessions.ask("review")
+    sessions.calls.wait(job.call, timeout=5)
+    sessions.calls.reconcile()
+    assert sessions.result(job.name).status == "answered"
+    (note,) = sessions.inbox.pending()
+    assert "still deliver" in note.text
