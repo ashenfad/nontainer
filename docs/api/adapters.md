@@ -12,7 +12,8 @@ Toolset(
     *,
     tools: "auto" | "terminal" | "split" = "auto",
     apps: AppRuntime | None = None,     # adds test_app
-    sessions: SessionRunner | Sessions | None = None,  # adds sessions
+    sessions: SessionRunner | Sessions | None = None,
+    sessions_interface: "tool" | "terminal" = "tool",
     terminal_primer: str | None = None,
     python_primer: str | None = None,
     vision: bool = True,                # False: no view_image (test_app's output
@@ -37,7 +38,7 @@ Toolset(
 )
 toolset.tools() -> list[Tool]           # the set, in a stable order
 toolset.description(name) -> str
-toolset.terminal(command, cwd=None) -> ToolOutput
+toolset.terminal(command, cwd=None, *, cancelled=None) -> ToolOutput
                                         # and file_write, file_edit, view_image,
                                         # run_python(code, cwd=None), test_app,
                                         # sessions_action
@@ -423,6 +424,10 @@ and an ask in a turn already stopped returns `NOT_RUN`. `ws-ps kill`
 stops it too. A stopped run's answer is discarded, and the agent is
 told it was stopped in a note, unless the stop was quiet.
 
+**Terminal delegation.** Choose [`sessions_interface="terminal"`](../sessions.md#terminal-delegation)
+to expose `ws-sessions` during terminal calls. The harness may pass
+`cancelled` to `toolset.terminal` to end a delegate wait.
+
 **Waiting for a delegate.** A `sessions` ask with `wait=true` waits on
 the run's row. A kill or a stop of the turn ends the wait with the run.
 The wait alone ends before the answer, giving the turn back, when:
@@ -557,8 +562,8 @@ WorkspaceTools(
     *,
     tools: "auto" | "terminal" | "split" = "auto",
     apps: AppRuntime | None = None,     # adds the test_app tool
-    sessions: SessionRunner | Sessions | None = None,  # adds the sessions tool;
-                                        # a runner's helper is tk.sessions
+    sessions: SessionRunner | Sessions | None = None,  # helper on tk.sessions
+    sessions_interface: "tool" | "terminal" = "tool",
     commit: "call" | "turn" = "call",
     session_db: KvgitSessionDb | KvgitStoreDb | None = None,  # conversation in the branch
     inbox: Inbox | None = None,         # mid-run notes; tk.inbox otherwise
@@ -1046,6 +1051,7 @@ fails) are in [compaction.md](../compaction.md).
 
 ```python
 build_server(workspace, *, tools="auto", apps=None, sessions=None,
+             sessions_interface="tool",
              name="nontainer", terminal_primer=None,
              python_primer=None, calls="in_place", schedule_registry=None,
              schedule_timezone="UTC") -> FastMCP

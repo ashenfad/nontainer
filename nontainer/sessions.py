@@ -309,6 +309,7 @@ class Sessions:
         #: a run id is ``<owner>.<token>``.
         self._owner = secrets.token_hex(6)
         self._ws = workspace
+        self._terminal = threading.local()
         self._runner = runner
         self._budget = budget
         self._max_workers = max_workers
@@ -667,15 +668,32 @@ class Sessions:
             return self._wait_job(child_name)
         return job
 
+    @contextmanager
+    def _from_terminal(self, call: Call) -> Iterator[None]:
+        """Bind an ask to its enclosing terminal, even if it detached
+        and another turn has since begun. Never pass this to a worker."""
+        self._terminal.call = call
+        try:
+            yield
+        finally:
+            del self._terminal.call
+
+    def _ask_owner(self) -> tuple[str | None, str | None]:
+        call = getattr(self._terminal, "call", None)
+        if call is not None:
+            return call.scope, call.run
+        turn = self._ws.turns.for_call()
+        return (turn.scope, turn.run_id) if turn is not None else (None, None)
+
     def _check_turn(self) -> None:
         """Refuse an ask made in a turn attempt that was stopped, before
         anything is forked or sent: :class:`~nontainer.ScopeClosed`. The
         change that adds the run checks again, for a stop that comes
         while the fork is being made."""
-        turn = self._ws.turns.for_call()
-        if turn is not None and self._table.closed(turn.scope):
+        scope, _ = self._ask_owner()
+        if scope is not None and self._table.closed(scope):
             raise ScopeClosed(
-                f"turn attempt {turn.scope!r} was stopped: sessions ask did not start"
+                f"turn attempt {scope!r} was stopped: sessions ask did not start"
             )
 
     def _discard_fork(self, name: str) -> None:
@@ -1371,6 +1389,15 @@ class Sessions:
         minted = name is None
         wanted = name or pet_name()
         with self._ws.lock:
+            # A terminal is still composing its commit. An ordinary
+            # fork would commit half the command in place, and scratch
+            # edits would be invisible anyway. Always read home HEAD.
+            if (
+                at is None
+                and hasattr(self._terminal, "call")
+                and self._ws.caps.versioned
+            ):
+                at = self._ws.ref
             for attempt in range(_MINT_TRIES if minted else 1):
                 candidate = self._scoped(wanted, attempt)
                 try:
@@ -1480,9 +1507,7 @@ class Sessions:
             token = self._token + 1
             run = self._run_id(token)
             now = time.time()
-            turn = self._ws.turns.for_call()
-            scope = None if turn is None else turn.scope
-            turn_run = None if turn is None else turn.run_id
+            scope, turn_run = self._ask_owner()
 
             def install(rows: CallRows, read: Any) -> Any:
                 asked_in = self._table.admit(rows, scope, turn_run, "sessions ask")
@@ -1648,9 +1673,7 @@ class Sessions:
         while the note went in refuses the ask with
         :class:`~nontainer.ScopeClosed`, and the note is taken back.
         """
-        turn = self._ws.turns.for_call()
-        scope = None if turn is None else turn.scope
-        turn_run = None if turn is None else turn.run_id
+        scope, turn_run = self._ask_owner()
         rows = self._rows()
         name = self._resolve(resume, rows)
         for _ in range(_MINT_TRIES):
@@ -3191,7 +3214,9 @@ def _as_call(job: Job) -> str:
     return f" (call {job.call})" if job.call else ""
 
 
-def render_sent(job: Job, task: str, *, wakes: bool = False) -> str:
+def render_sent(
+    job: Job, task: str, *, wakes: bool = False, verb: str = "sessions"
+) -> str:
     """What a caller reads once an ask has gone to a delegate it already
     has: the same either way, since which run answers is the helper's
     business, not the caller's. ``wakes``: the harness starts a turn for
@@ -3201,18 +3226,18 @@ def render_sent(job: Job, task: str, *, wakes: bool = False) -> str:
         f"sent to {job.name}{_as_call(job)}: {_summary(task)}\n"
         "a delegate still working reads it at its next tool result; otherwise "
         "it starts the next run. Either way its answer covers it, and "
-        f"`sessions result {job.name}` collects that once it lands." + _wake(wakes)
+        f"`{verb} result {job.name}` collects that once it lands." + _wake(wakes)
     )
 
 
-def render_job(job: Job, *, wakes: bool = False) -> str:
+def render_job(job: Job, *, wakes: bool = False, verb: str = "sessions") -> str:
     """The line a caller reads when a delegate is sent off; ``wakes`` as
     for :func:`render_sent`."""
     where = f", forked from {job.origin[0]}" if job.origin else ""
     return (
         f"delegated to {job.name}{where}{_as_call(job)}: {_summary(job.task)}\n"
-        "the answer arrives on a later turn; `sessions list` shows progress "
-        f"and `sessions result {job.name}` collects it." + _wake(wakes)
+        f"the answer arrives on a later turn; `{verb} list` shows progress "
+        f"and `{verb} result {job.name}` collects it." + _wake(wakes)
     )
 
 
@@ -3233,11 +3258,11 @@ def render_unwaited(
     )
 
 
-def render_jobs(jobs: "list[Job]") -> str:
+def render_jobs(jobs: "list[Job]", *, verb: str = "sessions") -> str:
     """Every job this session has, one per line."""
     if not jobs:
         return (
-            "no delegated jobs yet. `sessions ask` with a task forks this "
+            f"no delegated jobs yet. `{verb} ask` with a task forks this "
             "session and puts an agent on it."
         )
     lines = [f"{len(jobs)} job(s):"]
@@ -3252,12 +3277,17 @@ def render_jobs(jobs: "list[Job]") -> str:
         elif job.status == "expired":
             # Pointing at `sessions result` here would name a verb that
             # refuses: the answer went with the branch.
-            line += "  (branch swept; sessions ask to run it again)"
+            line += f"  (branch swept; {verb} ask to run it again)"
         elif job.status == "lost":
-            line += f"  (its run stopped; sessions resume {job.name} to go on)"
+            resume = (
+                "ws-sessions ask --resume"
+                if verb == "ws-sessions"
+                else "sessions resume"
+            )
+            line += f"  (its run stopped; {resume} {job.name} to go on)"
         else:
             paths = sum(len(v) for v in job.changed.values())
-            line += f"  ({paths} path(s); sessions result {job.name})"
+            line += f"  ({paths} path(s); {verb} result {job.name})"
             if job.uncommitted:
                 line += " [left work uncommitted]"
         if job.origin:
@@ -3281,10 +3311,12 @@ def run_action(
     wait: bool = False,
     stop: "Callable[[], str | None] | None" = None,
     wakes: bool = False,
+    terminal: bool = False,
 ) -> str:
     """Dispatch one ``sessions`` tool call and render its result.
 
-    Every refusal comes back as text rather than an exception: a tool
+    With terminal=True, refusals raise for a nonzero exit. Otherwise
+    every refusal comes back as text rather than an exception: a tool
     result is what the model reads, and "no job named x" is something
     it can act on where a traceback is not. The one refusal that is not
     a failure — the delegate has not answered yet — says so in those
@@ -3304,6 +3336,7 @@ def run_action(
     delegate's answer that comes as a note, for a harness that starts a
     turn for one (:data:`~nontainer.inbox.WAKE_HINT`).
     """
+    verb = "ws-sessions" if terminal else "sessions"
     try:
         if action == "resume":
             # What the description's `resume=<name>` reads as to a model
@@ -3329,23 +3362,23 @@ def run_action(
                 wait=wait and stop is None,
             )
             if isinstance(out, Answer):
-                return render_answer(out)
+                return render_answer(out, terminal=terminal)
             if wait and stop is not None:
                 return _waited(
-                    sessions, out, task, stop, sent=bool(resume), wakes=wakes
+                    sessions, out, task, stop, sent=bool(resume), wakes=wakes, verb=verb
                 )
             if resume:
-                return render_sent(out, task, wakes=wakes)
-            return render_job(out, wakes=wakes)
+                return render_sent(out, task, wakes=wakes, verb=verb)
+            return render_job(out, wakes=wakes, verb=verb)
         if action == "list":
-            return render_jobs(sessions.list())
+            return render_jobs(sessions.list(), verb=verb)
         if action in ("result", "cancel", "pin"):
             if not name.strip():
                 return f"sessions {action} needs a name (`sessions list` has them)."
             if action == "result":
                 # Read here, the answer's pending note would only say it
                 # again.
-                return render_answer(sessions.collect(name))
+                return render_answer(sessions.collect(name), terminal=terminal)
             # The job's own name, not the one typed: a short name finds
             # its child, and the verbs these lines suggest take the whole
             # branch name (ws-git knows no short one).
@@ -3386,11 +3419,15 @@ def run_action(
             'with action="ask", resume="<name>".'
         )
     except JobRunning as e:
+        if terminal:
+            raise
         return str(e)
     except ScopeClosed:
         # The turn that asked was stopped: the caller says so its way.
         raise
     except (SessionsError, ValueError, WorkspaceError) as e:
+        if terminal:
+            raise
         return f"sessions {action} failed: {e}"
 
 
@@ -3402,6 +3439,7 @@ def _waited(
     *,
     sent: bool,
     wakes: bool = False,
+    verb: str = "sessions",
 ) -> str:
     """The rest of an ask with ``wait`` that ``stop`` may cut short: the
     answer, or what the ask did and why the wait ended."""
@@ -3412,8 +3450,8 @@ def _waited(
             "sessions: not waiting for %s on the loop its runner runs on", job.name
         )
         if sent:
-            return render_sent(job, task, wakes=wakes)
-        return render_job(job, wakes=wakes)
+            return render_sent(job, task, wakes=wakes, verb=verb)
+        return render_job(job, wakes=wakes, verb=verb)
     why: list[str] = []
 
     def look() -> bool:
@@ -3424,5 +3462,5 @@ def _waited(
 
     answer = sessions._wait_until(job.name, look)
     if answer is not None:
-        return render_answer(answer)
+        return render_answer(answer, terminal=verb == "ws-sessions")
     return render_unwaited(job, task, why[0], sent=sent, wakes=wakes)

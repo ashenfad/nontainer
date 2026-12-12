@@ -1,0 +1,340 @@
+"""Opt-in terminal delegation. Run lock-sensitive cases in a bounded process."""
+
+import subprocess
+import sys
+import threading
+from contextlib import nullcontext
+
+import pytest
+
+from nontainer import Store
+from nontainer.adapters.tools import Toolset
+from nontainer.inbox import Inbox
+from nontainer.sessions import Sessions
+
+BRIEF = "Review the diff.\nReport conflicts.\n"
+PIPE = r"printf 'Review the diff.\nReport conflicts.\n' | ws-sessions ask --wait -"
+
+
+class Runner:
+    def __init__(self):
+        self.tasks = []
+        self.started = threading.Event()
+        self.gate = threading.Event()
+        self.gate.set()
+
+    def run(self, session, task, *, budget=None):
+        self.tasks.append((session, task))
+        self.started.set()
+        assert self.gate.wait(10)
+        return "CLEAR"
+
+
+def _proof(root, mode, guest):
+    import nontainer.adapters.tools as tools
+
+    tools.DETACH_GRACE = 0.05
+    options = {}
+    if guest:
+        from nontainer.executor_dud import DudExecutor
+
+        options["executor_factory"] = lambda: DudExecutor(backend="subprocess")
+
+    runner = Runner()
+    with (
+        Store(root) as store,
+        store.open("lead", **options) as ws,
+        Sessions(ws, runner, inbox=Inbox()) as sessions,
+    ):
+        tk = Toolset(
+            ws,
+            sessions=sessions,
+            sessions_interface="terminal",
+            calls=mode,
+            detach=False if guest else None,
+            wakes=True,
+        )
+        turn = ws.turns.begin("first")
+        out = tk.terminal(PIPE)
+        assert not out.is_error and out.text.count("CLEAR") == 1, out
+        (job,) = sessions.list()
+        assert runner.tasks == [(job.name, BRIEF)]
+        assert not sessions.inbox.pending()
+        row = sessions.calls.get(job.call)
+        assert (row.scope, row.run, row.child) == (turn.scope, "first", job.name)
+        assert job.name.startswith("lead.") and ".call-" not in job.name
+        runner.gate.clear()
+        runner.started.clear()
+        results = []
+        thread = threading.Thread(target=lambda: results.append(tk.terminal(PIPE)))
+        thread.start()
+        assert runner.started.wait(10)
+        sessions.inbox.put("change of plan", kind="principal")
+        thread.join(10)
+        (early,) = results
+        assert "stopped waiting" in early.text and "note for you" in early.text, early
+        assert "ws-ps kill" in early.text and "CLEAR" not in early.text
+        (running,) = [j for j in sessions.list() if j.status == "running"]
+        assert running.name in tk.terminal("ws-sessions ls").text
+        runner.gate.set()
+        sessions.calls.wait(running.call, timeout=10)
+        sessions.close()
+        (note,) = [n for n in sessions.inbox.pending() if n.answer]
+        assert note.answer.branch == running.name and note.answer.text == "CLEAR"
+        assert runner.tasks[-1] == (running.name, BRIEF)
+        turn.end("completed")
+
+
+@pytest.mark.parametrize("mode", ["in_place", "fork"])
+@pytest.mark.parametrize("guest", [False, True])
+def test_piped_wait_and_interruption(tmp_path, mode, guest):
+    if guest:
+        pytest.importorskip("dud")
+    done = subprocess.run(
+        [sys.executable, __file__, str(tmp_path / "store"), mode, str(guest)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert done.returncode == 0, done.stderr
+
+
+if __name__ == "__main__":
+    _proof(sys.argv[1], sys.argv[2], sys.argv[3] == "True")
+
+
+@pytest.fixture
+def setup(tmp_path):
+    runner = Runner()
+    with (
+        Store(tmp_path / "store") as store,
+        store.open("lead") as ws,
+        Sessions(ws, runner, inbox=Inbox()) as sessions,
+    ):
+        yield ws, runner, sessions
+        runner.gate.set()
+
+
+def terminal(setup, **options):
+    ws, runner, sessions = setup
+    return Toolset(ws, sessions=sessions, sessions_interface="terminal", **options)
+
+
+def test_interface_is_scoped_to_this_toolset(setup):
+    ws, runner, sessions = setup
+    enabled = terminal(setup)
+    legacy = Toolset(ws, sessions=sessions)
+    disabled = Toolset(ws, sessions_interface="terminal")
+    for tools in (enabled, legacy, disabled):
+        assert ("sessions" in {t.name for t in tools.tools()}) == (tools is legacy)
+        assert ("ws-sessions" in tools.description("terminal")) == (tools is enabled)
+        out = tools.terminal("ws-sessions --help")
+        assert out.is_error == (tools is not enabled)
+    assert "ws-sessions" not in ws.runtime.commands
+    assert ws.terminal("ws-sessions ask oops").exit_code
+    assert not runner.tasks
+
+
+@pytest.mark.parametrize("mode", ["in_place", "fork"])
+def test_new_delegate_reads_committed_home_and_stdin_without_splitting_call(
+    setup, mode
+):
+    ws, runner, sessions = setup
+    tools = terminal(setup, calls=mode)
+    ws.files.write("draft", "old")
+    before = ws.head
+    out = tools.terminal(
+        "echo new > draft; cat draft | ws-sessions ask --name proof --wait - | cat > report; echo done > after"
+    )
+    assert not out.is_error and "excluding pending edits" in out.text, out
+    assert runner.tasks == [("lead.proof", "new\n")]
+    assert sessions.base("lead.proof") == before
+    with ws.store.open("lead.proof") as child:
+        assert child.files.read("draft") == b"old"
+        assert "ws-sessions" not in child.runtime.commands
+    assert ws.files.read("draft") == b"new\n"
+    assert ws.files.read("after") == b"done\n"
+    assert ws.files.read("report").count(b"CLEAR") == 1
+    assert ws.log()[0].parents == (before,)
+    assert not sessions.inbox.pending()
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        "ask",
+        "ask a b",
+        "ask ''",
+        "ask --allow-nothing x",
+        "ask --inherit maybe x",
+        "ask --name a --resume b x",
+        "ask --fork-from unknown x",
+        "ask --paths '[bad' x",
+        "ask --path a --paths '[]' x",
+        "ask --wait --wait x",
+        "ask --name bad/name x",
+        "result missing",
+        "cancel",
+        "ls extra",
+        "others",
+        "published",
+    ],
+)
+def test_refusals_are_nonzero_and_start_nothing(setup, args):
+    tools = terminal(setup)
+    assert tools.terminal("ws-sessions " + args).is_error
+    assert not tools.sessions.list()
+
+
+def test_empty_pipe_and_quoted_task_fork_view_pin_and_resume(setup):
+    ws, runner, sessions = setup
+    tools = terminal(setup)
+    with ws.store.open("source") as source:
+        source.files.write("one file", "one")
+        source.files.write("secret", "secret")
+    assert not tools.terminal("printf '' | ws-sessions ask -").is_error
+    assert not sessions.list()
+    out = tools.terminal(
+        "ws-sessions ask --name reviewer --inherit fresh --fork-from source "
+        "--path 'one file' 'sessions result ; $TASK'"
+    )
+    assert "ws-sessions result lead.reviewer" in out.text, out
+    sessions.calls.wait(sessions.list()[0].call, timeout=10)
+    with ws.store.open("lead.reviewer") as child:
+        assert child.files.read("one file") == b"one"
+        assert not child.files.exists("secret")
+    assert tools.terminal("ws-sessions ask --name reviewer again").is_error
+    assert "pinned" in tools.terminal("ws-sessions pin reviewer").text
+    listing = tools.terminal("ws-sessions list").text
+    assert "[pinned]" in listing and "[from source]" in listing
+    assert "sessions result ; $TASK" in listing
+    assert "ws-sessions result lead.reviewer" in listing
+    assert "CLEAR" in tools.terminal("ws-sessions result reviewer").text
+    assert (
+        "CLEAR"
+        in tools.terminal("ws-sessions ask --resume reviewer --wait -- '-again'").text
+    )
+    assert runner.tasks == [
+        ("lead.reviewer", "sessions result ; $TASK"),
+        ("lead.reviewer", "-again"),
+    ]
+    assert not sessions.inbox.pending()
+
+
+@pytest.mark.parametrize("stop", ["kill", "cancel", "turn"])
+def test_end_wait_then_stop_delegate_or_owning_turn(setup, stop):
+    ws, runner, sessions = setup
+    tools = terminal(setup, wait_limit=0.01, wakes=True)
+    runner.gate.clear()
+    turn = ws.turns.begin("r1")
+    out = tools.terminal("ws-sessions ask --name job --wait work")
+    assert "longest a wait lasts" in out.text and "the note wakes you" in out.text
+    assert tools.terminal("ws-sessions result job").is_error
+    (job,) = sessions.list()
+    assert job.status == "running"
+    if stop == "turn":
+        turn.end("cancelled")
+    else:
+        assert "cancelled" in tools.terminal(f"ws-sessions {stop} job").text
+        turn.end("completed")
+    runner.gate.set()
+    sessions.calls.wait(job.call, timeout=10)
+    assert sessions.calls.get(job.call).state == "killed"
+    if stop != "turn":
+        assert (
+            "ws-sessions ask --resume lead.job"
+            in tools.terminal("ws-sessions result job").text
+        )
+
+
+def test_schedule_preview_fire_and_publication_never_inherit_the_verb(setup):
+    from nontainer.schedule_fires import run_fire
+    from nontainer.schedule_registry import ScheduleRegistry
+
+    ws, runner, sessions = setup
+    tools = terminal(setup)
+    ws.files.write(
+        "cron/check.cron",
+        "# home=lead since=2020-01-01T00:00:00Z\n@hourly ws-sessions ask forbidden\n",
+    )
+    preview = tools.terminal("ws-cron run check")
+    assert preview.is_error and "ws-sessions" in preview.text, preview
+    result = run_fire(
+        ws.store,
+        "lead",
+        "check",
+        registry=ScheduleRegistry(ws.store),
+        open=lambda *_: nullcontext(ws),
+        manual=True,
+    )
+    assert result.state == "failed" and "ws-sessions" in result.output_tail
+    ws.files.write("app/api/probe.py", "def get(request):\n    return 'ok'\n")
+    with ws.store.publish(ws, "demo").open() as published:
+        assert "ws-sessions" not in published.runtime.commands
+        assert published.terminal("ws-sessions ask forbidden").exit_code
+        with pytest.raises(ValueError, match="ordinary writable"):
+            Toolset(
+                published, sessions=runner, inbox=Inbox(), sessions_interface="terminal"
+            )
+    assert not sessions.list()
+
+
+def test_agno_exposes_only_terminal_delegation(setup):
+    pytest.importorskip("agno")
+    from nontainer.adapters.agno import WorkspaceTools
+
+    ws, runner, sessions = setup
+    tools = WorkspaceTools(ws, sessions=sessions, sessions_interface="terminal")
+    assert "sessions" not in tools.functions
+    assert "CLEAR" in tools.functions["terminal"].entrypoint(PIPE)
+
+
+async def test_mcp_exposes_only_terminal_delegation(setup):
+    pytest.importorskip("mcp")
+    from nontainer.adapters.mcp import build_server
+
+    ws, runner, sessions = setup
+    server = build_server(ws, sessions=sessions, sessions_interface="terminal")
+    tools = {t.name: t.description for t in await server.list_tools()}
+    assert "sessions" not in tools and "ws-sessions" in tools["terminal"]
+    out = await server.call_tool("terminal", {"command": PIPE})
+    assert "CLEAR" in str(out)
+
+
+def test_policy_can_refuse_before_fork_and_observe_collected_answers(setup):
+    from nontainer.errors import SessionsError
+
+    ws, runner, _ = setup
+    delivered = []
+
+    class Policy(Sessions):
+        def ask(self, task, **options):
+            if task == "denied":
+                raise SessionsError("depth limit")
+            return super().ask(task, **options)
+
+        def collect(self, name):
+            answer = super().collect(name)
+            delivered.append(answer)
+            return answer
+
+    with Policy(ws, runner, inbox=Inbox()) as helper:
+        tools = Toolset(ws, sessions=helper, sessions_interface="terminal")
+        out = tools.terminal("ws-sessions ask --name blocked denied")
+        assert out.is_error and "depth limit" in out.text
+        assert not ws.store.exists("lead.blocked")
+        assert not tools.terminal(PIPE + " > answer").is_error
+        assert delivered == [helper.result(runner.tasks[0][0])]
+        assert not helper.inbox.pending()
+
+
+def test_cancelling_wait_leaves_answer_pending(setup):
+    ws, runner, sessions = setup
+    tools = terminal(setup)
+    runner.gate.clear()
+    out = tools.terminal(PIPE, cancelled=runner.started.is_set)
+    assert "run was cancelled" in out.text
+    runner.gate.set()
+    sessions.close()
+    (note,) = sessions.inbox.pending()
+    assert note.answer.text == "CLEAR"

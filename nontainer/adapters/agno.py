@@ -75,7 +75,7 @@ from ..turns import RunStatus, Turn
 from ..workspace import Workspace
 from . import _agno_calls
 from .render import PYTHON_UI_NOTE, ToolsMode, toolkit_instructions
-from .tools import Calls, ToolOutput, Toolset
+from .tools import Calls, SessionsInterface, ToolOutput, Toolset
 
 _logger = logging.getLogger("nontainer.adapters.agno")
 
@@ -1167,6 +1167,7 @@ class WorkspaceTools(Toolkit):
         tools: ToolsMode = "auto",
         apps: Any = None,
         sessions: Any = None,
+        sessions_interface: SessionsInterface = "tool",
         commit: str = "call",
         session_db: Any = None,
         inbox: Inbox | None = None,
@@ -1187,8 +1188,9 @@ class WorkspaceTools(Toolkit):
 
         ``sessions``: a ``SessionRunner`` (the embedder's loop) or an
         already-built ``nontainer.sessions.Sessions`` — when given, a
-        ``sessions`` tool is registered, and the agent can delegate to
-        forks of this session. No runner, no tool: an agent that cannot
+        ``sessions`` tool is registered by default. Choose
+        ``sessions_interface="terminal"`` for ``ws-sessions`` in the terminal
+        instead. No runner, no tool: an agent that cannot
         delegate is never told about delegation. Which ACTIONS a
         deployment allows is the embedder's policy on top of this.
         The built helper is on the toolkit as ``tk.sessions``, and puts
@@ -1323,6 +1325,7 @@ class WorkspaceTools(Toolkit):
             tools=tools,
             apps=apps,
             sessions=sessions,
+            sessions_interface=sessions_interface,
             terminal_primer=terminal_primer,
             python_primer=python_primer,
             vision=vision,
@@ -1367,7 +1370,14 @@ class WorkspaceTools(Toolkit):
             fc: FunctionCall = None,  # type: ignore[assignment]
         ) -> str:
             """Run a shell script in the persistent workspace."""
-            return noted(fc, toolset.terminal(command, cwd)).text
+            return noted(
+                fc,
+                toolset.terminal(
+                    command,
+                    cwd,
+                    cancelled=run_cancelled(fc) if toolset.terminal_sessions else None,
+                ),
+            ).text
 
         terminal.__doc__ = toolset.description("terminal")
 
@@ -1446,7 +1456,7 @@ class WorkspaceTools(Toolkit):
             registered.append(test_app)
 
         self.sessions = toolset.sessions
-        if toolset.sessions is not None:
+        if toolset.sessions is not None and not toolset.terminal_sessions:
             # One tool with an action argument, as test_app has: the
             # model learns one spelling for delegation, and ws-git keeps
             # the versioning verbs. paths is annotated loose for the

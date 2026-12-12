@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Batched schedule status and run timestamps** are available through `ScheduleRegistry.statuses` and `FireRecord`.
 
+- **Terminal delegation** is available with `sessions_interface="terminal"` on `Toolset`, Agno and MCP. [Using ws-sessions](docs/sessions.md#terminal-delegation)
+
 ### Changed
 
 - **Breaking: `Wake()` has an unbounded budget**. Pass `budget=10` for the former limit.

@@ -31,7 +31,7 @@ from mcp.types import CallToolResult, TextContent
 from ..inbox import Inbox
 from ..workspace import Workspace
 from .render import ToolsMode
-from .tools import Calls, ToolOutput, Toolset
+from .tools import Calls, SessionsInterface, ToolOutput, Toolset
 
 
 async def _off_loop(work: "Callable[[], Any]") -> Any:
@@ -136,6 +136,7 @@ def build_server(
     tools: ToolsMode = "auto",
     apps: Any = None,
     sessions: Any = None,
+    sessions_interface: SessionsInterface = "tool",
     name: str = "nontainer",
     terminal_primer: str | None = None,
     python_primer: str | None = None,
@@ -151,7 +152,8 @@ def build_server(
 
     ``sessions``: a ``SessionRunner`` or an already-built
     ``nontainer.sessions.Sessions`` — when given, a ``sessions`` tool is
-    registered and the agent can delegate to forks of this session. No
+    registered by default. Choose ``sessions_interface="terminal"`` for
+    ``ws-sessions`` in the terminal instead. No
     runner, no tool. A runner passed here builds a helper this server
     holds for its lifetime; pass a ``Sessions`` when you need to close
     it yourself. An answer comes back as a note, and an MCP server has
@@ -185,6 +187,7 @@ def build_server(
         tools=tools,
         apps=apps,
         sessions=sessions,
+        sessions_interface=sessions_interface,
         inbox=_answers_inbox(sessions, workspace.call_table),
         terminal_primer=terminal_primer,
         python_primer=python_primer,
@@ -219,6 +222,12 @@ def build_server(
         name="terminal", description=toolset.description("terminal") + resource_note
     )
     async def terminal(command: str, cwd: str = "") -> _TextResult:
+        if toolset.terminal_sessions:
+            return _text(
+                await _off_loop_stoppable(
+                    lambda stop: toolset.terminal(command, cwd, cancelled=stop)
+                )
+            )
         return _text(await _off_loop(lambda: toolset.terminal(command, cwd)))
 
     @server.tool(
@@ -347,7 +356,7 @@ def build_server(
         async def run_python(code: str, cwd: str = "") -> _TextResult:
             return _text(await _off_loop(lambda: toolset.run_python(code, cwd)))
 
-    if toolset.sessions is not None:
+    if toolset.sessions is not None and not toolset.terminal_sessions:
         # One tool with an action argument, the shape test_app has, and
         # the same dispatch the agno adapter calls — so the two surfaces
         # cannot drift into saying different things about one job.

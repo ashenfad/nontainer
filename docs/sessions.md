@@ -16,7 +16,7 @@ names a commit rather than carrying the work.
 
 Delegation is an **extension**, like apps: `Workspace` knows nothing
 about it, the embedder builds the helper, and the adapters expose it as
-one tool only when a runner is supplied. The helper adds a calling
+one tool or a terminal verb only when a runner is supplied. The helper adds a calling
 convention over `fork`, `diff`, `take` and `merge`, not new
 primitives.
 
@@ -546,6 +546,58 @@ status, never catches an exception. `JobRunning`, `BranchExpired` and
 `SessionsError` are the three that do raise (not yet; swept; and no
 such job, or an ask the helper refuses). A run that was stopped or
 lost reads as a failed answer saying so.
+
+### Terminal delegation
+
+`Toolset`, Agno's `WorkspaceTools` and MCP's `build_server` accept
+`sessions_interface="terminal"` alongside `sessions=runner` or a built
+`Sessions`. This offers `ws-sessions` in the terminal and leaves the
+dedicated tool out of the agent's tools. The default is
+`sessions_interface="tool"`. Without `sessions=` neither is offered.
+
+```python
+from nontainer.adapters.tools import Toolset
+from nontainer.sessions import Sessions
+
+with Sessions(ws, runner, inbox=ws.inbox()) as helper:
+    tools = Toolset(ws, sessions=helper, sessions_interface="terminal")
+    print([tool.name for tool in tools.tools()])
+    print(tools.terminal("ws-sessions --help").text)
+```
+
+The verb is available during this toolset's terminal calls, including
+on a scratch branch with `calls="fork"`. A raw `ws.terminal` call, a
+scheduled command or preview, and a publication receive no such grant.
+The executor must support injected commands or the guest verb ferry.
+Guest stdin is limited to 65,536 bytes.
+
+```sh
+printf 'Review the diff.\nReport conflicts.\n' | ws-sessions ask --wait -
+ws-sessions ask --name reviewer --path src --path tests 'Review this patch'
+ws-sessions list
+ws-sessions ask --resume reviewer --wait 'Which changes are risky?'
+ws-sessions result reviewer
+ws-sessions pin reviewer
+ws-sessions cancel reviewer
+```
+
+Quote one task or use `-` for stdin. Empty stdin skips the ask successfully.
+Use `--paths '[]'` for an empty view, `--inherit fresh|full` for the
+conversation and `--fork-from REF` for another starting point.
+`ls` and `kill` are aliases for `list` and `cancel`. Refusals exit nonzero.
+
+**A fresh terminal ask forks the last committed home state.** Pending
+edits earlier in the same command stay in the caller's commit. To share
+them, finish the edit in a separate call first (in turn mode, wait for
+the commit), or pipe the new text with `cat draft | ws-sessions ask -`.
+The home session owns the jobs and their call rows in both call modes.
+
+`--wait` and `result` collect the answer even if output is piped or
+redirected. A principal note, the wait limit or a harness interrupt can
+end the wait early. The delegate keeps working and sends its answer as
+a note. Stopping its own row or cancelling the owning turn stops the
+delegate. A terminal still holds the toolset's normal call fence while
+waiting, so a host can stop a concurrent run through the call table.
 
 ### The `sessions` tool
 

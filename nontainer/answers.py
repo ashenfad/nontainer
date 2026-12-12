@@ -27,7 +27,7 @@ __all__ = [
 ]
 
 
-def render_answer(answer: Answer) -> str:
+def render_answer(answer: Answer, *, terminal: bool = False) -> str:
     """The delegate's reply, then what it changed, then the terminal
     verb that brings the work back.
 
@@ -47,10 +47,15 @@ def render_answer(answer: Answer) -> str:
     if ended is not None:
         # No run finished, so nothing was landed or described: the
         # branch is as the run left it, and resuming continues it.
+        resume = (
+            f"ws-sessions ask --resume {name}"
+            if terminal
+            else f'sessions ask with resume="{name}"'
+        )
         return (
             f"{answer.text.rstrip()}\n\n-- {name} {ended}\n"
             f"next: ws-git diff {name} --stat (what it got done), then "
-            f'sessions ask with resume="{name}" to have it carry on, or '
+            f"{resume} to have it carry on, or "
             "ask afresh"
         )
     seed = answer.changed.get("seed", ())
