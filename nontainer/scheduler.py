@@ -172,6 +172,9 @@ class Scheduler:
         with self._lock:
             if self._stopped.is_set():
                 raise RuntimeError("scheduler is closed")
+            # A worker can start later than this poll. Use its live clock
+            # at admission unless the host supplied an explicit tick time.
+            dispatch_time = now
             now = time.time() if now is None else now
             names = set(self.sessions() if callable(self.sessions) else self.sessions)
             for removed in self._states.keys() - names:
@@ -196,7 +199,7 @@ class Scheduler:
             # Reserve workers for current occurrences before recording a
             # historical backlog. No skipped occurrence opens a workspace.
             for job in sorted(jobs.values(), key=lambda item: item.reason is not None):
-                future = self._dispatch(job, now)
+                future = self._dispatch(job, dispatch_time)
                 if future is not None:
                     futures.append(future)
 
@@ -254,7 +257,7 @@ class Scheduler:
         session_paused = self.registry.paused(session)
         call_rows = None
         for spec in state.specs.values():
-            if spec.home != session:
+            if spec.home != session or spec.expired(now):
                 continue
             if spec.at is not None:
                 if not spec.at <= now <= spec.at + spec.late:

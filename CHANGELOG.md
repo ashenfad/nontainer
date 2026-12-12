@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- [`ws-cron add --until TIME`](docs/schedules.md#stop-recurring-checks-at-a-cutoff) stops automatic starts at a fixed time, including catch-up. Existing runs can finish. Expired recurring definitions remain editable.
 - [`ws-cron next NAME [-n N]`](docs/schedules.md#checking-times-and-history) previews upcoming calendar times in the schedule's time zone without running the command.
 
 ### Fixed

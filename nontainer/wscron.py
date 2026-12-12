@@ -45,7 +45,9 @@ Each schedule is one file in cron/. WHEN is five cron fields or a macro
 like @hourly or @daily. Quote WHEN and the command separately, using
 single quotes so variables like $CRON_DUE expand at fire time.
 Options: --name NAME --tz ZONE --notify fail|none --overlap skip
-         --timeout DURATION --writes
+         --timeout DURATION --writes --until TIME
+Use --until +2h or --until 2026-12-24T17:00 to stop automatic starts
+at that time, including catch-up. Running commands can finish.
 Schedules can write files by default. Those less than an hour apart
 are read-only unless you pass --writes.
 ws-cron ls lists all schedules. ws-at -l lists only one-shots.
@@ -253,17 +255,23 @@ class _ScheduleCommand:
             options.get("tz", getattr(self.ws, "_schedule_timezone", None) or "UTC")
         )
         options["tz"] = zone.key
-        if one_shot:
-            moment = words[0]
+
+        def future(moment: str, option: str) -> float:
             if moment.startswith("+"):
                 delay = parse_duration(moment[1:])
                 if delay == 0:
-                    raise ValueError("a relative ws-at delay must be positive")
-                at = ceil(self.now + delay)
-            else:
-                at = parse_time(moment, zone)
+                    raise ValueError(f"a relative {option} delay must be positive")
+                try:
+                    return ceil(self.now + delay)
+                except OverflowError:
+                    raise ValueError(f"{option} time out of range") from None
+            at = parse_time(moment, zone)
             if at <= self.now:
-                raise ValueError("ws-at needs a time in the future")
+                raise ValueError(f"{option} needs a time in the future")
+            return at
+
+        if one_shot:
+            at = future(words[0], "ws-at")
             when = f"@at {format_time(at, zone)}"
             suggested = "at-" + re.sub(r"[^0-9]", "", format_time(at, zone)[:19])
         else:
@@ -275,6 +283,12 @@ class _ScheduleCommand:
             if when.startswith("@at"):
                 raise ValueError("use ws-at for a one-shot")
             validate_cron(when)
+            if "until" in options:
+                end = future(options["until"], "--until")
+                try:
+                    options["until"] = format_time(end)
+                except (OverflowError, OSError):
+                    raise ValueError("--until time out of range") from None
             suggested = _script_name(command)
 
         existing, _ = self._working()
@@ -306,6 +320,8 @@ class _ScheduleCommand:
         line = f"{when}  {command}"
         contents = _contents(options, line)
         spec = parse_schedule(name, contents, self.home)
+        if spec.until is not None and spec.next_nominal(self.now) is None:
+            raise ValueError("no run falls before --until")
         options["timeout"] = format_duration(spec.timeout)
         contents = _contents(options, line)
         spec = parse_schedule(name, contents, self.home)
@@ -321,6 +337,8 @@ class _ScheduleCommand:
         mode = "may write files" if spec.can_write else "read-only files"
         lines = [f"{spec.name} — {spec.path}", f"{spec.when} ({spec.tz}) — {mode}"]
         zone = get_zone(spec.tz)
+        if spec.until is not None:
+            lines.append(f"until {format_time(spec.until, zone)} (exclusive)")
         for due in _preview(spec, spec.next_nominal(self.now), 3):
             lines.append(
                 f"  {format_time(due, zone)} (in {format_duration(ceil(due - self.now))})"
@@ -341,6 +359,8 @@ class _ScheduleCommand:
     def _pause(self, name: str, action: str) -> str:
         spec = self._spec(name)
         absolute = self._absolute(spec.path)
+        if spec.expired(self.now):
+            raise ValueError(f"{name} is done; edit until in {spec.path} to extend it")
         if action == "pause":
             if spec.paused:
                 return f"{name} is already paused\n"
@@ -481,8 +501,11 @@ class _ScheduleCommand:
                 or "-"
             )
             summary = f"  [{last.summary}]" if last is not None and last.summary else ""
+            when = spec.when
+            if spec.until is not None:
+                when += f" until {format_time(spec.until, get_zone(spec.tz))}"
             rows.append(
-                f"{name}  {spec.when}  {state}  {next_due}  {recent}  {today}  {spec.command}{summary}"
+                f"{name}  {when}  {state}  {next_due}  {recent}  {today}  {spec.command}{summary}"
             )
         if not rows:
             return "no one-shot schedules\n" if one_shots else "no schedules\n"
@@ -544,7 +567,7 @@ def _preview(spec: ScheduleSpec, first: float | None, limit: int) -> Iterator[fl
     yield first
     due = first
     for _ in range(limit - 1):
-        due = spec.next_after(due)
+        due = spec.next_nominal(due)
         if due is None:
             break
         yield due
@@ -552,7 +575,7 @@ def _preview(spec: ScheduleSpec, first: float | None, limit: int) -> Iterator[fl
 
 def _parse_add(args: list[str], *, one_shot: bool) -> tuple[dict[str, str], list[str]]:
     options: dict[str, str] = {}
-    valued = _COMMON_OPTIONS | ({"late"} if one_shot else {"every"})
+    valued = _COMMON_OPTIONS | ({"late"} if one_shot else {"every", "until"})
     while args and args[0].startswith("--"):
         flag, *args = args
         key, equals, value = flag[2:].partition("=")

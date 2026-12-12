@@ -37,6 +37,30 @@ filter before limiting. The listing and log use the working definition's
 time zone. The log falls back to UTC if the file is missing or invalid.
 `TODAY(UTC)` counts outcomes by the UTC date of the due time.
 
+### Stop recurring checks at a cutoff
+
+```sh
+ws-cron add --name watch --every 5m --until +2h 'python check.py | ws-wake -'
+ws-cron add --name report --tz Europe/Berlin --until 2026-12-24T17:00 '0 9 * * 1-5' 'python report.py'
+```
+
+`--until` accepts the same times as `ws-at` and applies only to recurring
+schedules. The CLI resolves a delay from creation time, interprets a local
+timestamp in the schedule's zone and saves an absolute UTC `until=` in the
+header. A hand-written header takes an absolute time. The creation command
+rejects a window with no calendar slot strictly before the cutoff.
+
+No automatic command starts at or after the cutoff, including catch-up
+after downtime. A running command keeps its usual timeout. For example,
+a five-minute check created at 09:02 with `--until +2h` can last start
+at 11:00. If the clock restarts at 11:03, it skips the 11:00 check.
+
+The listing shows `done` after expiry once any current run finishes.
+The file and history stay available. Pause and resume preserve the cutoff.
+Edit or remove `until=` to extend the schedule. Existing claims still
+prevent duplicate runs. An explicit Run now or `ws-cron run` remains
+available under the usual permissions. The latter is a disposable preview.
+
 ### Running the host clock
 
 A host supplies its own list of sessions and a factory that yields each session’s configured toolset or workspace. An application with a resident workspace can yield that same object through `contextlib.nullcontext`. A host that opens workspaces on demand can use an existing-only open, as below. Include the same profile and root used for the foreground session.
