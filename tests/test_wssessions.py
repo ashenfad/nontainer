@@ -338,3 +338,73 @@ def test_cancelling_wait_leaves_answer_pending(setup):
     sessions.close()
     (note,) = sessions.inbox.pending()
     assert note.answer.text == "CLEAR"
+
+
+@pytest.mark.parametrize("mode", ["in_place", "fork"])
+def test_guest_oversized_reply_can_be_read_on_the_next_call(tmp_path, mode):
+    pytest.importorskip("dud")
+    from nontainer.answers import render_answer
+    from nontainer.executor_dud import DudExecutor
+
+    # Exercise the real frame limit without creating thousands of files.
+    class ManyChanges(Sessions):
+        def _changed(self, base, child):
+            return {
+                "seed": (),
+                "elsewhere": tuple(f"{i:05d}" + "f" * 200 for i in range(5500)),
+            }
+
+    runner = Runner()
+    with (
+        Store(tmp_path / "store") as store,
+        store.open(
+            "lead", executor_factory=lambda: DudExecutor(backend="subprocess")
+        ) as ws,
+        ManyChanges(ws, runner, inbox=Inbox()) as sessions,
+    ):
+        tools = Toolset(
+            ws, sessions=sessions, sessions_interface="terminal", calls=mode
+        )
+        saved = set()
+        for command in ("ask --name scout --wait review", "result scout"):
+            out = tools.terminal(f"ws-sessions {command} > pointer")
+            assert not out.is_error, out
+            assert "workspace root" in out.text
+            path = ws.files.read("pointer").decode().strip()
+            assert path.startswith("ws-sessions-") and path.endswith(".txt")
+            assert path not in saved
+            saved.add(path)
+            answer = sessions.result("scout")
+            assert answer.text == "CLEAR"
+            expected = (render_answer(answer, terminal=True) + "\n").encode()
+            assert len(expected) > 1024 * 1024
+            assert ws.files.read(path) == expected
+            assert tools.terminal(f"head -1 {path}").text.strip() == "CLEAR"
+            assert not sessions.inbox.pending()
+        assert runner.tasks == [("lead.scout", "review")]
+
+
+def test_guest_cannot_save_a_reply_can_retry_result(tmp_path, monkeypatch):
+    pytest.importorskip("dud")
+    from nontainer.adapters import wssessions
+    from nontainer.executor_dud import DudExecutor
+
+    runner = Runner()
+    with (
+        Store(tmp_path / "store") as store,
+        store.open(
+            "lead", executor_factory=lambda: DudExecutor(backend="subprocess")
+        ) as ws,
+        Sessions(ws, runner, inbox=Inbox()) as sessions,
+    ):
+        tools = Toolset(ws, sessions=sessions, sessions_interface="terminal")
+        ws.files.write("ws-sessions-existing.txt", "keep me")
+        with monkeypatch.context() as patch:
+            patch.setattr(wssessions, "_FRAME_BUDGET", 16)
+            patch.setattr(wssessions, "token_hex", lambda n: "existing")
+            out = tools.terminal("ws-sessions ask --name scout --wait review")
+        assert out.is_error and "retry ws-sessions result" in out.text
+        assert ws.files.read("ws-sessions-existing.txt") == b"keep me"
+        assert "CLEAR" in tools.terminal("ws-sessions result scout").text
+        assert runner.tasks == [("lead.scout", "review")]
+        assert not sessions.inbox.pending()

@@ -524,7 +524,9 @@ def encode_answer(answer: Answer) -> str:
     marker = f"\n[... the rest of the answer, {over} characters, was not kept]"
     keep = max(0, len(answer.text) - over - len(marker) - 64)
     cut = replace(answer, text=answer.text[:keep] + marker)
-    return json.dumps(dump(cut), separators=(",", ":"))
+    # Changed paths alone can exceed the budget. Replacing a short
+    # reply with a longer truncation marker would lose text and grow it.
+    return min(text, json.dumps(dump(cut), separators=(",", ":")), key=len)
 
 
 def decode_answer(text: str) -> Answer:
