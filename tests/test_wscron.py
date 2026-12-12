@@ -25,7 +25,7 @@ def test_mounted_scheduling_examples_edit_in_place():
     with Store(memory=True) as store, store.open("main", mounts=mounts) as ws:
         register_wscron(ws)
         guide = ws.files.read("skills/scheduling/SKILL.md").decode()
-        create, edit = re.findall(r"```sh\n(.*?)```", guide, re.S)
+        create, edit, delegate = re.findall(r"```sh\n(.*?)```", guide, re.S)
 
         def run(example):
             for command in example.splitlines():
@@ -42,6 +42,12 @@ def test_mounted_scheduling_examples_edit_in_place():
         )
         reminders = run("ws-at -l")
         assert "check-ci" in reminders and "collect" not in reminders
+        run(delegate)
+        _, specs, errors = store.schedules("main")
+        assert not errors
+        assert specs["review"].command == (
+            'ws-sessions ask --wait --allow-nothing --raw "Report new anomalies in report.md" | ws-wake -'
+        )
 
 
 def test_add_and_list_see_working_tree_before_commit(scheduled):
