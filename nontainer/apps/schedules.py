@@ -7,7 +7,7 @@ import json
 import math
 import re
 from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -89,7 +89,7 @@ class AppScheduleSnapshot:
     holds: dict[str, str]
     running: dict[str, AppScheduleRun]
     history: tuple[AppScheduleRecord, ...]
-    claims: dict[str, list[float]]
+    claims: dict[str, list[float]] = field(default_factory=dict)
 
     def candidates(self, now: float) -> dict[str, float]:
         """Unsettled nominal times worth checking against a fresh discovery.

@@ -98,6 +98,8 @@ class AppScheduleClock:
                 )
         if discovery.workspace is jobs.workspace:
             raise ValueError("use separate discovery and job workspaces")
+        if discovery.workspace.ref != jobs.workspace.ref:
+            raise ValueError("discovery and jobs must use the same frozen revision")
         if "cron" in discovery.workspace.runtime.python_config.host_objects:
             raise ValueError("do not grant host.cron during discovery")
         with self._lock:
