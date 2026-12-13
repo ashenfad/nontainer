@@ -1,9 +1,13 @@
 """Terminal tool: termish over the provider fs, stateful cwd, python bridge."""
 
+import gc
+from contextlib import closing
+
+import monkeyfs
 import pytest
 from plain_provider import PlainProvider
 
-from nontainer import Workspace
+from nontainer import Store, Workspace
 
 
 def test_basic_pipeline(plain_ws):
@@ -46,8 +50,6 @@ def test_a_cd_lasts_for_its_call_only(plain_ws):
 
 
 def test_a_reopened_workspace_starts_at_the_root(tmp_path):
-    from nontainer import Store
-
     store = Store(tmp_path)
     try:
         with store.open("s1") as ws1:
@@ -197,6 +199,35 @@ def test_python_error_maps_to_exit_code(plain_ws):
     assert not r
     assert r.exit_code == 1
     assert "ZeroDivisionError" in r.stderr
+
+
+@pytest.mark.skipif(
+    not hasattr(monkeyfs.VirtualFS, "_watch_write"),
+    reason="needs MonkeyFS protection against stale finalizers",
+)
+@pytest.mark.parametrize("pending", ["", "f.write('stale')"])
+def test_failed_script_cannot_overwrite_a_later_workspace_edit(pending):
+    with closing(Store(memory=True)) as store, store.open("repair") as ws:
+        ws.files.write(
+            "bad.py",
+            "f = open('answer.json', 'w')\n"
+            f"{pending}\n"
+            "raise ValueError('failed before closing')\n",
+        )
+        # The traceback can keep the file alive until cyclic collection.
+        # Make that collection happen only after the next tool fixes the file.
+        enabled = gc.isenabled()
+        gc.disable()
+        try:
+            result = ws.terminal("python bad.py")
+            assert result.exit_code == 1 and "failed before closing" in result.stderr
+            ws.files.write("answer.json", "7\n")
+            assert ws.files.get("answer.json") == b"7\n"
+            gc.collect()
+            assert ws.files.get("answer.json") == b"7\n"
+        finally:
+            if enabled:
+                gc.enable()
 
 
 def test_python_missing_file(plain_ws):
