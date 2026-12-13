@@ -93,7 +93,9 @@ def render_python(result: PythonResult) -> str:
 _TERMINAL_CORE = """\
 Run shell commands in your persistent workspace (a virtual computer with
 its own filesystem). Supports pipes, redirects (> >> <), heredocs
-(cmd <<EOF ... EOF), && || ;, quoting, comments, and these commands: ls, cat, echo, head, tail, tee, grep, find, sed, tr,
+(cmd <<EOF ... EOF), && || ;, quoting, comments, `if` and simple `for`
+loops. Use a script for nested loops. Commands include ls, cat, echo,
+head, tail, tee, grep, find, sed, tr,
 sort, uniq, cut, wc, diff, jq, xargs, tar, gzip, zip, mkdir, cp, mv, rm,
 touch, pwd, cd, basename, dirname. Each call starts at __WS_ROOT__, or
 in the directory its `cwd` argument names; a `cd` lasts for that call
