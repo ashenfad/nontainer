@@ -101,16 +101,11 @@ touch, pwd, cd, basename, dirname. Each call starts at __WS_ROOT__, or
 in the directory its `cwd` argument names; a `cd` lasts for that call
 only (`cd app && ls`).
 
-READING AND SEARCHING FILES IS THIS TOOL'S JOB. To find something:
-`grep -n 'name' file` (add -A/-B for context, -r to search a tree). To
-see a region: `sed -n '120,160p' file`, or `cat -n file` for the whole
-thing with line numbers. One call each — do NOT read a file into
-run_python and loop over readlines() to search it, which costs several
-calls and a lot of context to answer what grep answers in one. Line
-numbers make the next file_edit far likelier to land.
+Find text with `grep -n 'name' file` (-A/-B for context, -r for a tree).
+Read numbered lines with `cat -n file` or a range with `sed -n '120,160p' file`.
 
-Make ONE terminal call per turn: batch related commands into a single
-multiline script with ; or && — mutations are then safely sequential."""
+Batch shell commands into one terminal call per model reply. Use && to
+chain steps on success. Wait for results before making dependent calls."""
 
 _PYTHON_IN_TERMINAL = """\
 
@@ -125,14 +120,10 @@ _PYTHON_TOOL_CORE = """\
 Run inline Python in the sandbox. To execute a saved script, use
 `python file.py` in the terminal. Both tools share workspace files.
 Each call starts at __WS_ROOT__ or in the directory named by `cwd`.
-A bare final expression displays
-its repr, notebook-style — end with `df.head()` to see it, no print()
-needed. Script semantics per call otherwise:
-variables do NOT persist between calls. What does persist:
-- files: read/write with normal open(), visible to the terminal too
-  (but to READ or SEARCH a file, use the terminal's grep/sed — not an
-  open().readlines() loop here; and to CHANGE one, use file_edit, not
-  string surgery, which will silently hit the wrong occurrence)
+A bare final expression displays its repr (e.g. df.head()). Variables
+reset each call. What persists:
+- files: read/write with open(). Use terminal grep/sed for searches
+  and file_edit for precise changes.
 __SHARED_CODE__"""
 
 # Where reusable code goes, which depends on whether there is an app.
@@ -176,7 +167,8 @@ _CACHE_NOTE = """\
 
 _ONE_CALL_NOTE = """\
 
-Make ONE call per turn; put all the code for a step in a single call."""
+Batch code into one run_python call per model reply. Wait for results
+before making dependent calls."""
 
 
 def terminal_description(
@@ -203,9 +195,12 @@ def terminal_description(
         if python_primer:
             desc += "\n\n" + python_primer
     if apps:
+        from ..skills import mounted_app_guide
+
         desc += apps_notes(
             None if isinstance(apps, bool) else apps,
             root=ws.root,
+            guided=mounted_app_guide(ws),
             # The portable verbs exist where injected commands reach
             # the shell OR ferry into a guest (the dud rung ferries
             # ws-curl over hostcall despite supports_commands False).
@@ -296,16 +291,16 @@ def detach_note(*, wsps: bool, wakes: bool = False) -> str:
 FILE_WRITE_DESCRIPTION = """\
 Write a file in the workspace (parents created, overwrites). Use this
 for any multiline content — scripts, handlers, HTML — instead of shell
-redirects with tricky quoting. Writing several files? Issue several
-file_write calls in the same turn — that's fine."""
+redirects with tricky quoting. Independent writes to different
+files may share a model reply. Wait for the write before using the file."""
 
 FILE_EDIT_DESCRIPTION = """\
 Replace an exact string in a workspace file. old_string must match the
 file EXACTLY (including whitespace) and appear exactly once — include
 enough surrounding context to make it unique, or set replace_all=true
 to replace every occurrence. Prefer this over sed for code edits.
-Edits to DIFFERENT files may share a turn; multiple edits to the SAME
-file should be sequential turns (parallel order is not guaranteed)."""
+Independent edits to different files may share a model reply. Wait for
+each result before editing the same file again."""
 
 
 # Template, not prose: __SCRIPT_HOSTS__ is filled from
@@ -367,10 +362,23 @@ __SCRIPT_HOSTS__
 Images, fetches, styles, and fonts may use any https host (map tiles
 work).
 __STATIC_ASSETS__
-After changing the app, ALWAYS verify with the test_app tool before
-telling the user it works — it catches what endpoint-level checks
-can't (frontend wiring, absolute-URL mistakes, blocked scripts) and
-reports exactly what it rejected and why."""
+__VERIFY_APP__"""
+
+
+_VERIFY_APP = """For an app with a page, verify its data and interactions with test_app
+after changes. Skip test_app for headless jobs."""
+
+_GUIDED_APPS_NOTES = """
+For app work read __WS__/skills/building-apps/SKILL.md first.
+Only __WS__/app publishes. Use relative URLs such as fetch('api/scores')
+for app/api/scores.py. Import libraries exactly as documented.
+Shared code belongs in app/api/_helpers.py. Pass injected objects to
+imported functions explicitly. Published handlers see an empty cache.
+__READONLY_RULE__
+__HANDLER_EXAMPLE____FRONTEND_NOTES____SCRIPT_HOSTS__
+__STATIC_ASSETS__
+__CURL_NOTE__
+__VERIFY_APP__"""
 
 
 DEFAULT_HANDLER_EXAMPLE = """\
@@ -476,7 +484,7 @@ def _script_hosts_note(config: Any) -> str:
     return f"Browser SCRIPTS may only\nload from these hosts {enforced}:\n{hosts}"
 
 
-def _frontend_notes(config: Any) -> str:
+def _frontend_notes(config: Any, *, guided: bool) -> str:
     """``AppsConfig.frontend_notes``: ``None`` → the default block,
     ``""`` → omit it entirely, a string → use it verbatim. Mirrors how
     ``build_router(csp=...)`` treats its three states.
@@ -489,12 +497,12 @@ def _frontend_notes(config: Any) -> str:
     """
     notes = getattr(config, "frontend_notes", None)
     if notes is None:
-        notes = DEFAULT_FRONTEND_NOTES
+        notes = "" if guided else DEFAULT_FRONTEND_NOTES
     notes = notes.strip("\n")
     return f"{notes}\n" if notes else ""
 
 
-def _handler_example(config: Any) -> str:
+def _handler_example(config: Any, *, guided: bool) -> str:
     """``AppsConfig.handler_example``: ``None`` → the default block,
     ``""`` → omit it entirely, a string → use it verbatim. Mirrors
     ``frontend_notes``.
@@ -505,7 +513,7 @@ def _handler_example(config: Any) -> str:
     """
     example = getattr(config, "handler_example", None)
     if example is None:
-        example = DEFAULT_HANDLER_EXAMPLE
+        example = "" if guided else DEFAULT_HANDLER_EXAMPLE
     example = example.strip("\n")
     return f"{example}\n" if example else ""
 
@@ -567,7 +575,11 @@ real request path rejects."""
 
 
 def apps_notes(
-    config: Any = None, *, root: str = "/workspace", commands: bool = True
+    config: Any = None,
+    *,
+    root: str = "/workspace",
+    commands: bool = True,
+    guided: bool = False,
 ) -> str:
     """The apps section of the terminal tool description, derived from
     an ``AppsConfig``: the script-host sentence states what the walls
@@ -575,6 +587,9 @@ def apps_notes(
     component libs, house conventions) lands at the end. ``root`` is
     the workspace root the path examples are written against
     (``ws.root`` — pass it whenever you have the workspace).
+
+    With a mounted building-apps guide, omit the default examples
+    but keep explicit host guidance and runtime constraints.
 
     ``ws-curl`` is an injected terminal command, so it exists only
     where the executor honors those (``Executor.supports_commands``)
@@ -585,14 +600,19 @@ def apps_notes(
         from ..apps import AppsConfig
 
         config = AppsConfig()
+    template = _GUIDED_APPS_NOTES if guided else _APPS_NOTES_TEMPLATE
+    curl = _CURL_NOTE if commands else _NO_CURL_NOTE
+    if guided and commands:
+        curl = "Check endpoints with ws-curl $APP_ORIGIN/api/scores."
     notes = (
-        _APPS_NOTES_TEMPLATE.replace("__SCRIPT_HOSTS__", _script_hosts_note(config))
-        .replace("__HANDLER_EXAMPLE__", _handler_example(config))
+        template.replace("__SCRIPT_HOSTS__", _script_hosts_note(config))
+        .replace("__HANDLER_EXAMPLE__", _handler_example(config, guided=guided))
         .replace("__READONLY_RULE__", _readonly_rule(config))
-        .replace("__FRONTEND_NOTES__", _frontend_notes(config))
+        .replace("__FRONTEND_NOTES__", _frontend_notes(config, guided=guided))
         .replace("__STATIC_ASSETS__", _static_assets_note(config))
         .replace("__WS__", "" if root == "/" else root.rstrip("/"))
-        .replace("__CURL_NOTE__", _CURL_NOTE if commands else _NO_CURL_NOTE)
+        .replace("__CURL_NOTE__", curl)
+        .replace("__VERIFY_APP__", _VERIFY_APP)
     )
     if config.apps_primer:
         notes += "\n\n" + config.apps_primer
@@ -855,17 +875,15 @@ def _env_notes(ws: Workspace) -> str:
 # ---------------------------------------------------------------------------
 
 _INSTRUCTIONS = """\
-You have a persistent workspace (files, shell{and_python}). Make ONE
-terminal{or_python} call per turn, batching related commands/code within
-it — mutations are then safely sequential. file_write/file_edit are
-different: you MAY issue several in one turn (they execute safely), but
-keep edits to the SAME file to one per turn since parallel-call order
-is not guaranteed. The workspace persists across the whole
-session{versioned_note}."""
+You have a persistent workspace (files, shell{and_python}){versioned_note}.
+Batch work into ONE terminal{or_python} call per model reply.
+Independent file_write/file_edit calls for different files may share
+a reply. Wait for results before dependent calls or another edit to
+the same file."""
 
 
 def toolkit_instructions(ws: Workspace, *, split: bool, turn_commits: bool) -> str:
-    """The one-call-per-turn convention, how the session commits, and the
+    """The one-call-per-reply convention, how the session commits, and the
     skills catalog (``/skills/*/SKILL.md`` frontmatter: discovery is a
     primer's job, and reading a skill needs no tool of its own).
 
@@ -876,7 +894,7 @@ def toolkit_instructions(ws: Workspace, *, split: bool, turn_commits: bool) -> s
 
     instructions = _INSTRUCTIONS.format(
         and_python=", and sandboxed python" if split else "",
-        or_python=" / run_python" if split else "",
+        or_python=" or run_python" if split else "",
         versioned_note=(
             ""
             if not ws.caps.versioned
