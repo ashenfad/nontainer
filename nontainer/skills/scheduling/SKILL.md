@@ -53,5 +53,5 @@ wait can leave the pipe empty and fail. A preview cannot start delegates.
 
 - Test scripts on copies or synthetic inputs with separate output paths and cache keys. Never overwrite a user upload to simulate a change. Stub external writes or use a test endpoint.
 - `ws-cron run NAME` previews the command and discards file changes, cache updates and `ws-wake` notes. **External calls still happen and may cost money.** A real run can save state and deliver notes. For authorized external writes, use `$CRON_FIRE` as an idempotency key if the service supports it.
-- Use `if` for conditions and `for` for simple loops. Use scripts for nested loops. Combine commands with pipes, `&&` and `||`. A pipeline fails if any step fails. Inspect failures with `ws-cron log NAME -n 5 --failed`.
+- In a scheduled run, `python check.py | ws-wake -` fails if `check.py` fails, even when `ws-wake` succeeds. Inspect failures with `ws-cron log NAME -n 5 --failed`.
 - `ws-wake "text"` leaves a note for a later turn. Failures also leave notes unless you set `--notify none`.
