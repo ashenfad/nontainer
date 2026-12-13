@@ -29,6 +29,7 @@ runtime keeps running.
 from __future__ import annotations
 
 import inspect
+import posixpath
 import re
 import threading
 import time
@@ -513,6 +514,7 @@ class Runtime:
         from termish import CommandResult
 
         args = list(ctx.args)
+        inputs = {"__name__": "__main__"}
         # argv is always set so `sys`/argv are available in every form.
         if args and args[0] == "-c":
             if len(args) < 2:
@@ -539,6 +541,11 @@ class Runtime:
                 code = self._fs.read(path).decode("utf-8")
             except Exception as e:
                 return CommandResult(exit_code=1, stderr=f"python: {path}: {e}")
+            # Use the virtual cwd that resolved the file. argv[0] preserves
+            # the spelling on the command line, as in Python.
+            inputs["__file__"] = posixpath.normpath(
+                posixpath.join(self._fs.getcwd(), path)
+            )
             argv = [path, *args[1:]]
             stdin = ctx.stdin.read()
         else:
@@ -558,7 +565,7 @@ class Runtime:
         # done nothing.
         result = self.exec_python(
             code,
-            inputs={"__name__": "__main__"},
+            inputs=inputs,
             stdin=stdin,
             argv=argv,
             echo="none",
