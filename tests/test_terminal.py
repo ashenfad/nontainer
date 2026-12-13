@@ -3,7 +3,6 @@
 import gc
 from contextlib import closing
 
-import monkeyfs
 import pytest
 from plain_provider import PlainProvider
 
@@ -201,10 +200,6 @@ def test_python_error_maps_to_exit_code(plain_ws):
     assert "ZeroDivisionError" in r.stderr
 
 
-@pytest.mark.skipif(
-    not hasattr(monkeyfs.VirtualFS, "_watch_write"),
-    reason="needs MonkeyFS protection against stale finalizers",
-)
 @pytest.mark.parametrize("pending", ["", "f.write('stale')"])
 def test_failed_script_cannot_overwrite_a_later_workspace_edit(pending):
     with closing(Store(memory=True)) as store, store.open("repair") as ws:

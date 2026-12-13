@@ -1099,10 +1099,6 @@ def test_environment():
 
 
 def test_explicit_exit_does_not_pass_suite(ws):
-    import sandtrap
-
-    if not hasattr(sandtrap, "current_sys"):
-        pytest.skip("needs script exits")
     write(
         ws,
         "tests/test_exit.py",

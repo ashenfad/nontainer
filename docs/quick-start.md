@@ -42,8 +42,7 @@ never raise for agent-code failure — check `r.exit_code` (terminal) or
 
 ## Running a Python CLI
 
-With Sandtrap's script exit support (`sandtrap.current_sys`), the default
-local executor offers a subset of `argparse.ArgumentParser` in terminal
+The default local executor offers a subset of `argparse.ArgumentParser` in terminal
 Python. Save a script and pass its arguments through the shell.
 
 ```python

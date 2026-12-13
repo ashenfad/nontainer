@@ -6,8 +6,6 @@ import pytest
 
 from nontainer import PythonConfig, Store
 
-pytest.importorskip("sandtrap.fs.tempfile")
-
 
 @pytest.mark.parametrize("isolation", ["none", "process"])
 def test_workspace_tempfile(isolation):

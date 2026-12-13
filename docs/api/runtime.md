@@ -442,8 +442,7 @@ class PythonConfig:
   `unittest.mock` (the public API; `unittest` itself exposes nothing
   else),
   io, VFS-routed os/os.path/pathlib/glob/fnmatch, and
-  gzip/zipfile/tarfile. With a Sandtrap build providing virtual
-  temporary files, the default preset also includes
+  gzip/zipfile/tarfile. The default preset also includes
   `tempfile.TemporaryDirectory`, `NamedTemporaryFile`, `mkdtemp` and
   `gettempdir`. Paths use the workspace filesystem. Use context managers
   for cleanup and flush a named file before reopening it by name.
