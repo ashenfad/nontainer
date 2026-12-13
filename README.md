@@ -112,6 +112,7 @@ nontainer composes [kvgit](https://github.com/ashenfad/kvgit), [monkeyfs](https:
 
 **What the agent sees**
 
+- [Session commons](docs/commons.md) -- find shared contributions and vendor Python libraries (experimental)
 - [ws-git](docs/ws-git.md) -- its git over its own session: every verb, what it prints, what it refuses
 - [Unit tests](docs/testing.md) -- `ws-pytest` and `ws-vitest`: discovery, the flags, calling a handler with a fake, mocking at the fetch boundary
 
