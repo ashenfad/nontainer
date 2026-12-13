@@ -221,6 +221,24 @@ def _skill_name(skill_dir: Any) -> str:
     return _slug(meta.get("name") or getattr(skill_dir, "name", "") or "skill")
 
 
+def _readonly_mount(ws: "Workspace", point: str) -> bool:
+    mount = ws._settings.mounts.get(point)
+    return mount is not None and mount.readonly
+
+
+def mounted_app_guide(ws: "Workspace", *, content: bytes | None = None) -> bool:
+    """Only a host-supplied guide can replace the built-in app examples."""
+    point = f"{skills_root(ws)}/building-apps"
+    if not _readonly_mount(ws, point):
+        return False
+    if content is None:
+        try:
+            content = ws.files.read(f"{point}/SKILL.md", size=512)
+        except Exception:
+            return False  # keep the standalone guidance if the mount is unavailable
+    return bool(content[:512].strip())
+
+
 def catalog(ws: "Workspace") -> str:
     """The discovery primer: one line per skill under the skills
     directory, mounted or the agent's own, for the toolkit
@@ -231,11 +249,25 @@ def catalog(ws: "Workspace") -> str:
         with ws.lock:
             if not ws.files.fs.isdir(root):
                 return ""
+            app_guide = False
             for name in sorted(ws.files.fs.list(root)):
                 path = f"{root}/{name}/SKILL.md"
                 if not ws.files.fs.exists(path):
                     continue
-                desc = frontmatter(ws.files.fs.read(path)).get("description", "")
+                content = ws.files.fs.read(path)
+                meta = frontmatter(content)
+                desc = meta.get("description", "")
+                # Sorted order puts building-apps before scheduling. Reuse
+                # this read and only annotate the opted-in workspace guide.
+                if name == "building-apps":
+                    app_guide = mounted_app_guide(ws, content=content)
+                if (
+                    name == "scheduling"
+                    and app_guide
+                    and meta.get("nontainer-scope") == "workspace"
+                    and _readonly_mount(ws, f"{root}/{name}")
+                ):
+                    desc += " For published apps use building-apps instead."
                 rows.append(f"- {name}: {desc}" if desc else f"- {name}")
     except Exception:
         return ""  # a broken skills dir must never block agent setup

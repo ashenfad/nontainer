@@ -1,9 +1,12 @@
 ---
 name: scheduling
-description: Set, edit, test and inspect reminders and recurring workspace commands with ws-at, ws-cron and ws-wake.
+nontainer-scope: workspace
+description: Reminders in this chat and recurring workspace commands (ws-at, ws-cron).
 ---
 
 # Scheduling workspace commands
+
+Use these commands for work that stays in this workspace. Schedules that publish with an app belong in the app.
 
 Start with `ws-cron ls` to see all schedules, including invalid files, and avoid duplicates. `ws-at -l` lists only one-shots.
 

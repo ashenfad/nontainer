@@ -20,6 +20,36 @@ def scheduled():
         yield ws, store, ScheduleRegistry(store)
 
 
+def test_scheduling_catalog_points_only_to_a_mounted_app_guide(tmp_path):
+    scheduling = files("nontainer") / "skills" / "scheduling"
+    label = "- scheduling: Reminders in this chat and recurring workspace commands (ws-at, ws-cron)."
+    guide = tmp_path / "building-apps"
+    guide.mkdir()
+    (guide / "SKILL.md").write_text("App reference")
+    with Store(memory=True) as store:
+        with store.open("plain", mounts=skills.mounts(scheduling)) as ws:
+            assert label in skills.catalog(ws)
+            assert "building-apps" not in skills.catalog(ws)
+            ws.files.write("skills/building-apps/SKILL.md", b"My notes")
+            assert label in skills.catalog(ws).splitlines()
+        mounts = skills.mounts(scheduling, guide, root="/jobs")
+        with store.open("guided", root="/jobs", mounts=mounts) as ws:
+            assert (
+                label + " For published apps use building-apps instead."
+                in skills.catalog(ws)
+            )
+
+        custom = tmp_path / "scheduling"
+        custom.mkdir()
+        (custom / "SKILL.md").write_text("---\ndescription: Host schedules\n---\n")
+        with store.open("custom", mounts=skills.mounts(custom, guide)) as ws:
+            assert "- scheduling: Host schedules" in skills.catalog(ws).splitlines()
+        (guide / "SKILL.md").unlink()
+        with store.open("missing", root="/jobs", mounts=mounts) as ws:
+            assert label in skills.catalog(ws).splitlines()
+            assert not skills.mounted_app_guide(ws)
+
+
 def test_mounted_scheduling_examples_edit_in_place():
     mounts = skills.mounts(files("nontainer") / "skills" / "scheduling")
     with Store(memory=True) as store, store.open("main", mounts=mounts) as ws:

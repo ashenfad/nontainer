@@ -193,6 +193,43 @@ def test_terminal_description_includes_apps_contract():
     ws.close()
 
 
+def test_mounted_app_guide_replaces_only_default_examples(tmp_path):
+    from nontainer import skills
+    from nontainer.apps import AppsConfig
+
+    guide = tmp_path / "building-apps"
+    guide.mkdir()
+    source = guide / "SKILL.md"
+    source.write_text("App reference")
+    ws = make_ws(root="/jobs", mounts=skills.mounts(guide, root="/jobs"))
+    try:
+        guided = terminal_description(ws, split=True, apps=True)
+        assert "/jobs/skills/building-apps/SKILL.md" in guided
+        assert "def get(req)" not in guided and "preact@10" not in guided
+        cfg = AppsConfig(
+            handler_example="Handler at __WS__/app/api/x.py",
+            frontend_notes="Use our components",
+            apps_primer="Host instructions",
+            script_hosts=("scripts.example",),
+            readonly_handlers=True,
+        )
+        custom = terminal_description(ws, split=False, apps=cfg)
+        assert "Handler at /jobs/app/api/x.py" in custom
+        assert "Use our components" in custom and "Host instructions" in custom
+        assert "scripts.example" in custom and "Every handler has a READ-ONLY" in custom
+
+        source.write_text("")
+        fallback = terminal_description(ws, split=True, apps=True)
+        assert "building-apps" not in fallback
+        assert "def get(req)" in fallback and "preact@10" in fallback
+        assert len(guided) < len(fallback)
+        for desc in (guided, custom, fallback):
+            assert "verify its data and interactions with test_app" in desc
+            assert "Skip test_app for headless jobs" in desc
+    finally:
+        ws.close()
+
+
 def test_shared_backend_code_lives_under_app():
     """A publication carries app/ and nothing else, so the advice the
     agent gets about where shared handler code goes has to point
@@ -375,7 +412,7 @@ def test_each_test_tier_is_one_pointer_at_its_help():
         assert detail not in notes, detail
 
 
-def test_one_call_per_turn_is_said_once_per_description():
+def test_one_call_per_model_reply_is_said_once_per_description():
     """Every duplicated sentence in a tool description is paid on every
     request. The rule also rides in the toolkit instructions, read once
     a session; here it gets one sentence per tool."""
@@ -385,8 +422,8 @@ def test_one_call_per_turn_is_said_once_per_description():
     term = terminal_description(ws, split=True, apps=True)
     py = python_description(ws, apps=True)
     ws.close()
-    assert term.count("call per turn") == 1
-    assert py.count("call per turn") == 1
+    assert term.count("call per model reply") == 1
+    assert py.count("call per model reply") == 1
 
 
 def test_test_app_description_names_every_action_the_driver_runs():
