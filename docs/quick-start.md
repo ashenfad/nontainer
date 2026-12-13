@@ -40,6 +40,30 @@ python and vice versa, and `cd` is stateful across calls. Results
 never raise for agent-code failure — check `r.exit_code` (terminal) or
 `r.error` (python), or just truthiness.
 
+## Running a Python CLI
+
+With Sandtrap's script exit support (`sandtrap.current_sys`), the default
+local executor offers a subset of `argparse.ArgumentParser` in terminal
+Python. Save a script and pass its arguments through the shell.
+
+```python
+ws.files.write("repeat.py", """
+import argparse
+p = argparse.ArgumentParser()
+p.add_argument("word")
+p.add_argument("--count", type=int, default=1)
+args = p.parse_args()
+print(args.word * args.count)
+""")
+assert ws.terminal("python repeat.py hi --count 2").stdout == "hihi\n"
+```
+
+`--help` writes to stdout and exits 0. Invalid arguments write usage and
+an error to stderr and exit 2. `sys.exit(n)` ends the script with status
+`n`, and `sys.exit("message")` writes to stderr and exits 1. Use ordinary
+positionals, flags, defaults, types and choices. File expansion, `FileType`,
+custom actions and subparsers are unavailable.
+
 ## The versioned workspace (kvgit backend, the default)
 
 ```python

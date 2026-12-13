@@ -574,8 +574,8 @@ class Runtime:
         ctx.stdout.write(result.stdout)
         if result.error is not None:
             return CommandResult(exit_code=1, stderr=result.error)
-        if result.stderr:
-            return CommandResult(exit_code=0, stderr=result.stderr)
+        if result.stderr or result.exit_code is not None:
+            return CommandResult(exit_code=result.exit_code or 0, stderr=result.stderr)
         return None
 
     # ------------------------------------------------------------------
