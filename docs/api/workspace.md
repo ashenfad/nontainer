@@ -221,8 +221,12 @@ persists across calls (and is committed with them on kvgit, so a
 checkout restores it).
 A reserved `python` builtin bridges into `run_python` with script
 semantics: `python -c 'code'`, `python file.py`, or piped stdin;
-stdout flows to the pipeline, errors → exit 1, the namespace is
-dropped.
+stdout flows to the pipeline and the namespace is dropped. Running a
+file sets `__file__` to its absolute workspace path and preserves the
+command-line spelling in `sys.argv[0]`. Inline code and piped input
+have no `__file__`. Unhandled exceptions exit 1. With [script exit
+support](../quick-start.md#running-a-python-cli), `sys.exit(n)` returns
+status `n` to the shell.
 
 `run_python` scope: whitelisted `modules`, injected `host_objects`
 (as bare names, and as `from host import db` — which a module on the fs
@@ -260,7 +264,9 @@ class PythonResult:
                                         # text meant to reach the agent
     deadline_exceeded: bool = False     # a view call ended at its
                                         # ViewSpec.deadline; error says so
-    # truthy iff error is None
+    exit_code: int | None = None       # explicit sys.exit status for
+                                       # rt.exec_python in script mode
+    # truthy iff error is None and exit_code in (None, 0)
 
 @dataclass(frozen=True)
 class WriteOutcome:                     # from files.write / files.put
