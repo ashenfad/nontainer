@@ -1375,19 +1375,29 @@ def run_options(ws: Any, options: Options, cwd: str | None = None) -> TestReport
             continue
         result = ws.runtime.exec_python(
             program.source,
-            inputs={"nt__maxfail": budget},
+            inputs={"nt__maxfail": budget, "__file__": _abs(ws, rel)},
+            # The terminal executor offers synthetic sys to scripts. Tests
+            # importing a CLI module need the same support. A VM already
+            # has sys and cannot accept an argv override.
+            argv=["ws-pytest", rel] if ws.runtime.supports_commands else None,
             view=_view(ws),
             echo="none",
             keep=("nt__where", "nt__results"),
         )
         if result.stdout:
             stdout.append(result.stdout)
-        if result.error is not None:
+        error = result.error
+        if result.exit_code is not None:
+            # An exit, even exit(0), bypasses the suite's reporting code.
+            error = f"SystemExit: {result.exit_code}"
+            if result.stderr:
+                error += f" ({result.stderr.strip()})"
+        if error is not None:
             # Nothing in the file ran: the failure is at module level
             # (an import, a name, a call beside the tests), which is a
             # collection error in pytest's vocabulary. The rung has
             # already put this text in submitted-code coordinates.
-            frames, exc = _rewrite(result.error, program, 0, ws, sources)
+            frames, exc = _rewrite(error, program, 0, ws, sources)
             collection_errors.append(f"{rel}\n{exc}")
             collected -= len(selected)
             outcomes.append(

@@ -155,6 +155,13 @@ silently ignored.
 
 ## Writing a test
 
+With the local executor, a test can import a command-line script that
+uses `sys`. The synthetic `sys.argv` holds `["ws-pytest", relative_test_path]`
+and `__file__` names the test's absolute workspace path. Keep the
+script's main entry point behind `if __name__ == "__main__":` and call
+its functions directly. An explicit script exit interrupts the suite
+and is reported as an error, even for status zero.
+
 A test is plain Python. `assert` is the whole assertion API, and
 `unittest.mock` is importable for fakes:
 

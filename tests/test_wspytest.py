@@ -1080,3 +1080,33 @@ def test_a_selector_inside_a_refused_class_still_reports_it(ws):
     report = run_pytest(ws, ["tests/test_init.py::TestRows::test_rows"])
     assert report.errors == 1
     assert report.outcomes[0].name == "tests/test_init.py::TestRows"
+
+
+def test_import_script_and_read_test_filename(ws):
+    write(ws, "cli.py", "import sys\ndef args():\n    return sys.argv\n")
+    write(
+        ws,
+        "tests/test_cli.py",
+        """from cli import args
+
+def test_environment():
+    assert args() == ["ws-pytest", "tests/test_cli.py"]
+    assert __file__ == "/workspace/tests/test_cli.py"
+""",
+    )
+    report = run_pytest(ws)
+    assert report.ok and report.passed == 1, report
+
+
+def test_explicit_exit_does_not_pass_suite(ws):
+    import sandtrap
+
+    if not hasattr(sandtrap, "current_sys"):
+        pytest.skip("needs script exits")
+    write(
+        ws,
+        "tests/test_exit.py",
+        "import sys\nsys.exit(0)\ndef test_never():\n    assert False\n",
+    )
+    report = run_pytest(ws)
+    assert not report.ok and "SystemExit" in report.collection_error, report
