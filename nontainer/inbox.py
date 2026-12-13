@@ -180,6 +180,9 @@ class Note:
     redelivered: str = field(default="", compare=False)
     """What an earlier failed turn did after reading this note."""
 
+    passive: bool = False
+    """An informational event that can accompany a turn but never start one."""
+
     _schedule_texts: tuple[_ScheduleText, ...] = field(
         default=(), repr=False, compare=False
     )
@@ -370,6 +373,7 @@ _WITHDRAWN = "withdrawn"
 #: forgotten as :data:`SETTLED_TTL` says.
 _DONE = (_SETTLED, _WITHDRAWN)
 
+_NOTICE_ID = "_opening-event/"
 _SCHEDULE_ID = "_schedule/"
 _RECEIPT_ID = "_schedule-receipt/"
 _SCHEDULE_TEXT_LIMIT = 4
@@ -574,7 +578,15 @@ def _note_to_json(note: Note) -> bytes:
     if note.images:
         # The bytes are blobs of their own (``image/<id>/<n>``).
         data["images"] = [{"label": image.label} for image in note.images]
-    for key in ("origin", "hold", "final", "command", "redelivered", "_schedule_texts"):
+    for key in (
+        "origin",
+        "passive",
+        "hold",
+        "final",
+        "command",
+        "redelivered",
+        "_schedule_texts",
+    ):
         if value := getattr(note, key):
             data[key] = value
     return json.dumps(data, separators=(",", ":")).encode()
@@ -598,6 +610,7 @@ def _note_from_json(raw: bytes) -> Note:
         ),
         origin=data.get("origin"),
         hold=data.get("hold", False),
+        passive=data.get("passive", False),
         final=data.get("final", False),
         command=data.get("command", ""),
         redelivered=data.get("redelivered", ""),
@@ -723,6 +736,9 @@ class Inbox:
         self._orphan_after = orphan_after
         self._max_hold = max_hold
         self._schedule_origins = schedule_origins
+        # Reconcile the current set only at a real opening. One durable
+        # receipt per active change, independent of inbox retry TTL.
+        self._opening_events: Callable[[], dict[str, tuple[str, str]]] | None = None
         self._attempt = _mint("a")
         self._async_callback_warned = False
         #: The attempts this object has delivered under and not yet
@@ -778,6 +794,9 @@ class Inbox:
                         continue
                     if anchor is not None:
                         row.at = anchor.at
+                if row.id.startswith(_NOTICE_ID):
+                    keep.append(row)
+                    continue
                 if row.state in _DONE and (not row.named or now - row.at >= ttl):
                     removed.add(row.id)
                 else:
@@ -824,10 +843,14 @@ class Inbox:
         if_absent: bool = False,
         origin: str | None = None,
         hold: bool = False,
+        passive: bool = False,
         final: bool = False,
         command: str = "",
     ) -> Note:
         """Queue a note for the next tool result; returns it.
+
+        A passive event waits for an independently started turn. It is
+        held automatically and cannot satisfy a wake or a wait on its own.
 
         Callable from any thread at any moment, including while the
         agent is inside a tool call — which is the whole point.
@@ -849,10 +872,14 @@ class Inbox:
         ``images`` come with the note (:class:`NoteImage`): its rendered
         text names them, and a harness shows them to the model beside it.
         """
+        if passive and (kind != "event" or origin is not None):
+            raise ValueError("Only unscheduled event notes can be passive")
         supplied = id is not None
         note_id = _check_id(id) if supplied else _mint("n")
-        if note_id.startswith((_SCHEDULE_ID, _RECEIPT_ID)):
-            raise ValueError("that note id is reserved for schedule delivery")
+        if note_id.startswith((_SCHEDULE_ID, _RECEIPT_ID, _NOTICE_ID)):
+            raise ValueError(
+                "that note id is reserved for schedule delivery or opening events"
+            )
         note = Note(
             id=note_id,
             text=text,
@@ -863,7 +890,8 @@ class Inbox:
             answer=answer,
             images=_check_images(images),
             origin=origin,
-            hold=hold,
+            hold=hold or passive,
+            passive=passive,
             final=final,
             command=command,
         )
@@ -966,7 +994,7 @@ class Inbox:
     def wait(
         self, timeout: "float | None" = None, *, poll: float = 0.5
     ) -> "list[Note]":
-        """Block until a note is pending, or ``timeout`` seconds pass;
+        """Block until a non-passive note is pending, or ``timeout`` seconds pass;
         returns what is pending (``[]`` on a timeout). Delivers nothing.
 
         A put through this object wakes it at once. Notes another
@@ -981,7 +1009,7 @@ class Inbox:
             # the wait.
             with self._news:
                 found = self.pending()
-                if found:
+                if any(not note.passive for note in found):
                     return found
                 left = None if deadline is None else deadline - time.monotonic()
                 if left is not None and left <= 0:
@@ -1011,7 +1039,7 @@ class Inbox:
                 self._watchers.add(watcher)
             try:
                 found = self.pending()
-                if found:
+                if any(not note.passive for note in found):
                     return found
                 left = None if deadline is None else deadline - loop.time()
                 if left is not None and left <= 0:
@@ -1146,6 +1174,7 @@ class Inbox:
         *,
         opening: bool = False,
         held_only: bool = False,
+        require_trigger: bool = False,
         schedule_origins: Callable[[], set[str]] | None = None,
     ) -> list[Note]:
         """Move the pending notes ``ids`` (every pending one for
@@ -1154,6 +1183,16 @@ class Inbox:
         lazy = self.store.shared
         read_origins = schedule_origins or self._schedule_origins
         origins: set[str] | None = None
+        events = None
+        if opening and ids is None and self._opening_events is not None:
+            # Read sources outside the retryable inbox transaction.
+            try:
+                events = {
+                    _NOTICE_ID + key: value
+                    for key, value in self._opening_events().items()
+                }
+            except Exception:
+                _logger.warning("Could not read opening events", exc_info=True)
 
         def decide(
             rows: list[InboxRow],
@@ -1172,7 +1211,12 @@ class Inbox:
             pending = [
                 row
                 for row in rows
-                if row.state == _PENDING and (ids is None or row.id in ids)
+                if row.state == _PENDING
+                and (ids is None or row.id in ids)
+                and (
+                    not row.id.startswith(_NOTICE_ID)
+                    or (events is not None and row.id in events)
+                )
             ]
             bodies = read(row.id for row in pending)
             now = time.time()
@@ -1194,6 +1238,38 @@ class Inbox:
                             continue
                 row.state, row.attempt, row.at = _DELIVERED, to, now
                 taken.append(note)
+            if require_trigger and taken and all(note.passive for note in taken):
+                # A competing reader may have taken the trigger, or a
+                # removed schedule may just have lost its last note.
+                _put_back(rows, [note.id for note in taken])
+                taken.clear()
+            if events is not None and (taken or not require_trigger):
+                # Discard superseded receipts and stale retries. Leave other
+                # workers' deliveries alone until they settle or expire.
+                removed.update(
+                    r.id
+                    for r in rows
+                    if r.id.startswith(_NOTICE_ID)
+                    and r.id not in events
+                    and r.state != _DELIVERED
+                )
+                rows[:] = [r for r in rows if r.id not in removed]
+                existing = {r.id for r in rows}
+                for key, (label, text) in events.items():
+                    if key in existing:
+                        continue
+                    event = Note(
+                        id=key,
+                        text=text,
+                        label=label,
+                        kind="event",
+                        created=now,
+                        passive=True,
+                        hold=True,
+                    )
+                    rows.append(InboxRow(key, _DELIVERED, to, now, True))
+                    added[key] = event
+                    taken.append(event)
             return taken, added, removed
 
         try:
@@ -1213,6 +1289,7 @@ class Inbox:
         ids: Iterable[str] | None = None,
         *,
         held_only: bool = False,
+        require_trigger: bool = False,
         schedule_origins: Callable[[], set[str]] | None = None,
     ) -> tuple[str, list[Note]]:
         """Take every pending note into a fresh attempt; returns that
@@ -1244,6 +1321,7 @@ class Inbox:
             wanted,
             opening=True,
             held_only=held_only,
+            require_trigger=require_trigger,
             schedule_origins=schedule_origins,
         )
 
@@ -1612,6 +1690,7 @@ def _check_same(existing: Note, note: Note) -> None:
         "images",
         "origin",
         "hold",
+        "passive",
         "final",
         "command",
     ):

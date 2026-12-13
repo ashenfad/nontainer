@@ -195,6 +195,8 @@ class Wake:
         if not self.on and (self._failures < len(_BACKOFF) or self._said):
             return Idle()
         pending = inbox.pending() if inbox is not None else []
+        if pending and all(n.passive for n in pending):
+            return Idle()
         principal = [n for n in pending if n.kind == "principal"]
         others = [n for n in pending if n.kind != "principal"]
         waiting = tuple(others + principal)
@@ -270,7 +272,7 @@ class Wake:
         """
         if inbox is None or not isinstance(decision, (Message, Woken)):
             return "", []
-        attempt, notes = inbox._claim()
+        attempt, notes = inbox._claim(require_trigger=True)
         if not notes:
             return "", []
         others = [n for n in notes if n.kind != "principal"]

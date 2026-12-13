@@ -84,7 +84,8 @@ def reconcile(
             )
         if errors:
             waking = bool(
-                {note.id for note in inbox.pending()} - {note.id for note in pending}
+                {note.id for note in inbox.pending() if note.origin}
+                - {note.id for note in pending}
             )
         if apply is not None:
             apply(session, old, specs)

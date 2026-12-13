@@ -33,6 +33,20 @@ def test_agno_defaults_to_the_live_sessions_shared_inbox():
             ws.close()
 
 
+def test_agno_can_offer_send_without_a_runner():
+    with (
+        Store(memory=True) as store,
+        store.open("from") as ws,
+        store.open("to") as other,
+    ):
+        toolkit = WorkspaceTools(ws, send_to=["to"])
+        assert "sessions" not in toolkit.functions
+        terminal = toolkit.functions["terminal"].entrypoint
+        assert "Queued" in terminal('ws-sessions send to "Details in the changelog"')
+        with other.turn(inbox=other.inbox()) as turn:
+            assert "Details in the changelog" in turn.opening(woken=False)
+
+
 def test_agno_schedule_verbs_use_the_hosts_registry_and_timezone():
     from nontainer.schedule_registry import ScheduleRegistry
 

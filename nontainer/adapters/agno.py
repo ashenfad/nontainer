@@ -1168,6 +1168,7 @@ class WorkspaceTools(Toolkit):
         apps: Any = None,
         sessions: Any = None,
         sessions_interface: SessionsInterface = "tool",
+        send_to: Iterable[str] | Callable[[], Iterable[str]] | None = None,
         commit: str = "call",
         session_db: Any = None,
         inbox: Inbox | None = None,
@@ -1199,6 +1200,9 @@ class WorkspaceTools(Toolkit):
         workers and leaves their branches). Its inbox is then
         ``tk.inbox`` unless you pass one here, which must be the one its
         call table tells.
+
+        ``send_to`` separately permits passive notes to the named sessions
+        from the terminal, even without a delegation runner.
 
         ``vision``: whether the driving model accepts image input.
         With ``False``, ``view_image`` isn't registered and ``test_app``
@@ -1326,6 +1330,7 @@ class WorkspaceTools(Toolkit):
             apps=apps,
             sessions=sessions,
             sessions_interface=sessions_interface,
+            send_to=send_to,
             terminal_primer=terminal_primer,
             python_primer=python_primer,
             vision=vision,

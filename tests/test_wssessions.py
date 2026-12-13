@@ -562,3 +562,66 @@ def test_output_formats_through_shell(setup, mode):
     assert failure.is_error and "failed" in failure.text
     assert ws.files.read("empty") == b""
     assert not sessions.inbox.pending()
+
+
+@pytest.mark.parametrize("mode", ["in_place", "fork"])
+@pytest.mark.parametrize("delegate", [False, True])
+def test_send_without_waking_or_forking_recipient(tmp_path, mode, delegate):
+    from nontainer.wake import Idle, Wake
+
+    visible = {"planner", "missing", "home"}
+    with Store(tmp_path) as store, store.open("home") as ws:
+        with store.open("planner") as other:
+            other.files.write("a", "unchanged")
+            head = other.head
+        with store.open("hidden"):
+            pass
+        runner = Runner()
+        with Sessions(ws, runner, inbox=ws.inbox()) as helper:
+            tk = Toolset(
+                ws,
+                sessions=helper if delegate else None,
+                sessions_interface="terminal",
+                send_to=lambda: visible,
+                calls=mode,
+                detach=False,
+            )
+            help_text = tk.terminal("ws-sessions --help").text
+            assert "send SESSION" in help_text
+            assert ("ask " in help_text) == delegate
+            for cmd in (
+                "send missing hello",
+                "send hidden hello",
+                "send home hello",
+                "send planner --wake hi",
+                'send planner " "',
+                "send planner " + "ü" * 2049,
+            ):
+                assert tk.terminal("ws-sessions " + cmd).is_error
+            assert not tk.terminal("echo | ws-sessions send planner -").is_error
+            assert not store.inbox("planner").pending()
+            result = tk.terminal("printf 'fix details' | ws-sessions send planner -")
+            assert not result.is_error, result
+            visible.remove("planner")
+            assert tk.terminal("ws-sessions send planner hi").is_error
+            assert not runner.tasks
+            assert not helper.list()
+            assert not ws.terminal("ws-sessions send planner hi")
+        ws.close()  # Join cleanup of the sender’s terminal scratch.
+        assert set(store.sessions()) == {"home", "planner", "hidden"}
+    with Store(tmp_path) as store, store.open("planner") as other:
+        assert other.head == head
+        box = other.inbox()
+        (note,) = box.pending()
+        assert (note.label, note.kind, note.text) == (
+            "session home",
+            "event",
+            "fix details",
+        )
+        assert note.passive and note.hold
+        assert not box.drain() and not box.wait(0)
+        assert Wake().next(box) == Idle()
+        with other.turn("human", inbox=box) as turn:
+            text = turn.opening(woken=False)
+            assert "event from session home" in text and "fix details" in text
+        assert not box.pending() and not box.delivered()
