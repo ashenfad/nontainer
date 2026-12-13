@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from base64 import b64encode
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, replace
 from io import BytesIO
@@ -16,7 +16,7 @@ from termish import CommandResult
 
 from ..answers import render_answer
 from ..errors import WorkspaceError
-from ..protocol import Answer, Job
+from ..protocol import Answer, Job, validate_session_id
 from ..schedule_terminal import FireTerminal
 from ..sessions import Sessions, render_jobs, run_action
 from ..wsverb import FerrySpec, tag
@@ -206,23 +206,88 @@ def _parse(args: list[str]) -> tuple[str, dict[str, Any]]:
     return action, dict(options, task=words[0])
 
 
+SEND_HELP = """usage: ws-sessions send SESSION "note"
+Use - for stdin. Empty stdin skips delivery. Limit 4096 UTF-8 bytes.
+Leaves an informational note for the next turn. Does not wake, fork or request an answer.
+"""
+
+
+def sender(
+    home: Any, recipients: Iterable[str] | Callable[[], Iterable[str]]
+) -> Callable[[Any], None]:
+    """Bind authority to the home session, even when calls run on scratch."""
+    store = home.store
+    if store is None:
+        raise ValueError("send_to needs a shared store")
+    home.inbox()  # Validate shared inbox support before advertising send.
+    if isinstance(recipients, str):
+        raise TypeError("send_to needs a collection of session IDs")
+    if not callable(recipients):
+        recipients = tuple(validate_session_id(s) for s in recipients)
+
+    def send(ctx: Any) -> None:
+        if len(ctx.args) != 3 or any(a.startswith("--") for a in ctx.args[1:]):
+            raise ValueError(SEND_HELP)
+        _, target, text = ctx.args
+        if text == "-":
+            text = ctx.stdin.read()
+            if not text.strip():
+                return
+        if not text.strip() or len(text.encode()) > 4096:
+            raise ValueError("send needs a nonempty note up to 4096 UTF-8 bytes")
+        allowed = recipients() if callable(recipients) else recipients
+        if (
+            isinstance(allowed, str)
+            or target == home.session
+            or target not in allowed
+            or not store.exists(target)
+        ):
+            raise ValueError("Recipient unavailable")
+        store.inbox(target).put(
+            text, kind="event", label=f"session {home.session}", passive=True
+        )
+        ctx.stdout.write(f"Queued for {target}'s next turn.\n")
+
+    return send
+
+
 @contextmanager
 def terminal_sessions(
     ws: Any,
-    sessions: Sessions,
+    sessions: Sessions | None,
     wait_stop: Callable[[], Callable[[], str | None]],
     wakes: bool,
     delegate_wait: Event,
+    *,
+    send: Callable[[Any], None] | None = None,
+    calls: Any = None,
 ) -> Iterator[None]:
     """Register only while this toolset is running its terminal. A normal
     fork, schedule preview or published snapshot never inherits the grant."""
 
     def command(ctx: Any) -> Any:
         args = list(ctx.args)
-        if args in (["--help"], ["-h"], ["ask", "--help"]):
-            ctx.stdout.write(HELP)
+        help_text = (HELP if sessions else "") + (SEND_HELP if send else "")
+        if (
+            args in (["--help"], ["-h"])
+            or (sessions and args == ["ask", "--help"])
+            or (send and args == ["send", "--help"])
+        ):
+            ctx.stdout.write(help_text)
             return None
         try:
+            call_id = ws.call_id
+            if call_id is None:
+                raise ValueError("ws-sessions requires a running terminal call")
+            table = sessions.calls if sessions is not None else calls
+            call = table.get(call_id)
+            if call.kill_requested or not call.running:
+                raise ValueError("terminal call stopped")
+            if args[:1] == ["send"] and send is not None and call.fire is None:
+                send(ctx)
+                return None
+            if sessions is None:
+                raise ValueError(help_text)
             fmt, args = _output_args(args)
             action, options = _parse(args)
             if action == "ask" and fmt != "human" and not options.get("wait"):
@@ -234,12 +299,6 @@ def terminal_sessions(
                         return None
                 if not options["task"].strip():
                     raise ValueError("ask needs a task")
-            call_id = ws.call_id
-            if call_id is None:
-                raise ValueError("ws-sessions requires a running terminal call")
-            call = sessions.calls.get(call_id)
-            if call.kill_requested or not call.running:
-                raise ValueError("terminal call stopped")
             warning = ""
             if call.fire is not None:
                 if action == "ask" and not options.get("resume"):

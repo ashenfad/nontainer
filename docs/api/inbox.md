@@ -53,7 +53,7 @@ inbox = Inbox(*, frame=None, on_delivered=None, settled_ttl=SETTLED_TTL, store=N
               beat_every=30, orphan_after=300,   # leases on deliveries (below)
               max_hold=MAX_HOLD, schedule_origins=None)
 note = inbox.put(text, *, id=None, kind="principal", label="", call=None, answer=None,
-                 images=(), if_absent=False, origin=None, hold=False, final=False,
+                 images=(), if_absent=False, origin=None, hold=False, passive=False, final=False,
                  command="")
                                            # id=: a retry returns the note already there;
                                            # if_absent: whichever note came first stands
@@ -66,7 +66,7 @@ inbox.put_schedule(text, *, origin, fire, label="ws-cron", command="", call=None
                    images=(), final=False) -> Note | None
 inbox.settle(*, attempt=None)              # delivered -> settled
 inbox.restore(notes)                       # just-drained notes back to the queue head
-inbox.wait(timeout=None, *, poll=0.5) -> list[Note]   # until something is pending
+inbox.wait(timeout=None, *, poll=0.5) -> list[Note]   # until a non-passive note is pending
 await inbox.await_pending(timeout=None, *, poll=0.5) -> list[Note]
 inbox.render(notes, *, vision=True, marked=True) -> str  # with this inbox's frame
 inbox.on_delivered = lambda notes: ...     # awaited by adeliver / aopening if awaitable
@@ -81,7 +81,7 @@ inbox.name -> str | None                   # a shared store's name for it
 inbox.store -> InboxStore
 
 Note(id, text, kind="principal", label="", created=0.0, call=None, answer=None,
-     images=(), origin=None, hold=False, final=False, command="", redelivered="")
+     images=(), origin=None, hold=False, final=False, command="", redelivered="", passive=False)
 render(notes, *, frame=None, vision=True, marked=True) -> str
                                            # each framed note; marked: MARK before
                                            # and a trailer after; "" for none
@@ -126,12 +126,21 @@ same fire key returns `None`. The note keeps recent distinct texts and
 counts repetitions. A delegate answer from a fire can use
 `put(..., hold=True, origin=name)` to wait for the next turn as well.
 
-`pending()` includes held notes, so they can wake an idle session.
+`pending()` includes held notes. A held schedule note can wake an idle session.
 `drain()` skips them. `drain_opening()` includes them and withdraws
 those whose schedule file is missing at head, keeping `final=True`
 notes from a schedule that ended itself. A shared store inbox supplies
 the file lookup. A custom inbox can pass `schedule_origins`, a callable
 that returns the set of schedule names at head.
+
+**Passive events.** Use `put(text, kind="event", passive=True)` for
+information that can wait until the next independently started turn.
+The note is automatically held. It is visible in `pending()` and skipped
+by `drain()`. It cannot satisfy `wait()`, `await_pending()` or `Wake.next()`
+alone. A host implementing its own wake policy must ignore passive notes
+when deciding whether to start a turn and recheck the trigger at delivery.
+Include them with `turn.opening(woken=False)` on a user turn or with
+the reports on an independently triggered wake.
 
 **Who is speaking.** Each note is framed with one line naming who is
 speaking. `kind` is `"principal"` — whoever this session works for, the
