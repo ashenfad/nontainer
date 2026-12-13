@@ -1025,7 +1025,9 @@ class DudExecutor:
                 "stdlib=False on a VM rung: a guest's Python carries its whole "
                 "standard library and cannot withhold it."
             )
-        grants = flatten_grants(cfg)
+        # The guest already supplies its standard library. LocalExecutor's
+        # virtual stdlib adapters belong to the host, not the guest image.
+        grants = flatten_grants(replace(cfg, stdlib=False))
         for grant in grants:
             if getattr(grant, "network", False):
                 name = getattr(getattr(grant, "module", None), "__name__", "?")
