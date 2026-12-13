@@ -5,18 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 0.25.0 - 2026-12-13
 
 ### Added
 
+- The local terminal supports bounded `for` loops, `if` conditionals and `find -prune` through Termish 0.6.0.
+- Saved Python scripts get a virtual `__file__`, common `argparse` options and `sys.exit` statuses. The standard preset adds data-only `copy` and `deepcopy` and workspace-backed temporary files.
+- `ws-pytest` provides a script context when importing a CLI. An explicit exit that interrupts tests reports a collection error.
 - [`ws-sessions`](docs/sessions.md#terminal-delegation) accepts `--raw` and `--json` on waited asks and results, and `--json` on lists. Answer statuses other than `answered` and `nothing` now exit nonzero in all formats.
 - [`ws-cron add --until TIME`](docs/schedules.md#stop-recurring-checks-at-a-cutoff) stops automatic starts at a fixed time, including catch-up. Existing runs can finish. Expired recurring definitions remain editable.
 - [`ws-cron next NAME [-n N]`](docs/schedules.md#checking-times-and-history) previews upcoming calendar times in the schedule's time zone without running the command.
 
 ### Fixed
 
+- MonkeyFS 0.3.1 and Sandtrap 0.6.0 prevent delayed file finalizers from overwriting later repairs in local and isolated runs.
 - Dud guest shells transfer large `ws-sessions` replies through stdout in the same command, preserving pipes, redirection and exit status without a workspace spill file.
-
 - Retain complete delegate replies for collection and later reads while keeping inbox previews short.
 - A quiet delegate that reads a follow-up just before finishing now sends its answer even if the sender is still recording the follow-up.
 - Schedule listings respect activation times and omit unavailable or past due times. `ws-cron log` displays due times in the working schedule's time zone, falling back to UTC for missing or invalid definitions.

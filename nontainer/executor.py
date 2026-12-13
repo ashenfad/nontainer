@@ -1371,7 +1371,6 @@ class LocalExecutor:
     ) -> Any:
         """One policy build: registration loop + extra classes + live
         host objects + the kernel-degradation warning."""
-        import sandtrap
         from sandtrap import Policy
 
         ctx = self._require_ctx()
@@ -1400,8 +1399,7 @@ class LocalExecutor:
                 # same place agent open() sees it, and the same place a
                 # VM guest resolves it from (parity across executors).
                 module_root=ctx.root,
-                # Older Sandtrap releases provide only streams and argv.
-                **({"allow_exit": True} if hasattr(sandtrap, "current_sys") else {}),
+                allow_exit=True,
             )
             for grant in grants:
                 policy.module(
@@ -1631,7 +1629,7 @@ class LocalExecutor:
             duration=duration,
             truncated=trunc_out or trunc_err,
             namespace=out_ns,
-            exit_code=getattr(exec_result, "exit_code", None),
+            exit_code=exec_result.exit_code,
         )
 
     def _bind_names(

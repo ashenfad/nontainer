@@ -1,14 +1,9 @@
 """Terminal script CLI semantics with the local Sandtrap executor."""
 
 import pytest
-import sandtrap
 
 from nontainer import PythonConfig, Workspace
 from nontainer.providers import KvgitProvider
-
-pytestmark = pytest.mark.skipif(
-    not hasattr(sandtrap, "current_sys"), reason="needs Sandtrap script exits"
-)
 
 
 @pytest.fixture(params=["none", "process"])

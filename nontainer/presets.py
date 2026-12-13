@@ -67,9 +67,9 @@ import warnings
 import zipfile
 import zoneinfo
 
-import sandtrap as _sandtrap
+from sandtrap.fs import tempfile as _vfs_tempfile
 
-from . import _data_copy
+from . import _data_copy, _script_argparse
 from .workspace import ModuleGrant
 
 __all__ = ["STDLIB", "dataframes", "plotting"]
@@ -292,40 +292,23 @@ STDLIB: tuple[ModuleGrant, ...] = (
     ModuleGrant(gzip),
     ModuleGrant(zipfile),
     ModuleGrant(tarfile),
+    ModuleGrant(
+        _script_argparse,
+        name="argparse",
+        include=("ArgumentParser",),
+        exclude=("_*",),
+    ),
+    ModuleGrant(
+        _vfs_tempfile,
+        name="tempfile",
+        include=(
+            "TemporaryDirectory",
+            "NamedTemporaryFile",
+            "mkdtemp",
+            "gettempdir",
+        ),
+    ),
 )
-
-
-# These script and filesystem adapters require the corresponding Sandtrap
-# hooks. Older releases keep their existing grants until the floor moves.
-if hasattr(_sandtrap, "current_sys"):
-    from . import _script_argparse
-
-    STDLIB += (
-        ModuleGrant(
-            _script_argparse,
-            name="argparse",
-            include=("ArgumentParser",),
-            exclude=("_*",),
-        ),
-    )
-
-try:
-    from sandtrap.fs import tempfile as _vfs_tempfile
-except ImportError:
-    pass
-else:
-    STDLIB += (
-        ModuleGrant(
-            _vfs_tempfile,
-            name="tempfile",
-            include=(
-                "TemporaryDirectory",
-                "NamedTemporaryFile",
-                "mkdtemp",
-                "gettempdir",
-            ),
-        ),
-    )
 
 
 # -- optional heavy libraries -------------------------------------------------
