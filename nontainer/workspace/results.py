@@ -98,8 +98,11 @@ class PythonResult:
     a VM rung only where the image carries nontainer. Any other call
     reports the directory it started in."""
 
+    exit_code: int | None = None
+    """Explicit script exit status from sys.exit, otherwise None."""
+
     def __bool__(self) -> bool:
-        return self.error is None
+        return self.error is None and self.exit_code in (None, 0)
 
 
 @dataclass(frozen=True)
