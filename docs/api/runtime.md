@@ -421,7 +421,11 @@ class PythonConfig:
 - `stdlib=True` (default) grants the curated safe-stdlib set
   (`nontainer.presets.STDLIB`): math/statistics/decimal/fractions,
   random (minus global seed/state), collections/itertools,
-  heapq/bisect, narrow functools (`partial`, `reduce`, `lru_cache`,
+  heapq/bisect, `copy.copy(x)` and `copy.deepcopy(x)` for built-in data
+  (lists, dicts, tuples, sets, frozensets, bytearrays and scalar values).
+  Deep copies preserve shared references and cycles. Custom copy and
+  serialization hooks and caller-provided memo dictionaries are unsupported.
+  Also included are narrow functools (`partial`, `reduce`, `lru_cache`,
   `cache`), narrow types (`SimpleNamespace`, `MappingProxyType` — the
   rest of that module is the interpreter's own machinery), narrow
   dataclasses (`dataclass`, `field`, `fields`, `asdict`, `astuple`,
@@ -438,7 +442,12 @@ class PythonConfig:
   `unittest.mock` (the public API; `unittest` itself exposes nothing
   else),
   io, VFS-routed os/os.path/pathlib/glob/fnmatch, and
-  gzip/zipfile/tarfile. `stdlib=False` for a truly bare cell.
+  gzip/zipfile/tarfile. With a Sandtrap build providing virtual
+  temporary files, the default preset also includes
+  `tempfile.TemporaryDirectory`, `NamedTemporaryFile`, `mkdtemp` and
+  `gettempdir`. Paths use the workspace filesystem. Use context managers
+  for cleanup and flush a named file before reopening it by name.
+  `stdlib=False` gives a bare cell.
 - `pickle` is intentionally excluded: deserialization executes
   attacker-selected reducers outside the sandbox's normal call gating,
   and serialization can invoke object reduction hooks. Trusted
