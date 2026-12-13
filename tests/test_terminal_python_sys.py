@@ -84,3 +84,34 @@ def test_unsupported_option_rejected(ws):
 def test_dangerous_sys_still_blocked(ws):
     r = ws.terminal("python -c 'import sys; print(sys.modules)'")
     assert not r  # sys.modules unreachable even with synthetic sys
+
+
+@pytest.mark.parametrize("command", ["python", "python3"])
+def test_file_path_uses_virtual_cwd_and_preserves_argv(ws, command):
+    ws.files.write("app/data.txt", "neighbor")
+    ws.files.write(
+        "app/script.py",
+        """from pathlib import Path
+import sys
+print(__name__, __file__, sys.argv[0])
+print(Path(__file__).with_name('data.txt').read_text())
+""",
+    )
+    result = ws.terminal(f"cd app && {command} ./script.py")
+    assert result, result.stderr
+    assert result.stdout == f"__main__ {ws.root}/app/script.py ./script.py\nneighbor\n"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "python -c 'print(__file__)'",
+        "echo 'print(__file__)' | python -",
+        "echo 'print(__file__)' | python",
+    ],
+)
+def test_file_path_does_not_leak_into_inline_code(ws, command):
+    ws.files.write("hello.py", "print(__file__)")
+    assert ws.terminal("python hello.py")
+    result = ws.terminal(command)
+    assert not result and "NameError" in result.stderr

@@ -120,9 +120,10 @@ readable via `sys.stdin` (e.g. `cat data.json | python script.py`);
 heredoc or the file_write tool over complex `-c` quoting."""
 
 _PYTHON_TOOL_CORE = """\
-Run Python code in a sandboxed environment attached to the same workspace
-as the terminal (shared files). Each call starts at __WS_ROOT__, or in the
-directory its `cwd` argument names. A bare final expression displays
+Run inline Python in the sandbox. To execute a saved script, use
+`python file.py` in the terminal. Both tools share workspace files.
+Each call starts at __WS_ROOT__ or in the directory named by `cwd`.
+A bare final expression displays
 its repr, notebook-style — end with `df.head()` to see it, no print()
 needed. Script semantics per call otherwise:
 variables do NOT persist between calls. What does persist:
