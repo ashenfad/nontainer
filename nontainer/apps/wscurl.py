@@ -20,6 +20,7 @@ flag surface by silent failure.
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any
 
 from ..wscurl import FERRY
@@ -298,10 +299,19 @@ def make_curl_command(runtime: "AppRuntime") -> Any:
                 f"ws-curl: prefer {origin}/api/... over bare paths (deprecated)"
             )
         try:
-            with runtime._selected(environment) as selected:
-                active = selected.workspace._environment_context
-                if active is not None:
-                    notes.append(f"ws-curl: environment {active.environment}")
+            run = (
+                runtime._selected(environment)
+                if environment is not None
+                else nullcontext(runtime)
+            )
+            with run as selected:
+                explicit_method = method is not None
+                if method is None:
+                    method = "POST" if body or json_body else "GET"
+                if environment is not None or (
+                    runtime.config.test_environment and method.upper() != "GET"
+                ):
+                    notes.append(f"ws-curl: environment {environment or 'live'}")
                 # Unbound, the request is what it always was; a binding asked
                 # for is checked first, so a name nothing binds is refused
                 # before the handler runs.
@@ -309,19 +319,12 @@ def make_curl_command(runtime: "AppRuntime") -> Any:
                 if bind:
                     from .testapp import check_bind
 
-                    try:
-                        binding = check_bind(selected, bind)
-                    except ValueError as e:
-                        return CommandResult(exit_code=2, stderr=f"ws-curl: {e}\n")
+                    binding = check_bind(selected, bind)
                 if binding:
                     # said every time, so a bound request never reads as one
                     # against what the session binds
                     swaps = ", ".join(f"{n} as {o}" for n, o in binding)
                     notes.append(f"ws-curl: handlers read {swaps}")
-                explicit_method = method is not None
-                if method is None:
-                    method = "POST" if body or json_body else "GET"
-
                 hops = 0
                 while True:
                     request = make_request(method, url, body=body, headers=headers)

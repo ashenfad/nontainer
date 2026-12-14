@@ -57,7 +57,7 @@ from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from .. import conversation
 from ..cache import Cache
-from ..environments import _prepare_python
+from ..environments import EnvironmentContext, _prepare_python
 from ..errors import (
     CommitNotFoundError,
     LegacyLayoutError,
@@ -649,6 +649,11 @@ class Workspace:
     @property
     def session(self) -> str:
         return self._provider.session
+
+    @property
+    def environment_context(self) -> EnvironmentContext | None:
+        """The host resource selection this worker opened with, if any."""
+        return self._environment_context
 
     @property
     def root(self) -> str:
