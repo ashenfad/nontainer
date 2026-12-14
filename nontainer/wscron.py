@@ -6,6 +6,7 @@ import posixpath
 import re
 import shlex
 from collections.abc import Iterator
+from dataclasses import dataclass
 from math import ceil
 from time import time
 from typing import TYPE_CHECKING, Any
@@ -26,6 +27,7 @@ from .schedule_specs import (
     schedule_path,
     validate_cron,
 )
+from .schedule_tests import ScheduleTests
 from .wsverb import FerrySpec, tag
 
 if TYPE_CHECKING:
@@ -38,8 +40,7 @@ usage: ws-cron add [options] 'WHEN' 'COMMAND'
        ws-cron ls
        ws-cron next NAME [-n N]
        ws-cron log NAME [-n N] [--failed]
-       ws-cron run NAME
-       ws-cron pause NAME | resume NAME | rm NAME
+{run_usage}       ws-cron pause NAME | resume NAME | rm NAME
 
 Each schedule is one file in cron/. WHEN is five cron fields or a macro
 like @hourly or @daily. Quote WHEN and the command separately, using
@@ -55,6 +56,8 @@ ws-cron next previews calendar times without running the command (default
 3, range 1 to 100), even for paused, held or copied schedules.
 The next successful ws-cron add or ws-at removes settled one-shot files.
 To leave a reminder, use ws-at +20m 'ws-wake "check CI"'.
+{run_help}"""
+_RUN_HELP = """\
 Use ws-cron run NAME to test with the fire's environment and pipefail.
 The test uses a disposable workspace and discards its ws-wake notes.
 """
@@ -79,22 +82,50 @@ class _Usage(ValueError):
     pass
 
 
-def register_wscron(ws: Workspace) -> None:
-    """Install the schedule verbs, rebuilding them for each bound workspace."""
+@dataclass(frozen=True, eq=False)
+class _ScheduleVerbs:
+    """Rebind the same host policy on forks, including fork-per-call tools."""
+
+    tests: ScheduleTests
+
+    def __call__(self, ws: Workspace) -> None:
+        runtime = ws.runtime
+        if not runtime.supports_commands and not runtime.supports_ws_verbs:
+            return
+        enabled = self.tests is not False
+        cron_help = _CRON_HELP.format(
+            run_usage="       ws-cron run NAME\n" if enabled else "",
+            run_help=_RUN_HELP if enabled else "",
+        )
+        for verb, help_text in (("ws-cron", cron_help), ("ws-at", _AT_HELP)):
+            if verb not in runtime.commands:
+                ferry = FerrySpec(verb=verb, map_bare_paths=False, stderr_prefix=True)
+                runtime.register_command(
+                    verb,
+                    tag(_make_command(ws, verb, help_text, self.tests), ferry),
+                    rebind=self,
+                )
+
+
+def register_wscron(ws: Workspace, *, schedule_tests: ScheduleTests = True) -> None:
+    """Install missing schedule verbs, retaining any existing host policy."""
+    if not isinstance(schedule_tests, bool) and not callable(schedule_tests):
+        raise ValueError("schedule_tests must be a boolean or a callback")
+    _ScheduleVerbs(schedule_tests)(ws)
+
+
+def unregister_wscron(ws: Workspace) -> None:
+    """Remove our commands and fork factories, preserving other owners' verbs."""
     runtime = ws.runtime
-    if not runtime.supports_commands and not runtime.supports_ws_verbs:
-        return
-    for verb, help_text in (("ws-cron", _CRON_HELP), ("ws-at", _AT_HELP)):
-        if verb not in runtime.commands:
-            ferry = FerrySpec(verb=verb, map_bare_paths=False, stderr_prefix=True)
-            runtime.register_command(
-                verb,
-                tag(_make_command(ws, verb, help_text), ferry),
-                rebind=register_wscron,
-            )
+    for name in ("ws-at", "ws-cron"):
+        if isinstance(runtime.framework_commands.get(name), _ScheduleVerbs):
+            del runtime.framework_commands[name]
+            runtime.commands.pop(name, None)
 
 
-def _make_command(ws: Workspace, verb: str, help_text: str) -> Any:
+def _make_command(
+    ws: Workspace, verb: str, help_text: str, tests: ScheduleTests
+) -> Any:
     def command(ctx: Any) -> Any:
         from termish import CommandResult
 
@@ -112,7 +143,9 @@ def _make_command(ws: Workspace, verb: str, help_text: str) -> Any:
 
                 registry = ScheduleRegistry(store)
             home = getattr(ws, "_schedule_home", None) or ws.session
-            return _ScheduleCommand(ws, home, registry, time()).execute(verb, args, ctx)
+            return _ScheduleCommand(ws, home, registry, time(), tests).execute(
+                verb, args, ctx
+            )
         except _Usage as e:
             return CommandResult(
                 exit_code=2, stderr=f"{e}\n{help_text.splitlines()[0]}"
@@ -124,14 +157,13 @@ def _make_command(ws: Workspace, verb: str, help_text: str) -> Any:
     return command
 
 
+@dataclass
 class _ScheduleCommand:
-    def __init__(
-        self, ws: Workspace, home: str, registry: ScheduleRegistry, now: float
-    ) -> None:
-        self.ws = ws
-        self.home = home
-        self.registry = registry
-        self.now = now
+    ws: Workspace
+    home: str
+    registry: ScheduleRegistry
+    now: float
+    tests: ScheduleTests
 
     def execute(self, verb: str, args: list[str], ctx: Any) -> Any:
         from termish import CommandResult
@@ -165,8 +197,15 @@ class _ScheduleCommand:
             from .schedule_fires import run_schedule_test
 
             self._allow_edit()
-            name = _one_name(sub, args)
-            result = run_schedule_test(self.ws, self._spec(name))
+            if self.tests is False:
+                raise WorkspaceError("ws-cron run is disabled by the host")
+            spec = self._spec(_one_name(sub, args))
+            if self.tests is True:
+                result = run_schedule_test(self.ws, spec)
+            else:
+                from .schedule_tests import _dispatch
+
+                result = _dispatch(self.ws, spec, self.tests)
             ctx.stdout.write(result.stdout)
             return CommandResult(exit_code=result.exit_code, stderr=result.stderr)
         elif sub in {"add", "rm", "pause", "resume"}:
