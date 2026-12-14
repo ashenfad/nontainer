@@ -135,6 +135,19 @@ function equals(a, b, strict) {
   );
 }
 
+// Arrays match by position and length. Only object fields can be omitted.
+function matchesSubset(actual, expected) {
+  if (Array.isArray(expected)) {
+    return Array.isArray(actual) && actual.length === expected.length &&
+      expected.every((value, i) => matchesSubset(actual[i], value));
+  }
+  if (kind(expected) !== '[object Object]') return equals(actual, expected, false);
+  if (actual === null || typeof actual !== 'object') return false;
+  return Object.keys(expected).every(
+    (key) => key in actual && matchesSubset(actual[key], expected[key])
+  );
+}
+
 /* ---- expect ---- */
 
 function fail(message, expected, actual) {
@@ -184,6 +197,12 @@ function matchers(received, negated) {
     },
     toStrictEqual(e) {
       ok(equals(received, e, true), 'to strictly equal ' + fmt(e), e);
+    },
+    toMatchObject(e) {
+      if (e === null || typeof e !== 'object' || received === null || typeof received !== 'object') {
+        fail('toMatchObject requires two objects or arrays', e, received);
+      }
+      ok(matchesSubset(received, e), 'to match object ' + fmt(e), e);
     },
     toContain(e) {
       const has =

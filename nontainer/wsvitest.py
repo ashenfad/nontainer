@@ -561,6 +561,7 @@ usage: ws-vitest [run] [paths] [-t NAME] [--reporter=default|verbose]
 Collects tests/*.test.js and runs each file as page JavaScript in a
 headless browser, with app/ and tests/ served as siblings — so
 `import { add } from '../app/util.js'` resolves from a test file.
+The harness also serves .js and .mjs files from shared/ for tests only.
 
   run               accepted and ignored (nothing here watches for edits)
   <path>            run only files whose path contains this word
@@ -583,7 +584,7 @@ The harness supplies describe, it/test, beforeEach/afterEach, expect and
 vi as globals, and the same names resolve from 'vitest' and
 '@jest/globals'. expect covers toBe, toEqual, toStrictEqual, toContain,
 toHaveLength, toBeTruthy/toBeFalsy, toBeNull/toBeUndefined/toBeDefined,
-toThrow, toMatch, the toBeGreaterThan family, toBeCloseTo,
+toThrow, toMatch, toMatchObject, the toBeGreaterThan family, toBeCloseTo,
 toHaveBeenCalled(Times|With), .not, and resolves/rejects. vi supplies
 fn, spyOn, stubGlobal and stubFetch; jest is an alias of vi.
 

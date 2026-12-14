@@ -625,6 +625,8 @@ def test_static_serving():
     assert rt.dispatch(request("GET", "//app.js")).ok
     assert rt.dispatch(request("GET", "/sub/../app.js")).ok
     assert rt.dispatch(request("GET", "/sub/page.html")).ok
+    ws.files.fs.write("/workspace/shared/lib.js", b"export const privateValue = 1")
+    assert rt.dispatch(request("GET", "/shared/lib.js")).status == 404
     assert rt.dispatch(request("GET", "/nope.css")).status == 404
     assert rt.dispatch(request("POST", "/index.html")).status == 405
     ws.close()

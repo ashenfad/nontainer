@@ -821,3 +821,45 @@ def test_a_skipped_test_does_not_hide_a_page_error_nothing_else_reported():
         w.close()
     assert result.failed
     assert any("escaped the harness" in (o.message or "") for o in result.outcomes)
+
+
+def test_partial_objects_and_arrays(ws):
+    result = run(
+        ws,
+        "tests/subset.test.js",
+        """
+        it('subsets', async () => {
+          const event = { id: 1, slots: [{ day: 'Mon', hour: 2 }, { day: 'Tue' }] };
+          expect(event).toMatchObject({ slots: [{ day: 'Mon' }, {}] });
+          await expect(Promise.resolve(event)).resolves.toMatchObject({ id: 1 });
+          expect(event).not.toMatchObject({ missing: undefined });
+          expect(event).not.toMatchObject({ slots: [{}] });
+          expect(event.slots).not.toMatchObject([{ day: 'Tue' }, {}]);
+          expect({ d: new Date(1) }).not.toMatchObject({ d: new Date(2) });
+        });
+        it('mismatch', () => expect({a: 1}).toMatchObject({a: 2}));
+        """,
+    )
+    assert outcome(result, "subsets").status == "passed"
+    assert "to match object" in outcome(result, "mismatch").message
+
+
+def test_shared_modules_only(ws):
+    write(ws, "shared/calendar/math.mjs", UTIL)
+    write(ws, "shared/calendar/index.js", "export { add } from './math.mjs';")
+    write(ws, "shared/calendar/data.json", "{}")
+    write(ws, "private.js", "export const secret = 1;")
+    result = run(
+        ws,
+        "tests/shared.test.js",
+        """
+        import { add } from '../shared/calendar/index.js';
+        it('loads modules only', async () => {
+          expect(add(2, 3)).toBe(5);
+          expect((await fetch('shared/calendar/data.json')).status).toBe(404);
+          expect((await fetch('shared/..%2Fprivate.js')).status).toBe(404);
+        });
+        """,
+    )
+    assert result.load_error is None, result.load_error
+    assert outcome(result, "loads modules only").status == "passed"
