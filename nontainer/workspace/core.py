@@ -3234,6 +3234,11 @@ class Workspace:
         _apply_diff(self._fs, writes, deletes)
         return _Absorbed(refusal, bool(writes or deletes))
 
+    @property
+    def mount_points(self) -> tuple[str, ...]:
+        """Absolute paths of mounts and attachments outside versioned storage."""
+        return tuple(self._mount_points())
+
     def _mount_points(self) -> dict[str, str | None]:
         """Every point mounted into the composed filesystem, mapped to
         the name a refusal calls it by — or None where the mount takes

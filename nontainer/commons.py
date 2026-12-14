@@ -19,6 +19,7 @@ from kvgit import UnknownCommitError
 from monkeyfs import VirtualFS
 from termish import CommandResult
 
+from .commons_metadata import CONTRIBUTION_NAME as _NAME
 from .commons_metadata import read_metadata
 from .migrate import current_layout
 from .protocol import validate_session_id
@@ -32,8 +33,6 @@ _HELP = """ws-commons search WORDS... ranks up to ten keyword matches.
 ws-commons info NAME describes one contribution.
 ws-commons ls lists names, session IDs and summaries. Filter with ws-commons ls | grep WORD.
 Use --json for a JSON result or --jsonl for one object per line."""
-
-_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
 
 
 def _revision(files: Mapping[str, bytes]) -> str:

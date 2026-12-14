@@ -409,17 +409,12 @@ def _serve(ws: Any, rel: str, name: str | None, misses: list[str]) -> Any:
     that was missing.
     """
 
-    from .dispatch import app_runtime, request
+    from .dispatch import app_runtime
     from .libraries import import_map
 
     runtime = app_runtime(ws)
     libraries = runtime.config.browser_libraries if runtime else None
     imports = import_map(ws, libraries) if libraries else {}
-    # An entry may import siblings or chunks absent from the import map.
-    # Use the runtime's normalized host prefixes, never arbitrary app paths.
-    static_roots = (
-        tuple(prefix + "/" for prefix in runtime._assets) if libraries else ()
-    )
 
     def serve(method: str, url: str, body: bytes, headers: Any) -> WireResponse:
         # Percent-DECODED before anything looks it up: a space, a `#`
@@ -439,14 +434,8 @@ def _serve(ws: Any, rel: str, name: str | None, misses: list[str]) -> Any:
             return WireResponse(200, harness_js(), "text/javascript; charset=utf-8")
         if rest == "api" or rest.startswith("api/"):
             return WireResponse(404, _HERMETIC_BODY, "application/json")
-        if libraries and (
-            rest.startswith(("_libs/", *static_roots))
-            or "./" + rest in libraries.imports.values()
-        ):
-            # The caller holds ws.lock across this drive. Only static dispatch
-            # is allowed, never a handler or a second acquisition of that lock.
-            if posixpath.normpath(rest) == rest and not rest.startswith("api/"):
-                return runtime._dispatch(request("GET", "/" + rest))
+        if libraries and (asset := runtime._unit_asset(rest)) is not None:
+            return asset
         found = _served(ws, rest)
         if found is None:
             if rest not in misses and len(misses) < 20:
