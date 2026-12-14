@@ -1399,6 +1399,11 @@ class LocalExecutor:
                 # same place agent open() sees it, and the same place a
                 # VM guest resolves it from (parity across executors).
                 module_root=ctx.root,
+                **(
+                    {"extra_module_roots": ctx.workspace._library_roots}
+                    if ctx.workspace is not None and ctx.workspace._library_roots
+                    else {}
+                ),
                 allow_exit=True,
             )
             for grant in grants:

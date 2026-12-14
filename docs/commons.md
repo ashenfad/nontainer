@@ -86,3 +86,57 @@ version = "1.2.0"
 [The roadmap](roadmap/commons.md) shows source-qualified requirements.
 These are visible for inspection. Discovery never installs dependencies. Neither format
 executes build code or consults a package index.
+
+## Managed Python libraries
+
+Use `Commons(..., libraries=True)` on both the author and the consumer.
+Keep that setting when reopening offline with `sessions=[]`. Discovery
+alone leaves the workspace import path and write rules alone. Use the
+local executor with Sandtrap's `Policy.extra_module_roots`. An embedder
+that replaces the default policy must supply its own import roots.
+
+```sh
+ws-lib install streaks
+python -c 'from streaks import bonus; print(bonus(3))'
+ws-lib ls
+ws-lib outdated
+ws-lib update streaks
+ws-lib remove streaks
+```
+
+The author edits `shared/streaks/__init__.py`. The consumer installs a
+pinned copy under `vendor/streaks/`. Both can use the same import, even
+after the provider session is deleted. Python checks granted modules, the
+workspace, `shared/`, then `vendor/`. A collision warns at install time.
+Remove a redundant copy and reinstall with `ws-lib install streaks --as game_streaks`.
+Use relative imports inside the package. Later edits to workspace code
+can also change which import wins.
+
+Only `ws-lib` writes to `vendor/` and `ws-libs.toml` in the workspace
+filesystem. Keep custom behavior in a wrapper calling the installed
+function. This protects ordinary edits. Checkouts, merges and trusted
+host code still operate on repository history. Removal works offline
+and refuses to discard local changes. Removing the last pin also removes
+the generated lockfile. Packages with requirements are refused until
+dependency resolution is supported.
+
+`ws-lib update streaks` follows the pin's session and path in the current capture. It replaces changed files and removes obsolete files. Missing sources, modified local files, unmanaged destinations, overlapping mounts and file/directory conflicts are refused. Pins cover relative file names and bytes including the description. The digest is SHA-256 of a sorted JSON object mapping relative paths to hex SHA-256 hashes, using Python's default JSON encoding. Empty directories, timestamps and the generated provenance file are excluded.
+
+The files and pins live in the consumer's history. They survive source deletion, follow forks and rewind together. A pin records what was copied. It does not keep an old producer commit alive or establish authorship. Embedders should use stable session IDs and avoid recycling them.
+
+Use `ws-lib outdated` to compare pins with the latest visible sources.
+A higher version with the same major is marked compatible. A downgrade
+or new major is marked breaking. Authors remain responsible for verifying API compatibility. A new digest with no comparable version change is reported
+separately. Only an explicit update replaces the installed copy.
+
+Plain output and `--jsonl` stay silent when nothing needs attention.
+`--json` returns an array, including `[]`. To check for changes on a
+schedule, filter results by source and remember the last reported
+revision before piping a message to `ws-wake -`. A pending update can
+appear again on every poll.
+
+A client executes with the caller's grants. Installing a client grants
+no access to another session's database or service. Publication includes
+only `app/` by default. Pass explicit paths to `Store.publish` to bundle
+required packages and provide the corresponding import settings to
+`Publication.open`.

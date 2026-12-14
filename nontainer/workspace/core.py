@@ -438,6 +438,21 @@ class Workspace:
         # kill from inside itself.
         self._call_table: Any = None
         self._call_id: str | None = None
+        self._library_roots: tuple[str, ...] = ()
+        self._managed_fs = None
+        if "/commons" in normalized_mounts:
+            from ..commons import _CommonsFS
+            from ..managed_fs import ManagedFS
+
+            commons_fs = normalized_mounts["/commons"].fs
+            if isinstance(commons_fs, _CommonsFS):
+                if commons_fs.view.libraries:
+                    self._library_roots = tuple(
+                        posixpath.join(self._root, name)
+                        for name in ("shared", "vendor")
+                    )
+                    self._managed_fs = ManagedFS(viewed, self._root)
+                    viewed = self._managed_fs
         composed = self._build_fs(viewed, normalized_mounts)
         fresh = not _quiet_isdir(viewed, self._root)
         self._fs = AttachFS(composed, self._root)

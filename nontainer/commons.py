@@ -155,6 +155,22 @@ def _read(
                     holds.enter_context(hold.pop_all())
 
 
+class _Rows(Mapping[str, _Contribution]):
+    """Local commands such as ws-lib ls need no access to the providers."""
+
+    def __init__(self, view: Commons):
+        self.view = view
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self.view._contributions)
+
+    def __len__(self) -> int:
+        return len(self.view._contributions)
+
+    def __getitem__(self, key: str) -> _Contribution:
+        return self.view._contributions[key]
+
+
 class _Index(Mapping[str, bytes]):
     """VirtualFS state whose blobs are resolved against the retained heads."""
 
@@ -247,6 +263,7 @@ A nonempty shared/NAME/ABOUT.md offers the whole directory to others, including 
         sessions: Iterable[str] | Callable[[], Iterable[str]],
         viewer: str,
         root: str = "/workspace",
+        libraries: bool = False,
     ):
         store._require_own_layout("commons")
         store._require_kvgit("commons")
@@ -259,6 +276,14 @@ A nonempty shared/NAME/ABOUT.md offers the whole directory to others, including 
             else tuple(validate_session_id(s) for s in sessions)
         )
         self._store = store
+        self.libraries = libraries
+        if libraries:
+            self.primer += """
+Write packages in shared/NAME/ with an __init__.py. Use relative imports inside packages.
+ws-lib install NAME [--as PACKAGE] copies a package to vendor/ and pins it in ws-libs.toml.
+Use 'from NAME import function' for your own and installed packages. Python searches granted modules, workspace, shared/, then vendor/. Use --as for collisions.
+Use ws-lib ls, ws-lib outdated, ws-lib update PACKAGE or ws-lib remove PACKAGE.
+vendor/ and ws-libs.toml are read-only. To customize behavior, wrap the installed function in your own code."""
         self._root = normalize_root(root)
         self._lock = Lock()
         self._captured_listings: dict[str, _Contribution] | None = None
@@ -273,6 +298,7 @@ A nonempty shared/NAME/ABOUT.md offers the whole directory to others, including 
             sessions=self._sessions,
             viewer=self._viewer,
             root=self._root,
+            libraries=self.libraries,
         )
 
     def close(self) -> None:
@@ -342,6 +368,13 @@ A nonempty shared/NAME/ABOUT.md offers the whole directory to others, including 
             raise ValueError("Open the workspace with this view's /commons mount")
 
         ws.runtime.register_command("ws-commons", self._lookup, rebind=_rebind)
+
+        if self.libraries:
+            from .wslib import command
+
+            ws.runtime.register_command(
+                "ws-lib", command(ws, _Rows(self)), rebind=_rebind
+            )
 
     def _search(self, query: str) -> list[str]:
         docs = {k: _terms(k + " " + r.about) for k, r in self._contributions.items()}
