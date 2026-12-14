@@ -181,6 +181,10 @@ def test_no_mounted_files(tmp_path):
         rt = enable_apps(ws, APP)
         assert get(rt, "chart/index.js").status == 404
         assert browser_paths(ws, LIBS) == ("app/",)
+        ws.files.write("shared/local/dist/index.js", "export const name = 'ok'")
+        assert "_libs/local/index.js" in get(rt, "imports.js").text
+        assert get(rt, "local/index.js").status == 200
+        assert browser_paths(ws, LIBS) == ("app/", "shared/local/dist/index.js")
 
 
 @pytest.mark.parametrize("name", ["shift-grid", "shift.grid"])

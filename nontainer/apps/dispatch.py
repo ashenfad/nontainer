@@ -1483,10 +1483,15 @@ class AppRuntime:
                 return bootstrap(self._ws, libraries), False
             path = module_path(self._ws, libraries, rel)
             fs = self._ws.files.fs
-            if fs.getsize(path) > max(
-                self._config.max_response_bytes, self._config.max_binary_response_bytes
-            ):
-                raise HttpError(413, "Browser export exceeds the response budget")
+            refusal = size_refusal(
+                fs.stat(path).size,
+                _content_type(path),
+                self._config.max_response_bytes,
+                self._config.max_binary_response_bytes,
+                advise=False,
+            )
+            if refusal:
+                raise HttpError(413, refusal)
             response = _static_file(fs, path, request)
             return replace(
                 response, headers={**response.headers, "cache-control": "no-store"}
