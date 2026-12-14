@@ -1,0 +1,399 @@
+"""Authoring tests select one environment for the complete invocation."""
+
+import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+
+import pytest
+
+from nontainer import HostObject, Profile, PythonConfig, Store, WorkspaceError
+from nontainer.adapters.tools import Toolset
+from nontainer.apps import (
+    AppsConfig,
+    DriveReport,
+    arun_test_app,
+    enable_apps,
+    render_test_app,
+    request,
+)
+from nontainer.environments import (
+    draft_workspace,
+    environment_scope,
+    reset_environment,
+    select_python,
+)
+
+
+class Rows:
+    def __init__(self, values=()):
+        self.values = list(values)
+
+    def insert(self, title: str) -> int:
+        self.values.append(title)
+        return len(self.values)
+
+    def read(self) -> list[str]:
+        return list(self.values)
+
+
+EVENTS = """from host import db
+
+def get(req):
+    return db.read()
+
+def post(req):
+    db.insert(req.require('title'))
+    return db.read()
+"""
+
+
+def python_for(live, **kwargs):
+    def trial(ctx):
+        def new():
+            return Rows(live.read() if ctx.scope.copy_live else ())
+
+        return {
+            "db": ctx.scope.resource(ctx.target, new),
+            "fixture": HostObject(factory=lambda ws: Rows(["stand-in"])),
+        }
+
+    return PythonConfig(
+        environments={"live": lambda ctx: {"db": live}, "test": trial},
+        **kwargs,
+    )
+
+
+def post(title):
+    return request("POST", "/api/events", body=json.dumps({"title": title}).encode())
+
+
+class Browser:
+    def __init__(self, drive):
+        self.drive = drive
+
+    def run(self, spec):
+        self.drive(spec)
+        return DriveReport(loaded=True)
+
+
+@pytest.mark.parametrize("isolation", ["none", "process"])
+def test_reset_browser_curl_and_unit_tests_share_data_but_never_live_state(isolation):
+    live = Rows(["real"])
+    python = python_for(live, isolation=isolation)
+    delivered = []
+
+    def drive(spec):
+        delivered.append(spec.serve("POST", "/api/events", b'{"title":"browser"}', {}))
+        delivered.append(spec.serve("GET", "/api/events", b"", {}))
+
+    with (
+        Store(memory=True) as store,
+        store.open("a", python=python, autocommit=False) as ws,
+    ):
+        assert Profile.of(ws).python is python
+        assert not ws.runtime.python_config.environments
+        rt = enable_apps(ws, AppsConfig(driver=Browser(drive), test_environment="test"))
+        ws.files.write("app/api/events.py", EVENTS)
+        ws.files.write(
+            "tests/test_app.py",
+            """from host import db
+seen_at_import = db.read()
+
+def test_rows():
+    assert seen_at_import == ['seed', 'browser']
+    assert call('events').json == seen_at_import
+    assert call('events', db=fixture).json == ['stand-in']
+    db.insert('unit')
+""",
+        )
+        first = ws.head
+        assert ws.run_python("print(db.read())").stdout.strip() == "['real']"
+        out = ws.terminal(
+            """ws-curl --env test --json '{"title":"seed"}' $APP_ORIGIN/api/events | jq -r '.[0]' """
+        )
+        assert out and "seed" in out.stdout and "[" not in out.stdout
+        answer = rt.test_app([])
+        assert answer.ok and answer.environment == "test"
+        assert type(answer).from_dict(answer.to_dict()) == answer
+        assert "[environment: test]" in render_test_app(answer)
+        assert len(delivered) == 2
+        for response in delivered:
+            assert response.status == 200
+            assert json.loads(response.content) == ["seed", "browser"]
+        unit = ws.terminal("cd tests && ws-pytest test_app.py")
+        assert unit and "1 passed" in unit.stdout, unit
+        get = request("GET", "/api/events")
+        assert json.loads(rt.dispatch(get, environment="test").content) == [
+            "seed",
+            "browser",
+            "unit",
+        ]
+        assert json.loads(
+            rt.dispatch(get, environment="test", bind={"db": "fixture"}).content
+        ) == ["stand-in"]
+        plain = ws.terminal("ws-curl $APP_ORIGIN/api/events")
+        assert json.loads(plain.stdout) == ["real"]
+        write = ws.terminal("ws-curl -X POST $APP_ORIGIN/api/events")
+        assert "environment live" in write.stdout
+        assert live.read() == ["real"]
+        assert ws.terminal("ws-env reset test --copy-live")
+        live.insert("before first use")
+        assert json.loads(rt.dispatch(post("scratch"), environment="test").content) == [
+            "real",
+            "before first use",
+            "scratch",
+        ]
+        assert json.loads(rt.dispatch(post("live")).content) == [
+            "real",
+            "before first use",
+            "live",
+        ]
+        assert json.loads(rt.dispatch(get, environment="test").content) == [
+            "real",
+            "before first use",
+            "scratch",
+        ]
+        assert ws.terminal("ws-env reset test")
+        assert json.loads(rt.dispatch(get, environment="test").content) == []
+        assert ws.uncommitted and ws.head == first and store.sessions() == ["a"]
+
+
+def test_browser_retains_its_draft_and_scope_while_the_author_keeps_editing():
+    first = threading.Event()
+    resume = threading.Event()
+    responses = []
+
+    def drive(spec):
+        for i in range(2):
+            responses.append(spec.serve("POST", "/api/edit", b"", {}))
+            if i == 0:
+                first.set()
+                assert resume.wait(10)
+
+    live = Rows(["real"])
+    with Store(memory=True) as store, store.open("a", python=python_for(live)) as ws:
+        rt = enable_apps(ws, AppsConfig(driver=Browser(drive), test_environment="test"))
+        ws.files.write("app/api/edit.py", "def post(req): return 'v1'")
+        ws.autocommit = False
+        head = ws.head
+        ws.files.write(
+            "app/api/edit.py",
+            """def post(req):
+    db.insert('v2')
+    return db.read()
+""",
+        )
+        with ThreadPoolExecutor(1) as pool:
+            run = pool.submit(rt.test_app, [])
+            try:
+                assert first.wait(10)
+                ws.files.write("app/api/edit.py", "def post(req): return 'v3'")
+                reset_environment(ws, "test")
+                preview = rt.dispatch(request("POST", "/api/edit"))
+                assert preview.content == b"v3"
+            finally:
+                resume.set()
+            assert run.result().ok
+        assert [json.loads(r.content) for r in responses] == [["v2"], ["v2", "v2"]]
+        responses.clear()
+        assert rt.test_app([]).ok
+        assert [r.content for r in responses] == [b"v3", b"v3"]
+        assert ws.uncommitted and ws.head == head and store.sessions() == ["a"]
+        assert live.read() == ["real"]
+
+
+async def test_async_browser_uses_the_configured_scope_and_allows_an_explicit_live_check():
+    delivered = []
+
+    def drive(spec):
+        delivered.append(spec.serve("GET", "/api/events", b"", {}))
+
+    with (
+        Store(memory=True) as store,
+        store.open("a", python=python_for(Rows(["real"]))) as ws,
+    ):
+        ws.files.write("app/api/events.py", EVENTS)
+        rt = enable_apps(ws, AppsConfig(driver=Browser(drive), test_environment="test"))
+        assert (await arun_test_app(rt, [])).environment == "test"
+        assert (await arun_test_app(rt, [], environment="live")).environment == "live"
+        assert [json.loads(r.content) for r in delivered] == [[], ["real"]]
+
+
+def test_creator_identity_follows_transient_tool_forks_but_not_user_forks():
+    contexts = []
+
+    def hook(ctx, ws):
+        contexts.append(ctx)
+        return HostObject(f"{ctx.target}/{ctx.environment}", type=str)
+
+    python = python_for(Rows(), _services_factory=hook)
+    with Store(memory=True) as store, store.open("a", python=python) as ws:
+        ws.files.write("app/api/events.py", EVENTS)
+        rt = enable_apps(ws, AppsConfig(test_environment="test"))
+        tools = Toolset(ws, apps=rt, calls="fork")
+        assert "a/live" in tools.run_python("print(services)").text
+        assert not tools.terminal(
+            """ws-curl --env test --json '{"title":"seed"}' $APP_ORIGIN/api/events"""
+        ).is_error
+        assert (
+            '["seed"]'
+            in tools.terminal("ws-curl --env test $APP_ORIGIN/api/events").text
+        )
+        assert {ctx.target for ctx in contexts} == {"a"}
+        assert len({ctx.scope for ctx in contexts if ctx.environment == "test"}) == 1
+        assert not tools.terminal("ws-env reset test").is_error
+        assert "[]" in tools.terminal("ws-curl --env test $APP_ORIGIN/api/events").text
+        with (
+            ws.fork("child") as child,
+            environment_scope(child, "test") as other,
+            environment_scope(ws, "test") as original,
+        ):
+            assert child.run_python("print(services)").stdout.strip() == "child/live"
+            assert other is not original
+            assert child.terminal("ws-env reset test")
+            with environment_scope(ws, "test") as still:
+                assert still is original
+
+
+@pytest.mark.parametrize("readonly", [False, True])
+def test_capture_includes_pending_changes_and_removals_and_releases_on_failure(
+    readonly,
+):
+    with Store(memory=True) as store, store.open("a", python=python_for(Rows())) as ws:
+        ws.files.write("removed", "old")
+        head = ws.head
+        ws.autocommit = False
+        ws.files.remove("removed")
+        ws.files.write("added", "new")
+        with pytest.raises(RuntimeError, match="abort"):
+            with draft_workspace(ws, "test", readonly=readonly) as draft:
+                assert draft.frozen is readonly
+                assert draft.environment_context.revision == draft.head
+                assert draft.environment_context.target == "a"
+                assert (
+                    not {"ws-at", "ws-cron", "ws-wake"} & draft.runtime.commands.keys()
+                )
+                with store.resolve(draft.ref) as snapshot:
+                    assert snapshot.files.read("added") == b"new"
+                    assert not snapshot.files.fs.exists("/workspace/removed")
+                if not readonly:
+                    draft.files.write("added", "test")
+                    draft.cache["test"] = 1
+                raise RuntimeError("abort")
+        assert ws.head == head and ws.uncommitted and ws.files.read("added") == b"new"
+        assert "test" not in ws.cache and store.sessions() == ["a"]
+
+
+def test_scope_creates_each_resource_once_and_releases_after_last_use():
+    opened, closed = [], []
+
+    def create():
+        opened.append(object())
+        return opened[-1]
+
+    with Store(memory=True) as store, store.open("a", python=python_for(Rows())) as ws:
+        with environment_scope(ws, "test") as old:
+            with ThreadPoolExecutor(8) as pool:
+                items = list(
+                    pool.map(
+                        lambda _: old.resource("db", create, closed.append), range(20)
+                    )
+                )
+            assert len(opened) == 1 and all(item is opened[0] for item in items)
+            reset_environment(ws, "test", copy_live=True)
+            assert not closed and not old.copy_live
+            with environment_scope(ws, "test") as fresh:
+                assert fresh.copy_live
+                assert fresh.resource("db", create, closed.append) is not opened[0]
+        assert closed == opened[:1]
+        with pytest.raises(RuntimeError, match="closed"):
+            old.resource("db", create)
+    assert opened == closed and len(closed) == 2
+
+
+def test_provider_receives_own_context_and_no_root_client_or_live_resources():
+    seen = []
+
+    def trial(ctx):
+        seen.append(ctx)
+        return {"identity": ctx.target}
+
+    p = PythonConfig(
+        environments={"live": lambda ctx: {"db": "live"}, "test": trial},
+        _services_factory=lambda ctx, ws: "root",
+    )
+    with Store(memory=True) as store, store.open("a", python=p) as ws:
+        with draft_workspace(ws, "test") as draft:
+            ctx = replace(draft.environment_context, target="b", route="POST /api/book")
+            provider = select_python(p, ctx, services="child")
+            with store.open("b", python=provider) as b:
+                assert b.environment_context == ctx
+                assert b.runtime.python_config.host_objects == {
+                    "identity": "b",
+                    "services": "child",
+                }
+        assert seen[0].scope is seen[1].scope
+        assert seen[1].caller == "a"
+        assert ws.runtime.python_config.host_objects == {
+            "db": "live",
+            "services": "root",
+        }
+
+
+def test_refuse_missing_or_denied_environment_without_running_or_leaking_a_capture():
+    def deny(ctx):
+        raise PermissionError("denied copy")
+
+    live = Rows()
+    python = PythonConfig(environments={"live": lambda ctx: {"db": live}, "test": deny})
+    with (
+        Store(memory=True) as store,
+        store.open("a", python=python, autocommit=False) as ws,
+    ):
+        ws.files.write("app/api/events.py", EVENTS)
+        rt = enable_apps(ws, AppsConfig(test_environment="test"))
+        with pytest.raises(ValueError, match="unknown"):
+            rt.dispatch(post("wrong"), environment="missing")
+        with pytest.raises(PermissionError, match="denied"):
+            rt.dispatch(post("wrong"), environment="test")
+        assert not ws.terminal("ws-env reset live")
+        assert not ws.terminal("ws-curl --env missing $APP_ORIGIN/api/events")
+        assert not ws.terminal("ws-curl --env test $APP_ORIGIN/api/events")
+        assert not ws.terminal("ws-pytest")
+        assert live.read() == [] and store.sessions() == ["a"]
+
+
+def test_profile_validation_and_legacy_compatibility():
+    config = {"live": lambda ctx: {}}
+    with pytest.raises(ValueError, match="either"):
+        PythonConfig(environments=config, host_objects={"x": 1})
+    with pytest.raises(ValueError, match="live"):
+        PythonConfig(environments={"test": lambda ctx: {}})
+    with pytest.raises(ValueError, match="already supplies"):
+        with Store(memory=True) as store:
+            store.open(
+                "bad",
+                python=PythonConfig(
+                    host_objects={"services": "conflict"},
+                    _services_factory=lambda *_: None,
+                ),
+            )
+    with Store(memory=True) as store, store.open("a") as ws:
+        with pytest.raises(ValueError, match="unknown"):
+            enable_apps(ws, AppsConfig(test_environment="test"))
+        rt = enable_apps(ws)
+        assert "ws-env" not in ws.runtime.commands
+        assert not ws.terminal("ws-curl --env test $APP_ORIGIN/api/events")
+        with pytest.raises(ValueError, match="unknown"):
+            rt.dispatch(post("wrong"), environment="live")
+
+
+def test_draft_forwards_interrupt_and_releases_worker():
+    with Store(memory=True) as store, store.open("a", python=python_for(Rows())) as ws:
+        with draft_workspace(ws, "test", readonly=True) as draft:
+            ws.runtime.interrupt()
+            assert draft.runtime.interrupts == 1
+        with pytest.raises(WorkspaceError, match="closed"):
+            draft.run_python("pass")
+        assert not ws.runtime._linked

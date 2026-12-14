@@ -42,7 +42,7 @@ from typing import TYPE_CHECKING, Any
 from ..commons_metadata import BrowserHooks
 from ..errors import NotSupportedError
 from ..executor import ViewSpec
-from ..workspace import Workspace
+from ..workspace import Profile, Workspace
 from .contract import (
     HANDLER_CONTRACT,
     WIRE_NOT_ACCEPTABLE,
@@ -948,7 +948,7 @@ class AppRuntime:
         self._config = config or AppsConfig()
         name = self._config.test_environment
         if name is not None and (
-            name == "live" or name not in ws._settings.python.environments
+            name == "live" or name not in Profile.of(ws).python.environments
         ):
             raise ValueError(f"unknown test environment {name!r}")
         if (
@@ -1014,10 +1014,10 @@ class AppRuntime:
         if name is None:
             yield self
             return
-        if name not in self._ws._settings.python.environments:
+        if name not in Profile.of(self._ws).python.environments:
             raise ValueError(f"unknown environment {name!r}")
         if name == "live":
-            if self._ws._environment_context.environment != "live":
+            if self._ws.environment_context.environment != "live":
                 raise ValueError("cannot switch a test worker to live")
             yield self
             return

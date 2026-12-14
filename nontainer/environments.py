@@ -280,13 +280,24 @@ def draft_workspace(
                     f"{session}@{base}", scratch_name(ws), autocommit=False, **settings
                 )
                 cleanup.callback(store.delete, draft.session)
-        cleanup.callback(draft.close)
-        ws.runtime._link(draft.runtime, interrupt=True)
-        try:
+        with linked_runtime(ws, draft):
             yield draft
+
+
+@contextmanager
+def linked_runtime(parent: Workspace, child: Workspace) -> Iterator[Workspace]:
+    """Route interruption and drain to an inline worker until it settles.
+
+    Owns and closes the child. The parent retains workers with outstanding
+    supervised processes until a later drain can confirm their exit.
+    """
+    with child:
+        parent.runtime._link(child.runtime, interrupt=True)
+        try:
+            yield child
         finally:
-            if draft.drain(timeout=0).status in ("confirmed", "unsupported"):
-                ws.runtime._unlink(draft.runtime)
+            if child.drain(timeout=0).status in ("confirmed", "unsupported"):
+                parent.runtime._unlink(child.runtime)
 
 
 def register_wsenv(ws: Workspace, test: str, rebind: Callable[..., Any]) -> None:
