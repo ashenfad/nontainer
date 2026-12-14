@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.28.2 - 2026-12-14
+
+### Added
+
+- Hosts can pass `submit` to `Scheduler` to route due commands through
+  their own workers. Each worker checks the queued revision and current
+  controls before executing against the shared store. If a reply is lost,
+  the clock checks the durable claim before retrying.
+- Pass `schedule_tests=False` to disable only `ws-cron run`, or supply
+  a callback to send the disposable working snapshot to a worker. Schedule
+  editing, upcoming times and history remain available. Both paths default
+  to local execution. [#484](https://github.com/ashenfad/nontainer/issues/484)
+
 ## 0.28.1 - 2026-12-14
 
 ### Fixed
