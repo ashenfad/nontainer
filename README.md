@@ -112,6 +112,7 @@ nontainer composes [kvgit](https://github.com/ashenfad/kvgit), [monkeyfs](https:
 
 **What the agent sees**
 
+- [Session commons](docs/commons.md) -- discover committed contributions from eligible sessions
 - [ws-git](docs/ws-git.md) -- its git over its own session: every verb, what it prints, what it refuses
 - [Unit tests](docs/testing.md) -- `ws-pytest` and `ws-vitest`: discovery, the flags, calling a handler with a fake, mocking at the fetch boundary
 
@@ -123,6 +124,7 @@ nontainer composes [kvgit](https://github.com/ashenfad/kvgit), [monkeyfs](https:
 
 - [Design notes](docs/design.md) -- execution model, commit granularity, tool exposure, and what's still ahead
 - [Browser roadmap](docs/roadmap/browser.md) -- where browser-side serving and compute stand: what shipped, what is next, and the design behind both
+- [Session commons](docs/roadmap/commons.md) -- how sessions could share libraries, test updates and report problems
 - [Curation](docs/roadmap/curation.md) -- agents learning from each other's sessions: traces as files, a wiki, skills that ship code, and a gate with no answer key
 - [Scheduled commands](docs/schedules.md) -- run a shell command later or on a cadence and wake the agent when it needs to act.
 - [Compaction](docs/compaction.md) -- keeping a long conversation inside the context window: older turns folded into one summary for the model, the full transcript kept; nontainer keeps the record of each fold, and each loop folds its own way
