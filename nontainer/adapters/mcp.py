@@ -29,6 +29,7 @@ from mcp.server.fastmcp import FastMCP
 from mcp.types import CallToolResult, TextContent
 
 from ..inbox import Inbox
+from ..schedule_tests import ScheduleTests
 from ..workspace import Workspace
 from .render import ToolsMode
 from .tools import Calls, SessionsInterface, ToolOutput, Toolset
@@ -141,6 +142,7 @@ def build_server(
     terminal_primer: str | None = None,
     python_primer: str | None = None,
     calls: Calls = "in_place",
+    schedule_tests: ScheduleTests = True,
     schedule_registry: Any = None,
     schedule_timezone: str = "UTC",
 ) -> FastMCP:
@@ -163,6 +165,9 @@ def build_server(
 
     ``terminal_primer``/``python_primer`` append host guidance to the
     respective tool descriptions.
+
+    ``schedule_tests=False`` disables just ``ws-cron run``. A callback
+    routes its disposable tests as on ``Toolset``.
 
     ``schedule_registry`` supplies the clock's registry so schedule
     verbs see the same holds and history. ``schedule_timezone`` is
@@ -193,6 +198,7 @@ def build_server(
         python_primer=python_primer,
         calls=calls,
         detach=False,
+        schedule_tests=schedule_tests,
         schedule_registry=schedule_registry,
         schedule_timezone=schedule_timezone,
     )

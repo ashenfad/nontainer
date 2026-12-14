@@ -61,6 +61,52 @@ Edit or remove `until=` to extend the schedule. Existing claims still
 prevent duplicate runs. An explicit Run now or `ws-cron run` remains
 available under the usual permissions. The latter is a disposable preview.
 
+### Controlling disposable command tests
+
+`ws-cron run NAME` tests a command immediately. This path is independent
+of the clock and its dispatch policy. The default runs locally. Set
+`schedule_tests=False` on `Toolset`, Agno’s `WorkspaceTools` or MCP’s
+`build_server` to disable only this subcommand. Users can still add, edit,
+pause and remove schedules, list them, check upcoming times with
+`ws-cron next` and read history with `ws-cron log`.
+
+To route tests to workers, supply a synchronous callback instead. Here
+`pool` is a host-owned process pool with access to the same disk store.
+
+```python
+from nontainer import Store
+from nontainer.adapters.tools import Toolset
+from nontainer.schedule_tests import ScheduleTest
+
+def test_on_worker(path, request: ScheduleTest):
+    with Store(path) as store, store.open(
+        request.session, root=request.root, create=False
+    ) as ws:
+        return request.run(ws)
+
+def dispatch_test(request):
+    return pool.submit(test_on_worker, store_path, request).result()
+
+tools = Toolset(resident, schedule_tests=dispatch_test)
+```
+
+Open a fresh worker workspace with the session’s profile, commands, mounts
+and environment. Only the worker runs the command. For a trusted JSON
+transport use `dataclasses.asdict` and reconstruct `ScheduleTest(**data)`
+and `nontainer.TerminalResult(**reply)`. The request references a temporary
+branch containing the working tree, including pending files and cache
+changes. It carries no live workspace or environment variables. Attached
+worktrees cannot be routed.
+
+The worker checks the snapshot and definition, applies the usual fire
+restrictions and returns stdout, stderr and exit status. File and cache
+writes and wake notes are discarded. No fire is recorded. **External
+effects can still happen.** Submit once and wait for completion inside the
+callback. The snapshot is dropped when the callback returns or raises,
+so late requests fail. This does not cancel a worker already running.
+The host owns worker time limits and cancellation. Callback errors fail
+the command without a local retry.
+
 ### Running the host clock
 
 A host supplies its own list of sessions and a factory that yields each session’s configured toolset or workspace. An application with a resident workspace can yield that same object through `contextlib.nullcontext`. A host that opens workspaces on demand can use an existing-only open, as below. Include the same profile and root used for the foreground session.

@@ -24,6 +24,7 @@ if TYPE_CHECKING:
 
     from .inbox import Inbox, NoteImage
     from .schedule_specs import ScheduleSpec
+    from .schedule_tests import ScheduleTest
     from .store import Store
     from .workspace import TerminalResult, Workspace
 
@@ -1396,15 +1397,11 @@ def _one_shot_settled(schedule: ScheduleSpec, rows: CallRows, now: float) -> boo
     return now > schedule.at + schedule.late
 
 
-def run_schedule_test(ws: Workspace, schedule: ScheduleSpec) -> TerminalResult:
-    """Try a definition in a disposable fork with the fire's restrictions."""
-    from .schedule_terminal import fire_terminal
-
+def _test_inputs(
+    ws: Workspace, schedule: ScheduleSpec
+) -> tuple[str, str, float, float | None]:
     now = time.time()
     session = getattr(ws, "_schedule_home", ws.session)
-    fire = _occurrence(
-        session, schedule.name, now, now, schedule, manual=True, missed=0
-    )
     registry = getattr(ws, "_schedule_registry", None)
     last_due = (
         _last_due(registry, session, schedule.name) if registry is not None else None
@@ -1412,10 +1409,30 @@ def run_schedule_test(ws: Workspace, schedule: ScheduleSpec) -> TerminalResult:
     base = ws.head
     if base is None:
         raise WorkspaceError("testing a schedule needs a committed workspace")
-    with schedule_scratch(ws, base, readonly=not schedule.can_write, working=True) as (
-        scratch,
-        _,
-    ):
+    return session, base, now, last_due
+
+
+def run_schedule_test(
+    ws: Workspace, schedule: ScheduleSpec, *, request: ScheduleTest | None = None
+) -> TerminalResult:
+    """Try a definition in a disposable fork with the fire's restrictions."""
+    from .schedule_terminal import fire_terminal
+
+    if request is None:
+        session, base, now, last_due = _test_inputs(ws, schedule)
+    else:
+        session, now, last_due = request.session, request.now, request.last_due
+        base = request.commit
+    fire = _occurrence(
+        session, schedule.name, now, now, schedule, manual=True, missed=0
+    )
+    with schedule_scratch(
+        ws,
+        base,
+        readonly=not schedule.can_write,
+        working=request is None,
+        source_session=request.snapshot if request is not None else None,
+    ) as (scratch, _):
         test_base = scratch.head
         assert test_base is not None
         scratch._schedule_test = True

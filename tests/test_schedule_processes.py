@@ -1,13 +1,20 @@
-"""Two independent clocks can admit the same occurrence on a shared store."""
+"""Schedule commands and claims across processes on a shared store."""
 
+import json
 import multiprocessing
 import time
+from concurrent.futures import ProcessPoolExecutor
 from contextlib import closing, contextmanager
+from dataclasses import asdict
 from uuid import uuid4
 
-from nontainer import Store
+import pytest
+
+from nontainer import Store, TerminalResult, WorkspaceError
+from nontainer.adapters.tools import Toolset
 from nontainer.schedule_fires import run_fire
 from nontainer.schedule_registry import ScheduleRegistry
+from nontainer.schedule_tests import ScheduleTest
 
 
 @contextmanager
@@ -86,3 +93,58 @@ def test_independent_processes_claim_once_and_land(tmp_path, store_postgres_dsn)
     with _open_store(*connection) as store, store.open("home", create=False) as ws:
         assert ws.files.read("result") == b"landed\n"
         assert len(ScheduleRegistry(store).fires("home", "check")) == 1
+
+
+def _preview_worker(connection, payload):
+    request = ScheduleTest(**json.loads(payload))
+    with (
+        _open_store(*connection) as store,
+        store.open(request.session, root=request.root, create=False) as ws,
+    ):
+        return asdict(request.run(ws))
+
+
+def test_worker_sees_pending_files_and_cache_and_discards_effects(
+    tmp_path, store_postgres_dsn
+):
+    connection = (tmp_path / "store", store_postgres_dsn, f"t_{uuid4().hex}")
+    with (
+        _open_store(*connection) as store,
+        store.open("home", root="/work") as ws,
+        ProcessPoolExecutor(1, mp_context=multiprocessing.get_context("spawn")) as pool,
+    ):
+        ws.files.write("old", "gone")
+        before = ws.head
+        ws.autocommit = False
+        ws.cache["key"] = "pending"
+        ws.files.write("report.py", 'print(cache["key"]); cache["key"] = "scratch"')
+        ws.runtime.env["PRIVATE"] = "must-not-travel"
+        requests = []
+
+        def dispatch(request):
+            requests.append(request)
+            payload = json.dumps(asdict(request))
+            assert "must-not-travel" not in payload
+            return TerminalResult(
+                **pool.submit(_preview_worker, connection, payload).result(30)
+            )
+
+        Toolset(ws, schedule_tests=dispatch)
+        result = ws.terminal(
+            "rm old && echo input > data && ws-cron add --name report @daily "
+            """'echo "$CRON_ID $CRON_FIRE"; cat data; python report.py; """
+            "echo test > temporary; ws-wake ignored; cat old' && ws-cron run report"
+        )
+        assert "report home/manual:report." in result.stdout, result
+        assert "input\npending" in result.stdout
+        assert result.exit_code != 0 and "old" in result.stderr, result
+        assert len(requests) == 1
+        assert ws.head == before and ws.uncommitted
+        assert ws.files.read("data") == b"input\n"
+        assert ws.cache["key"] == "pending"
+        assert not ws.files.exists("temporary")
+        assert not ws.inbox().pending()
+        assert store.sessions() == ["home"]
+        assert "no fires" in ws.terminal("ws-cron log report").stdout
+        with pytest.raises(WorkspaceError, match="expired"):
+            requests[0].run(ws)

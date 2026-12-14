@@ -66,7 +66,10 @@ def test_agno_schedule_verbs_use_the_hosts_registry_and_timezone():
     with Store(memory=True) as store, store.open("agent") as ws:
         registry = ScheduleRegistry(store, require_approval=True)
         toolkit = WorkspaceTools(
-            ws, schedule_registry=registry, schedule_timezone="Europe/Paris"
+            ws,
+            schedule_registry=registry,
+            schedule_timezone="Europe/Paris",
+            schedule_tests=False,
         )
         result = toolkit.functions["terminal"].entrypoint(
             "ws-at --name remind +5m 'ws-wake check'"
@@ -74,6 +77,8 @@ def test_agno_schedule_verbs_use_the_hosts_registry_and_timezone():
         assert "awaiting approval" in result
         _, specs, errors = store.schedules("agent")
         assert not errors and specs["remind"].tz == "Europe/Paris"
+        blocked = toolkit.functions["terminal"].entrypoint("ws-cron run remind")
+        assert "disabled by the host" in blocked
 
 
 # -- tool exposure -------------------------------------------------------------
