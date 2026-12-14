@@ -47,6 +47,48 @@ def test_the_set_follows_the_session(ws):
     toolset.sessions.close()
 
 
+@pytest.mark.parametrize("calls", ["in_place", "fork"])
+def test_schedule_verbs_can_be_removed_on_rebuild(ws, calls):
+    verbs = {"ws-at", "ws-cron", "ws-wake"}
+    original = Toolset(ws, calls=calls)
+    assert verbs <= ws.runtime.commands.keys()
+    assert all(verb in original.description("terminal") for verb in verbs)
+
+    for _ in range(2):
+        tools = Toolset(ws, calls=calls, schedules=False)
+        assert verbs.isdisjoint(ws.runtime.commands)
+        assert verbs.isdisjoint(ws.runtime.framework_commands)
+        assert all(verb not in tools.description("terminal") for verb in verbs)
+    assert tools.terminal("echo hi").text == "hi"
+    assert tools.call_table is original.call_table
+    assert tools.call_table.get("t1").state == "done"
+    assert not tools.terminal("ws-ps").is_error
+    for verb in verbs:
+        assert tools.terminal(f"{verb} --help").is_error
+    with ws.fork("copy") as child:
+        assert verbs.isdisjoint(child.runtime.commands)
+
+    restored = Toolset(ws)
+    assert verbs <= ws.runtime.commands.keys()
+    assert not restored.terminal("ws-cron ls").is_error
+
+
+def test_schedules_false_preserves_other_command_owners(ws):
+    def custom(ctx):
+        ctx.stdout.write("custom")
+
+    def register_custom(workspace):
+        workspace.runtime.register_command("ws-cron", custom, rebind=register_custom)
+
+    register_custom(ws)
+    Toolset(ws)
+    tools = Toolset(ws, schedules=False)
+    assert "ws-cron" not in tools.description("terminal")
+    assert tools.terminal("ws-cron").text == "custom"
+    with ws.fork("copy") as child:
+        assert child.terminal("ws-cron").stdout == "custom"
+
+
 def test_a_plain_environment_gets_no_run_python():
     workspace = Store(memory=True).open("plain", cache=False)
     toolset = Toolset(workspace)

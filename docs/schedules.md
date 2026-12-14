@@ -93,6 +93,12 @@ Agno’s `WorkspaceTools` and MCP’s `build_server` accept the same
 registry so `ws-cron` and `ws-at` show its holds and history. The IANA
 time zone defaults to `UTC` and applies to new schedules without `--tz`.
 
+Pass `schedules=False` to `Toolset` or Agno’s `WorkspaceTools` to omit
+`ws-at`, `ws-cron`, `ws-wake` and their terminal guidance. The default is
+`True`, even with `wakes=False` or `schedule_registry=None`. Rebuilding the
+tools changes the commands on that workspace and future forks. Inbox
+delivery, existing schedule files and the host clock are independent.
+
 `clock.tick()` also works in a host-driven loop. It returns futures for occurrences dispatched by that tick. Use `run_fire(store, session, name, registry=registry, open=open_for_fire, due=nominal_time)` from `nontainer.schedule_fires` to supply an occurrence from another clock. Pass the nominal UTC Unix timestamp on every retry. The host’s Run now action uses `manual=True`.
 
 `registry.pause_session(session)` stops the session’s scheduled work. A person can also place a durable hold with `registry.set_hold(session, name, reason)` and release it by passing `None`. Holds survive workspace checkout. For approvals, construct the registry with `require_approval=True`, then pass the reviewed file’s `revision` to `registry.approve(session, name, revision)`. The approval covers the schedule line and options. A script the line calls runs from the fire’s starting commit.

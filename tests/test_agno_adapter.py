@@ -47,6 +47,19 @@ def test_agno_can_offer_send_without_a_runner():
             assert "Details in the changelog" in turn.opening(woken=False)
 
 
+def test_agno_without_schedule_verbs_still_delivers_inbox_notes():
+    with Store(memory=True) as store, store.open("agent") as ws:
+        toolkit = WorkspaceTools(ws, schedules=False, wakes=True)
+        terminal = toolkit.functions["terminal"].entrypoint
+        for verb in ("ws-at", "ws-cron", "ws-wake"):
+            assert verb not in ws.runtime.commands
+            assert verb not in terminal.__doc__
+        ws.inbox().put("new request")
+        out = call_through_agno(terminal, {"command": "echo hi"}, toolkit.deliver)
+        assert "new request" in out.result
+        assert not ws.inbox().pending()
+
+
 def test_agno_schedule_verbs_use_the_hosts_registry_and_timezone():
     from nontainer.schedule_registry import ScheduleRegistry
 

@@ -670,6 +670,10 @@ class Toolset:
     :data:`DETACH_GRACE`), or after ``wait_limit`` seconds (``None``:
     no limit).
 
+    ``schedules=False`` omits the workspace's ``ws-at``, ``ws-cron`` and
+    ``ws-wake`` commands and terminal guidance, including on forks.
+    This leaves inbox delivery and ``wakes`` unchanged.
+
     ``wakes`` is for a harness that starts a turn when a note lands while
     the agent is idle. A stand-in, a delegate sent off without a wait
     and a wait that ended early then tell the agent not to sleep or poll
@@ -694,6 +698,7 @@ class Toolset:
         detach: bool | float | None = None,
         wait_limit: float | None = WAIT_LIMIT,
         wakes: bool = False,
+        schedules: bool = True,
         schedule_registry: Any = None,
         schedule_timezone: str = "UTC",
     ) -> None:
@@ -814,11 +819,12 @@ class Toolset:
         from ..wswake import register_wswake
 
         workspace._schedule_inbox = inbox
-        if workspace.store is not None and workspace.store.supports_schedules:
-            from ..schedule_registry import ScheduleRegistry
+        if schedules:
+            store = workspace.store
+            if store is not None and store.supports_schedules and not workspace.frozen:
+                from ..schedule_registry import ScheduleRegistry
 
-            if not workspace.frozen:
-                default_registry = ScheduleRegistry(workspace.store)
+                default_registry = ScheduleRegistry(store)
                 workspace._schedule_registry = (
                     schedule_registry
                     if schedule_registry is not None
@@ -828,8 +834,20 @@ class Toolset:
                     workspace.session
                 )
                 workspace._schedule_timezone = schedule_timezone
-        register_wscron(workspace)
-        register_wswake(workspace)
+            register_wscron(workspace)
+            register_wswake(workspace)
+        else:
+            # A previous toolset may have installed these. Remove its
+            # fork factories too, leaving other owners' commands alone.
+            runtime = workspace.runtime
+            for name, owner in (
+                ("ws-at", register_wscron),
+                ("ws-cron", register_wscron),
+                ("ws-wake", register_wswake),
+            ):
+                if runtime.framework_commands.get(name) is owner:
+                    del runtime.framework_commands[name]
+                    runtime.commands.pop(name, None)
         self.lock = threading.Lock()
         # The person's notes an adapter delivered with no turn open, not
         # yet sent to the model: they count as waiting, as a turn's
@@ -862,7 +880,8 @@ class Toolset:
             "view_image": VIEW_IMAGE_DESCRIPTION,
         }
         if (
-            getattr(workspace, "_schedule_registry", None) is not None
+            schedules
+            and getattr(workspace, "_schedule_registry", None) is not None
             and "ws-cron" in workspace.runtime.commands
         ):
             descriptions["terminal"] += (
