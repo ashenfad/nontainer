@@ -53,6 +53,7 @@ Maintenance:
 from .artifacts import ArtifactPath, artifact_kind
 from .cache import Cache, CacheError
 from .editing import EditOutcome
+from .environments import EnvironmentContext, EnvironmentScope
 from .errors import (
     BookkeepingLost,
     BranchExpired,
@@ -142,6 +143,8 @@ __all__ = [
     "Workspace",
     "Runtime",
     "PythonConfig",
+    "EnvironmentContext",
+    "EnvironmentScope",
     "WorkerSetup",
     "SetupEvent",
     "Profile",

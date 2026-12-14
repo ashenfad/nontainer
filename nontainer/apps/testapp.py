@@ -531,6 +531,9 @@ class TestAppResult:
     handler printed or raised just above it, in the order they were
     answered. ``None`` when the run did not ask."""
 
+    environment: str | None = None
+    """Selected execution environment, if the workspace opted in."""
+
     def __bool__(self) -> bool:
         return self.ok
 
@@ -552,6 +555,7 @@ class TestAppResult:
             "rejected": list(self.rejected),
             "load_error": self.load_error,
             "bound": [list(pair) for pair in self.bound],
+            **({"environment": self.environment} if self.environment else {}),
             "failed_requests": list(self.failed_requests),
             "log": None if self.log is None else list(self.log),
         }
@@ -573,6 +577,7 @@ class TestAppResult:
             rejected=tuple(data.get("rejected", ())),
             load_error=data.get("load_error"),
             bound=tuple((str(a), str(b)) for a, b in data.get("bound", ())),
+            environment=data.get("environment"),
             failed_requests=tuple(data.get("failed_requests", ())),
             log=None if data.get("log") is None else tuple(data["log"]),
         )
@@ -973,6 +978,17 @@ def run_test_app(
     (test_app never raises for app problems); a driver whose dependency
     is missing raises ImportError. ``log=True`` keeps the run's whole
     log in the result (:attr:`TestAppResult.log`)."""
+    name = kwargs.pop("environment", None)
+    if name is None:
+        name = runtime.config.test_environment
+    with runtime._selected(name) as selected:
+        result = _run_test_app(selected, actions, **kwargs)
+    return replace(result, environment=name) if name else result
+
+
+def _run_test_app(
+    runtime: "AppRuntime", actions: list[dict[str, Any]] | None, **kwargs: Any
+) -> TestAppResult:
     bound = check_bind(runtime, kwargs.pop("bind", None))
     run_log: list[str] | None = [] if kwargs.pop("log", False) else None
     failed: list[tuple[str, tuple[str, ...]]] = []
@@ -1007,6 +1023,17 @@ async def arun_test_app(
     burning a waiting thread, and reads the report in a thread —
     assembly touches the workspace under its lock, which is not the
     caller's loop's business to block on."""
+    name = kwargs.pop("environment", None)
+    if name is None:
+        name = runtime.config.test_environment
+    with runtime._selected(name) as selected:
+        result = await _arun_test_app(selected, actions, **kwargs)
+    return replace(result, environment=name) if name else result
+
+
+async def _arun_test_app(
+    runtime: "AppRuntime", actions: list[dict[str, Any]] | None, **kwargs: Any
+) -> TestAppResult:
     bound = check_bind(runtime, kwargs.pop("bind", None))
     run_log: list[str] | None = [] if kwargs.pop("log", False) else None
     failed: list[tuple[str, tuple[str, ...]]] = []
@@ -1063,6 +1090,8 @@ def render_test_app(result: TestAppResult) -> str:
     """The text the agent reads. The captures travel beside it as
     images, in the order this text numbers them."""
     parts: list[str] = [f"test_app: {'PASS' if result.ok else 'FAIL'}"]
+    if result.environment:
+        parts.append(f"[environment: {result.environment}]")
     if result.bound:
         swaps = ", ".join(f"{name} as {other}" for name, other in result.bound)
         parts.append(

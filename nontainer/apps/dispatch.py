@@ -31,7 +31,8 @@ import math
 import posixpath
 import re
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -845,6 +846,10 @@ class AppsConfig:
     browser_libraries: BrowserLibraries | None = None
     """Serve workspace browser exports at _libs/ and compose an import map."""
 
+    test_environment: str | None = None
+    """Name of the shared test scope for test_app, ws-pytest and explicit
+    ws-curl checks. None retains the workspace's ordinary execution."""
+
     def __post_init__(self) -> None:
         """Copy ``static_assets`` and check its in-memory files, and
         validate ``csp_extend`` and ``request_deadline``, at
@@ -941,6 +946,11 @@ class AppRuntime:
         nothing to build here, nothing to reap in ``close``."""
         self._ws = ws
         self._config = config or AppsConfig()
+        name = self._config.test_environment
+        if name is not None and (
+            name == "live" or name not in ws._settings.python.environments
+        ):
+            raise ValueError(f"unknown test environment {name!r}")
         if (
             self._config.request_deadline is not None
             and ws.runtime.executes
@@ -998,10 +1008,35 @@ class AppRuntime:
 
     # -- the core --------------------------------------------------------
 
+    @contextmanager
+    def _selected(self, name: str | None) -> Iterator[AppRuntime]:
+        """One worker for a whole browser run or curl redirect chain."""
+        if name is None:
+            yield self
+            return
+        if name not in self._ws._settings.python.environments:
+            raise ValueError(f"unknown environment {name!r}")
+        if name == "live":
+            if self._ws._environment_context.environment != "live":
+                raise ValueError("cannot switch a test worker to live")
+            yield self
+            return
+        if self._frozen:
+            raise ValueError("a frozen runtime cannot select a draft environment")
+        from ..environments import draft_workspace
+
+        with draft_workspace(self._ws, name) as draft:
+            yield AppRuntime(
+                draft,
+                replace(self._config, test_environment=None),
+                log_sink=self._log_sink,
+            )
+
     def dispatch(
         self,
         request: Request,
         *,
+        environment: str | None = None,
         bind: "Mapping[str, str] | None" = None,
         log: "Callable[[str], None] | None" = None,
     ) -> WireResponse:
@@ -1018,6 +1053,9 @@ class AppRuntime:
         it they go to the runtime's ``log_sink`` or logger."""
         if request.cron is not None:
             raise ValueError("only dispatch_scheduled may supply cron metadata")
+        if environment is not None:
+            with self._selected(environment) as runtime:
+                return runtime.dispatch(request, bind=bind, log=log)
         binding = check_bind(self, bind) if bind else ()
         held = getattr(self._request_log, "log", None)
         self._request_log.log = log
@@ -1377,6 +1415,7 @@ class AppRuntime:
         *,
         viewport: str | dict[str, int] = "desktop",
         bind: "Mapping[str, str] | None" = None,
+        environment: str | None = None,
         max_screenshots: int = 5,
         log: bool = False,
         load_timeout_ms: int = 10_000,
@@ -1428,6 +1467,7 @@ class AppRuntime:
             actions,
             viewport=viewport,
             bind=bind,
+            environment=environment,
             max_screenshots=max_screenshots,
             log=log,
             load_timeout_ms=load_timeout_ms,
@@ -1714,6 +1754,10 @@ def enable_apps(ws: Workspace, config: AppsConfig | None = None) -> AppRuntime:
         # there.
         register_wspytest(target)
         register_wsvitest(target)
+        if test := target_runtime.config.test_environment:
+            from ..environments import register_wsenv
+
+            register_wsenv(target, test, _register)
         return target_runtime
 
     return _register(ws)

@@ -62,6 +62,7 @@ from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, TypeVar
 
+from .environments import _borrow_live
 from .errors import CallLost, HeadMoved, LandConflict, NotSupportedError, WorkspaceError
 
 if TYPE_CHECKING:
@@ -432,6 +433,9 @@ def _open_scratch(
     when that is free. Its ``ws-ps`` reads ``ws``'s call table."""
     store = ws.store
     assert store is not None
+    if settings is None:
+        settings = ws._settings.as_kwargs()
+        _borrow_live(ws, settings)
     for _ in range(5):
         name = name or scratch_name(ws)
         try:
@@ -441,7 +445,7 @@ def _open_scratch(
                     name,
                     commands=ws.runtime.forkable_commands(),
                     autocommit=True,
-                    **(settings if settings is not None else ws._settings.as_kwargs()),
+                    **settings,
                 )
             break
         except WorkspaceError:
@@ -528,6 +532,7 @@ def schedule_scratch(
                 if ws.uncommitted:
                     session, base = _draft_base(ws, base, staging, tool="ws-cron test")
         settings = ws._settings.as_kwargs()
+        _borrow_live(ws, settings)
         mount = settings["mounts"].get("/commons")
         if mount is not None:
             from .commons import _CommonsFS

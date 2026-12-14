@@ -57,6 +57,7 @@ from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from .. import conversation
 from ..cache import Cache
+from ..environments import _prepare_python
 from ..errors import (
     CommitNotFoundError,
     LegacyLayoutError,
@@ -560,13 +561,21 @@ class Workspace:
         # Host objects a factory makes are made here, for this world:
         # last but the runtime, which opens the executor that takes
         # them. _settings keeps the factories, which a fork calls again.
-        self._runtime = Runtime(
-            self,
-            executor=executor,
-            python=_made_for(python_config, self),
-            commands=commands,
-            max_observation=max_observation,
-        )
+        self._environment_context = None
+        self._environment_scopes = self._owned_scopes = None
+        try:
+            python_config = _prepare_python(self, python_config)
+            self._runtime = Runtime(
+                self,
+                executor=executor,
+                python=_made_for(python_config, self),
+                commands=commands,
+                max_observation=max_observation,
+            )
+        except BaseException:
+            if self._owned_scopes is not None:
+                self._owned_scopes.close()
+            raise
 
     # ------------------------------------------------------------------
     # construction helpers
@@ -2998,6 +3007,15 @@ class Workspace:
                 # raise however badly a third-party executor behaves —
                 # so the provider (a held kvgit store) always closes.
                 self._runtime.close()
+                if self._owned_scopes is not None:
+                    try:
+                        self._owned_scopes.close()
+                    except Exception:
+                        import warnings
+
+                        warnings.warn(
+                            "environment resource cleanup failed", RuntimeWarning
+                        )
                 # The attached states are workspaces of their own, held
                 # only by this one: nothing else will close them.
                 for held in self._attached.values():

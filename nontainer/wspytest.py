@@ -1268,6 +1268,20 @@ def run_options(ws: Any, options: Options, cwd: str | None = None) -> TestReport
     """``run_pytest`` with an argv already parsed. ``cwd`` is what a
     relative selector resolves against — the terminal's, when the verb
     is what called."""
+    # Select the worker before collection, import and handler composition.
+    app = getattr(ws.runtime.commands.get("ws-curl"), "app_runtime", None)
+    if app is not None and (name := app.config.test_environment):
+        from .environments import draft_workspace
+
+        try:
+            with draft_workspace(ws, name) as draft:
+                return _run_options(draft, options, cwd or ws.files.fs.getcwd())
+        except (ValueError, PermissionError) as exc:
+            return _usage_report(f"environment {name}: {exc}")
+    return _run_options(ws, options, cwd)
+
+
+def _run_options(ws: Any, options: Options, cwd: str | None) -> TestReport:
     started = time.perf_counter()
     if cwd is None:
         cwd = ws.files.fs.getcwd()
@@ -1886,6 +1900,11 @@ def make_wspytest_command(ws: Any) -> Any:
         ctx.stdout.write(
             render_report(report, verbosity=options.verbosity, tb=options.tb)
         )
+        app = getattr(ws.runtime.commands.get("ws-curl"), "app_runtime", None)
+        if app is not None and (name := app.config.test_environment):
+            return CommandResult(
+                exit_code=report.exit_code, stderr=f"environment {name}\n"
+            )
         if report.exit_code:
             return CommandResult(exit_code=report.exit_code)
         return None

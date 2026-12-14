@@ -11,6 +11,7 @@ from types import MappingProxyType, ModuleType
 from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
+    from ..environments import EnvironmentContext, _Selection
     from ..protocol import Executor, ViewSpec
     from .core import Workspace
 
@@ -467,7 +468,31 @@ class PythonConfig:
     """Seconds a process a supervised worker left behind has between
     ``SIGTERM`` and ``SIGKILL``. Only with ``supervise_tree``."""
 
+    environments: Mapping[str, Callable[[EnvironmentContext], Mapping[str, Any]]] = (
+        field(default_factory=dict, hash=False)
+    )
+    """Complete host object factories by environment. Ordinary work opens
+    with 'live'. A selected test receives its own factory's entries only.
+    Mutually exclusive with host_objects."""
+
+    _services_factory: Callable[[EnvironmentContext, Workspace], Any] | None = field(
+        default=None, repr=False, hash=False
+    )
+    _selection: _Selection | None = field(default=None, repr=False, hash=False)
+
     def __post_init__(self) -> None:
+        environments = dict(self.environments)
+        if environments:
+            if self.host_objects:
+                raise ValueError("choose either environments or host_objects")
+            if "live" not in environments:
+                raise ValueError("environments needs a 'live' factory")
+            for name, factory in environments.items():
+                if not isinstance(name, str) or not name.isidentifier():
+                    raise ValueError(f"invalid environment name: {name!r}")
+                if not callable(factory):
+                    raise TypeError(f"environment {name!r} needs a factory")
+        object.__setattr__(self, "environments", MappingProxyType(environments))
         object.__setattr__(
             self, "host_objects", MappingProxyType(dict(self.host_objects))
         )

@@ -74,6 +74,7 @@ Dispatch directly to the workspace app without a network connection.
   -w, --write-out F Print a format with %{http_code} or %{size_download}
   -f, --fail        Exit 22 on HTTP errors
   -L, --location    Follow up to five redirects within the app
+  --env NAME        Select a configured test environment for this request
   --bind NAME=OTHER Substitute a binding for this request (repeatable)
   -h, --help        Show this help
 """
@@ -146,6 +147,7 @@ def make_curl_command(runtime: "AppRuntime") -> Any:
         fail = False
         follow = False
         bind: dict[str, str] = {}
+        environment = None
 
         args = list(ctx.args)
         i = 0
@@ -209,6 +211,14 @@ def make_curl_command(runtime: "AppRuntime") -> Any:
             elif a in ("-i", "--include"):
                 include_headers = True
                 i += 1
+            elif a == "--env" and i + 1 < len(args):
+                environment = args[i + 1]
+                if environment not in ("live", runtime.config.test_environment):
+                    return CommandResult(
+                        exit_code=2,
+                        stderr=f"ws-curl: unknown environment {environment!r}\n",
+                    )
+                i += 2
             elif a == "--bind" and i + 1 < len(args):
                 # handlers read the host object OTHER where they read
                 # NAME, for this request (test_app's bind, in curl's
@@ -287,61 +297,75 @@ def make_curl_command(runtime: "AppRuntime") -> Any:
             notes.append(
                 f"ws-curl: prefer {origin}/api/... over bare paths (deprecated)"
             )
-        # Unbound, the request is what it always was; a binding asked
-        # for is checked first, so a name nothing binds is refused
-        # before the handler runs.
-        binding: tuple[tuple[str, str], ...] = ()
-        if bind:
-            from .testapp import check_bind
+        try:
+            with runtime._selected(environment) as selected:
+                active = selected.workspace._environment_context
+                if active is not None:
+                    notes.append(f"ws-curl: environment {active.environment}")
+                # Unbound, the request is what it always was; a binding asked
+                # for is checked first, so a name nothing binds is refused
+                # before the handler runs.
+                binding: tuple[tuple[str, str], ...] = ()
+                if bind:
+                    from .testapp import check_bind
 
-            try:
-                binding = check_bind(runtime, bind)
-            except ValueError as e:
-                return CommandResult(exit_code=2, stderr=f"ws-curl: {e}\n")
-        if binding:
-            # said every time, so a bound request never reads as one
-            # against what the session binds
-            swaps = ", ".join(f"{n} as {o}" for n, o in binding)
-            notes.append(f"ws-curl: handlers read {swaps}")
-        explicit_method = method is not None
-        if method is None:
-            method = "POST" if body or json_body else "GET"
+                    try:
+                        binding = check_bind(selected, bind)
+                    except ValueError as e:
+                        return CommandResult(exit_code=2, stderr=f"ws-curl: {e}\n")
+                if binding:
+                    # said every time, so a bound request never reads as one
+                    # against what the session binds
+                    swaps = ", ".join(f"{n} as {o}" for n, o in binding)
+                    notes.append(f"ws-curl: handlers read {swaps}")
+                explicit_method = method is not None
+                if method is None:
+                    method = "POST" if body or json_body else "GET"
 
-        hops = 0
-        while True:
-            request = make_request(method, url, body=body, headers=headers)
-            # Each request's diagnostics come back here rather than
-            # going to the runtime's log: the agent reads them on
-            # stderr, in this call's output.
-            said: list[str] = []
-            resp = runtime.dispatch(
-                request, bind=dict(binding) if binding else None, log=said.append
-            )
-            notes.extend(said)
-            if not follow or resp.status not in (301, 302, 303, 307, 308) or hops >= 5:
-                break
-            location = resp.headers.get("location")
-            if not location:
-                break
-            nxt = _resolve_redirect(url, location, origin_host)
-            if nxt is None:
-                return CommandResult(
-                    exit_code=6,
-                    stderr="ws-curl: redirect outside the workspace app is "
-                    "unreachable — the app has no internet access.\n",
-                )
-            url = nxt
-            if (
-                resp.status in (301, 302, 303)
-                and method == "POST"
-                and not explicit_method
-            ):
-                # curl's convention: an inferred POST (from -d) becomes
-                # a GET on these statuses; only explicit -X POST — and
-                # always 307/308 — resend the body.
-                method = "GET"
-                body = b""
-            hops += 1
+                hops = 0
+                while True:
+                    request = make_request(method, url, body=body, headers=headers)
+                    # Each request's diagnostics come back here rather than
+                    # going to the runtime's log: the agent reads them on
+                    # stderr, in this call's output.
+                    said: list[str] = []
+                    resp = selected.dispatch(
+                        request,
+                        bind=dict(binding) if binding else None,
+                        log=said.append,
+                    )
+                    notes.extend(said)
+                    if (
+                        not follow
+                        or resp.status not in (301, 302, 303, 307, 308)
+                        or hops >= 5
+                    ):
+                        break
+                    location = resp.headers.get("location")
+                    if not location:
+                        break
+                    nxt = _resolve_redirect(url, location, origin_host)
+                    if nxt is None:
+                        return CommandResult(
+                            exit_code=6,
+                            stderr="ws-curl: redirect outside the workspace app is "
+                            "unreachable — the app has no internet access.\n",
+                        )
+                    url = nxt
+                    if (
+                        resp.status in (301, 302, 303)
+                        and method == "POST"
+                        and not explicit_method
+                    ):
+                        # curl's convention: an inferred POST (from -d) becomes
+                        # a GET on these statuses; only explicit -X POST — and
+                        # always 307/308 — resend the body.
+                        method = "GET"
+                        body = b""
+                    hops += 1
+
+        except (ValueError, PermissionError) as exc:
+            return CommandResult(exit_code=2, stderr=f"ws-curl: {exc}\n")
 
         if include_headers:
             ctx.stdout.write(f"HTTP/1.1 {resp.status}\n")
