@@ -13,6 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ws-vitest` supports `toMatchObject` and test-only imports of `.js` and `.mjs`
   files under `shared/`.
 
+### Changed
+
+- Require Termish 0.7.0 for script-local assignments and bounded command
+  substitution, and Sandtrap 0.8.0 for workspace-defined private methods.
+  The optional sandbox file-copy module still requires a host grant.
+
 ## 0.26.0 - 2026-12-13
 
 ### Added

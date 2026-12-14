@@ -143,8 +143,8 @@ schedule, glob a `*`, and read the command's own flags as the schedule's.
   works from any call, not only from fires.
   - **`ws-wake -`** reads the text from stdin. Empty
     input puts no note. It exits 0 either way.
-  - termish refuses `if`, `case`, assignment and `$(...)`, so stdin is the
-    only way a script's output can become the note's text.
+  - Prefer a pipe for a script's output. Termish also supports a bounded
+    `$(pipeline)` as a whole argument or assignment value.
 - **`ws-sessions`** becomes a terminal verb mirroring the `sessions` tool's
   actions: `ask`, `list`, `result`, `cancel`, `pin`. `ls` and `kill` are
   accepted too, since a model will type them. It takes the `ws-` prefix like
@@ -152,8 +152,8 @@ schedule, glob a `*`, and read the command's own flags as the schedule's.
   so embedders' commands can't collide with it. The tool keeps its name.
   `ask` takes `--wait`, `--resume` and `--allow-nothing` (below).
 - **`-` means stdin** for every verb that takes text:
-  `ws-wake -`, and `ws-sessions ask -` for the task. With no `$(...)` in
-  termish, this is how one command's output becomes another's text:
+  `ws-wake -`, and `ws-sessions ask -` for the task. Pipe a command's
+  output directly into the next one, for example
   `python brief.py | ws-sessions ask --allow-nothing -`.
   - `ws-sessions ask -` with empty stdin asks nothing and exits 0, as
     `ws-wake -` puts nothing.
