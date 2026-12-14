@@ -1,10 +1,10 @@
 # Services in the session commons
 
-**Draft design and implementation plan.** The commands and Python API below
-are proposed. Today [Commons](../commons.md) discovers committed files and
-installs libraries. An embedder can already [dispatch an app
-request](../apps.md) and provide host objects. This proposal connects those
-pieces for one user's Python sessions on kvgit and the local executor.
+**Same-user implementation plan.** This plan covers Python sessions
+using kvgit and the local executor. [Commons](../commons.md) explains how
+to offer a service and bind another session's app. [Execution
+environments](environments.md) describes how a shared test scope follows
+a request across service calls.
 
 A shift scheduler and an inventory tracker each own a database. A third
 session builds a dashboard showing which pickups lack staff or stock.
@@ -33,7 +33,7 @@ routes = ["GET /api/records", "GET /api/coverage"]
 the returned fields and an example. The whole contribution directory is
 visible to eligible peers. Keep the database, credentials and real records
 outside it. One listing can offer a service, a Python client and a
-browser component. The service has its own declaration and authorization.
+browser component. The service has its own declaration and binding.
 The dashboard can use the grid with data it already has, bind the service
 without installing any code, or do both.
 
@@ -128,7 +128,7 @@ routes = ["GET /api/records"]
   an identical bind succeeds without a write. Refuse silent replacement.
   `ws-service remove shifts` works offline. Rebind explicitly to adopt
   new routes or change providers.
-- Record the currently permitted routes. A removed route stops working
+- Record the currently offered routes. A removed route stops working
   immediately for new calls. A new route needs a new binding. Provider
   code and data remain live. A route can change behavior without changing
   its name. Prefer adding a new route for incompatible changes.
@@ -148,112 +148,80 @@ routes = ["GET /api/records"]
 
 | Surface | Meaning |
 | --- | --- |
-| `ws-commons ls/search/info` | Add a service capability, declared routes, bindable subset and validation errors for visible offers. Keep notes, skills and libraries usable when a service declaration is invalid. |
+| `ws-commons ls/search/info` | Add a service capability, declared routes and validation errors for visible offers. Keep notes, skills and libraries usable when a service declaration is invalid. |
 | `ws-service ls` | List **local bindings**, stable sources, effective routes and status. An empty list means no service names can be called. |
-| `ws-service use NAME [--as LOCAL]` | Resolve an eligible offer and bind the allowed reads. Report omitted routes. Refuse an empty intersection. |
+| `ws-service use NAME [--as LOCAL]` | Resolve an eligible offer and bind all its offered methods and paths, including writes. Report the saved routes. |
 | `ws-service remove LOCAL` | Remove only the local declaration. Leave provider files and other aliases alone. |
 | `ws-service check NAME` | Check the owner's working offer against its app. Show each route, problems and whether it is committed. Never grant access or execute user code during validation. |
-| `ws-service consumers NAME` | Show visible committed dependencies on this owner's original contribution, including local aliases and publication versions. |
+| `ws-service consumers NAME` | Show visible committed dependencies on this owner's original contribution, including local aliases. Add publication versions in a later phase. |
 
 Use the existing `--json` and `--jsonl` conventions for lists and consumer
 queries. Distinguish local names from Commons display names in help and
 errors. An unknown local name fails locally and points to `ws-service ls`
 and `ws-commons search`. Never probe a guessed peer. Give authors a way to
 check their own declaration even though Commons hides their own listings.
-Use `ws-curl` against the local app for behavior tests. A valid declaration
-cannot promise that any particular consumer has a grant.
+Use `ws-curl --env test` against the local app for behavior tests.
 
 Parse a bounded, static TOML document. Accept one or more distinct, exact
-`GET /api/NAME` routes matching public app handlers. Reject malformed
+`METHOD /api/NAME` routes matching public app handlers. Allow GET, POST,
+PUT, PATCH and DELETE. Reject malformed
 entries, private names, missing modules or verbs, wildcards, query strings,
 encoded paths and unknown fields. Check every handler without importing it.
-A syntax error or missing route invalidates the offer as a unit. Separately
-show any host restrictions on a valid offer. No silently ignored routes.
+A syntax error or missing route invalidates the offer as a unit.
 
 ## Invocation and host responsibilities
 
-Keep the generic store independent of application policy. The following
-sketch illustrates the intended split. Names are provisional.
+Within one user's Commons, a visible service offers all its declared routes.
+For example, Calendar may declare both GET and POST on `/api/events`.
+After `ws-service use calendar`, an agent can book an event directly.
 
 ```python
-policy = ServicePolicy(authorize=authorize, open_reader=open_reader)
-view = Commons(store, viewer=session_id, sessions=peers, services=policy)
-with (
-    closing(view),
-    store.open(
-        session_id, mounts=view.mounts, python=view.bind_services(python_config)
-    ) as ws,
-):
-    view.register(ws)
-    enable_apps(ws)
+from host import services
+
+services.post("calendar", "/api/events", {"title": "Lunch"})
 ```
 
-The host opts in. Without a policy, preserve existing commands, grants,
-reserved filenames and primer. A policy composes with existing host objects
-and refuses a conflicting `services` binding. Use a per-workspace factory
-so forks and scheduled scratch workspaces read their own bindings. A frozen
-consumer needs the same call support without a live Commons mount or
-management commands.
+1. Read the caller's bindings at execution. Look up the exact alias, method
+   and path. Check the stable source against the immediate caller's current
+   Commons audience. Select one committed provider revision, validate its
+   current offer and execute that same revision. A stale listing, a copied
+   binding or a renamed alias cannot bypass these checks.
+2. Open the provider's frozen tree in its own process with its helpers and
+   installed libraries. Supply the target's resources through the selected
+   environment. Keep the caller's database handles, grants, credentials and
+   private request metadata out of the provider. Serve only declared public
+   API routes. A frozen tree still permits effects through host objects.
+3. Propagate the environment and scope to each hop. Dashboard can ask
+   Staffing to book a Calendar event. Only Staffing needs a Calendar
+   binding. Resolve Staffing's outgoing bindings from its committed tree.
+   Track the active session identities to reject a cycle through any alias.
+   Independent sibling calls can reuse a provider.
+4. Bound the full chain by time, call count and depth. Reject excess work
+   promptly when worker slots are occupied. Propagate cancellation to all
+   descendants, bound host I/O independently and release workers, slots and
+   snapshots on every exit. Exercise saturation with real processes before
+   tuning defaults.
+5. Bound JSON input and output. Preserve JSON null, empty collections and
+   ordinary data fields named `error`. Distinguish missing bindings,
+   unavailable routes, timeouts and failed requests. Return redacted
+   errors, keeping private tracebacks and payloads out of consumer output.
+   Never turn a failed lookup into an empty calendar. A timeout after a
+   write can mean the booking succeeded. Do not replay automatically.
+   Use endpoint-specific operation IDs when reconciliation is needed.
 
-`authorize(caller, source, commit, routes)` returns the subset this
-principal may read. `open_reader(caller, source, commit)` is a context
-manager for a frozen provider runtime with that caller's allowed data
-scope. Nontainer owns binding resolution, manifest validation, request
-construction and result handling. The host owns storage credentials and
-the mapping from a stable source to its database. A consumer's local
-`db=testdb` substitution cannot redirect a provider. Use a separate test
-policy with isolated readers for integration tests.
+### Environments
 
-1. Read the caller's working binding or frozen dependency set. A scheduled
-   command sees its starting snapshot. A scheduled app route sees its
-   deployment version. A delegate never gains the source session's authority
-   by copying a file or choosing a fork point.
-2. The embedder supplies the effective caller, including the deployment
-   and audience for a published app. Intersect the bound routes with the
-   current committed offer and current host authorization **on every call**.
-   Check eligibility before reading protected metadata. Revocation affects
-   the next call, even with a warm worker or retained discovery view.
-   Discovery, binding, invocation, consumer visibility and sending notes
-   are separate decisions. Default service access is denied.
-3. Resolve the latest committed provider head once per call. Validate and
-   dispatch the **same commit** in a separate frozen app runtime with
-   the provider's live reader. Never call the owner's mutable workspace.
-   A concurrent edit affects the next resolution. Reads across providers
-   have no shared transaction. Record caller, source, route, resolved
-   commit, status and timing in host diagnostics. Omit query values and bodies.
-4. The host's `open_reader` supplies a genuinely read-only database facade
-   and a minimal execution profile. Refuse service execution if it cannot
-   provide one. A GET handler can otherwise write through a host object
-   despite a frozen filesystem. Exclude unrelated files, secrets, writers,
-   network, terminal, session and scheduling capabilities. A provider
-   handling a service request gets no outbound service bindings in v1.
-   A dashboard may call two providers directly. Nested forwarding is deferred.
-5. Dispatch through the existing app contract with bounded query data,
-   JSON response size and a deadline covering admission and execution.
-   Never forward caller cookies, headers or credentials. Reject redirects
-   and non-JSON responses. Reserve execution capacity or fail promptly
-   under saturation. Authoring dispatch can hold a workspace lock.
-   Capture caller state before crossing the process boundary. Never
-   reacquire that lock from a provider or wait on a mutable peer. Release
-   snapshots and workers on error, timeout and cancellation.
-
-A host granting access to a mutable service trusts future handler edits
-within that reader's data scope. Restrict the reader itself to data the
-caller may receive. A host that needs review of code changes can require
-a specific provider revision in its authorization decision. A route
-allowlist alone cannot enforce field-level confidentiality.
-
-**Return contract.** Return the decoded JSON value on success, including
-an empty list or JSON null. Use `LookupError` for an unbound local name or
-an unknown route on an authorized binding, `PermissionError` for unavailable
-or denied sources without revealing hidden providers, `TimeoutError` for an
-expired budget and `RuntimeError` for provider or encoding failures. Keep
-tracebacks and response contents out of consumer errors. The lab returned
-error dictionaries. Test the proposed exception translation across the
-process boundary before settling it. A successful payload may itself have
-an `error` field.
+An ordinary Python call, preview or `ws-curl` request uses live resources.
+`test_app`, `ws-pytest`, `ws-curl --env test` and app schedule simulations
+share the author's test scope. Snapshot draft code once per invocation.
+A reset replaces the whole scope. Start empty or request lazy copies of
+live databases where allowed. See [the lifecycle and decisions](environments.md).
+Neither the provider nor its client library needs separate test routes.
 
 ## Consumers and dependency maps
+
+Start with direct session consumers. Publication rows and the combined
+SDK graph below describe later work.
 
 A provider can ask who may be affected before changing a route.
 
@@ -295,7 +263,7 @@ and binds its live service has two dependencies on that provider.
 | Dependency | Local name | Source | Details |
 | --- | --- | --- | --- |
 | library | `staffing` | `project-37:shared/staffing` | One pinned revision and optional version, with Python and browser entry points |
-| service | `shifts` | `project-37:shared/staffing` | Bound GET routes |
+| service | `shifts` | `project-37:shared/staffing` | Bound methods and paths |
 
 The service could also be called `staffing`. It would still be a separate
 edge. Removing the library leaves the binding intact. Removing the
@@ -311,7 +279,7 @@ library edges. Never execute code, scan traces or infer imports. Only expose an 
 No reverse registry, background indexing or graph-wide scan on an
 ordinary workspace open.
 
-## Publication and lifetime
+## Publication and lifetime (deferred)
 
 A session can offer a service without publishing its app. The first
 publication milestone supports **published consumers of session services**.
@@ -349,18 +317,21 @@ second app dependency manifest is needed.
 
 ## Implementation order
 
-Each row is a separately reviewable change. Start S1 and the S2 runtime
-probe together. Keep the agent-facing API behind the host opt-in until
-S3. Run S4 and S5 in parallel after S3. S6 joins both.
+Start S1, S2 and E1 in parallel. Join them on a local integration branch
+before landing changes. Use editable SDK installs in Studio and the lab.
 
-| Step | Scope | Acceptance checks |
+| Step | Scope | Evidence needed |
 | --- | --- | --- |
-| S1 | Extend Commons metadata, commands and managed writes. Agree on source, route and binding formats. | Duplicate display names, custom roots, stale captures, changed offers, aliases, failed writes, rewind, read-only forks and malformed manifests. Check every declared route. Preserve an unused mount's zero payload reads. |
-| S2 | Exercise the reader factory, process transport and frozen app dispatch with a host-supplied binding. | Distinguish empty, denied, missing, timeout and failure. Try a mutating GET, private route, nested call and concurrent edit. Saturate workers. Verify no wrong database, leaked capability, deadlock or retained snapshot. |
-| S3 | Join explicit binding to runtime authorization. Add capability-aware primer and app skill examples. | Require `use` before calling. Test terminal Python, inline Python, preview, `test_app`, scheduled commands and app schedules. Check revoke and restore, checkout, fork, deletion and an offline provider. Verify no changes when disabled. |
-| S4 | Add dependency iteration and `ws-service consumers` using Commons visibility. | Match by source across aliases, multiple listings and forks. Count a mixed pin once, even when unused. Keep a same-name service distinct. Verify current visibility, partial results and no message authority. Measure cold and warm scans with 10, 100 and 1,000 sessions. |
-| S5 | Freeze all installed libraries and selected service bindings. Resolve live reads from that snapshot. Coordinate with [Commons B2](commons.md#integration-after-the-first-trials). | Verify different deployment audiences, independent versions, rollback, unused pin retention, private file exclusion from browser URLs, omitted bindings and both deletion cases. Replay a page and a scheduled route without a Commons mount. |
-| S6 | Integrate publication rows, exercise both Studio harnesses and repeat the lab trials against the SDK. | Compare session and publication graphs. Check Agno and agex with the same guidance. Reopen the stored dashboard, change both databases, revoke each source and verify real browser output. |
+| S1 | Revise [Commons bindings](https://github.com/ashenfad/nontainer/pull/481) and session consumer discovery. | Validate public reads and writes, stable sources, aliases, explicit rebind, withdrawal, forks and current visibility. |
+| S2 | Extend [process dispatch](https://github.com/ashenfad/nontainer/pull/480) to Dashboard → Staffing → Calendar. | Check writes, sibling calls, cycles, exhausted capacity, deadlines and cancellation with cleanup. |
+| E1 | Add host factories, scoped resources, draft capture, reset and tool selection. | Concurrent live and test requests, pending edits, one database per resource, lazy copies, reset while busy and no live fallback. |
+| S3 | Join S1, S2 and E1. Use the same bindings in ordinary Python and app handlers. | Exercise current offers, nested test writes and missing dependencies. Keep publication separate. |
+| E2 | Move Studio's schedule simulation into the SDK. Use `ws-app-cron list` and `ws-app-cron test ID DUE`. | Check the same draft and test scope during discovery and POST. Verify live schedules stay unchanged. |
+| S4 | Wire Studio's SQLite factories, guidance and starters. | Verify Agno and agex, real browser and handler requests, ordinary live reads, shared test resources and isolated publications. |
+| S5 | Replay the lab workplace with explicit SDK bindings. | Change live records, verify updates, check isolation and revoke access. Compare with earlier host-mapped trials. |
+
+Follow with the combined dependency graph, explicit deployment selection
+and cross-user publication as separate design and measurement work.
 
 ## Evidence and remaining questions
 
@@ -390,9 +361,6 @@ false claims of empty data. Test the private journal and standalone game
 again. Compare user-initiated sharing with a short offer and an access
 request from a blocked consumer, independently of the runtime contract.
 
-Review the proposed error surface, route refresh behavior and publication
-selection API before implementation. Defer automatic client installation,
-package-derived bindings, writes, cross-user publication, automated outreach
-and parity with the TypeScript SDK. Browser library delivery can proceed
-independently of service dispatch. Existing clients can accept a local
-binding name.
+Defer automatic client installation, package-derived bindings, cross-user
+publication, automated outreach and TypeScript SDK parity. Existing clients
+can accept a local binding name.
