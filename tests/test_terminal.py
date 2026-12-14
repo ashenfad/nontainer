@@ -254,3 +254,9 @@ def test_heredoc_python_idiom(plain_ws):
 def test_command_not_found_is_127(plain_ws):
     r = plain_ws.terminal("no_such_cmd")
     assert r.exit_code == 127
+
+
+def test_script_local_pipeline_capture(plain_ws):
+    result = plain_ws.terminal('here=$(pwd); echo "$here"')
+    assert result.exit_code == 0 and result.stdout.strip() == plain_ws.root, result
+    assert plain_ws.terminal('echo "$here"').stdout.strip() == ""

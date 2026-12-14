@@ -108,7 +108,7 @@ def test_terminal_ws_git_usage_keeps_its_name(tool_ws):
 
 
 def test_terminal_parse_error_is_unchanged(tool_ws):
-    out = _terminal(tool_ws, "echo $(pwd)")
+    out = _terminal(tool_ws, "echo 'unterminated")
     assert out.startswith("[exit code 2]\n[stderr]\nparse error: ")
 
 
