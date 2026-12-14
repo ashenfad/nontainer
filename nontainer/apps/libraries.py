@@ -53,14 +53,17 @@ class BrowserLibraries:
 
 
 def _local(ws: Workspace, path: str, *, listing: bool = False) -> bool:
-    return (
-        all(
-            posixpath.commonpath([path, point]) != point
-            and (listing or not point.startswith(path + "/"))
-            for point in ws.mount_points
-        )
-        and ws.files.fs.realpath(path) == path
-    )
+    if any(
+        posixpath.commonpath([path, point]) == point
+        or (not listing and point.startswith(path + "/"))
+        for point in ws.mount_points
+    ):
+        return False
+    try:
+        return ws.files.fs.realpath(path) == path
+    except FileNotFoundError:
+        # A sparse view refuses to resolve hidden roots and link targets.
+        return False
 
 
 def _roots(ws: Workspace, config: BrowserLibraries) -> dict[str, str]:
