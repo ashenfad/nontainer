@@ -38,7 +38,12 @@ copy of every dependency it needs.
   Delegates inherit a view and contribute through their parent after
   merge. Ordinary user forks can contribute in their own right. A
   commons filter does not restrict [ws-git](../ws-git.md) access.
-  Cross-user publication needs its own authorization design.
+  Today the same list covers visible contributions and identifiable
+  consumers. Resolve those audiences separately inside Commons so a
+  future host can allow access to a publication while keeping consumer
+  identities private. Notices follow contribution visibility. Sending
+  messages requires its own grant. Cross-user publication needs its own
+  authorization design.
 - **Discovery.** One read-only `/commons/` supports libraries, skills,
   data and notes. `ABOUT.md` opts in. A package and a `SKILL.md` can
   coexist. A listing grants no execution privileges and never injects
@@ -54,11 +59,12 @@ copy of every dependency it needs.
   current copy if the source is missing, requirements conflict, or
   local edits would be lost. An installed pin records bytes and origin.
   It does not require keeping the provider's history alive.
-- **Notifications.** Start with consumer-owned [scheduled checks](../schedules.md).
-  A script filters changes and remembers the last reported revision
-  per source. Empty output piped to `ws-wake -` stays quiet. An
-  outstanding update may appear on every poll. Reporting it once and
-  deciding when to adopt it are separate decisions.
+- **Notifications.** Each installed pin automatically subscribes its
+  session to passive updates. Report the latest visible change at the
+  next turn opening. Never wake the agent or change installed files
+  for a notice. For time-sensitive alerts, a consumer can separately
+  [schedule a check](../schedules.md) and filter changes before calling
+  `ws-wake`.
 
 ## Import and metadata conventions
 

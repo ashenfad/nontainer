@@ -12,7 +12,7 @@ from contextlib import ExitStack
 from dataclasses import asdict, dataclass, replace
 from functools import cached_property
 from threading import Lock
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 
 from kvgit import UnknownCommitError
@@ -97,6 +97,8 @@ def _read(
     root: str,
     viewer: str,
     holds: ExitStack,
+    sources: set[str] | None = None,
+    heads: dict[str, str | None] | None = None,
 ) -> Iterable[_Contribution]:
     shared = posixpath.join(root, "shared").lstrip("/") + "/"
     ids = sorted({validate_session_id(s) for s in sessions})
@@ -104,7 +106,7 @@ def _read(
         if repo is None:
             return
         for session in ids:
-            head = repo.branches.get(session)
+            head = repo.branches.get(session) if heads is None else heads[session]
             if head is None:
                 continue
             # Snapshot fixes the commit but cannot keep its blobs alive through
@@ -132,6 +134,11 @@ def _read(
                             folders.setdefault(name, set()).add(leaf)
                 visible = False
                 for name, paths in sorted(folders.items()):
+                    if (
+                        sources is not None
+                        and f"{session}:shared/{name}" not in sources
+                    ):
+                        continue
                     folder = shared + name
                     # fs.exists would fetch every metadata row, including
                     # private files. Check explicit and inferred entries here.
@@ -238,9 +245,11 @@ class Commons:
     """Capture on first access. Supply only eligible sessions.
 
     Pass **mounts=view.mounts** to Store.open, then call view.register(ws).
-    A new capture sees subsequent commits. Forks inherit the parent's view.
-    Supply a callable for grants that can change between captures. Each
-    scheduled invocation takes its own view on first use and closes it on exit.
+    At a turn opening, the viewer's workspace inbox checks pinned libraries
+    for changes. Finish any forks sharing the previous capture first.
+    The same sessions supply contributions and consumer pins. A callable
+    runs at capture, on pinned update checks and on each consumer lookup.
+    Scheduled invocations take their own view on first use and close it on exit.
 
     Call close() after all borrowing workspaces close, before closing the store.
     A reserved branch retains each visible provider until close. A host crash can leave those branches behind.
@@ -259,6 +268,9 @@ To version a package, add pyproject.toml with [project] name matching NAME and a
 ws-lib install NAME [--as PACKAGE] copies a package to vendor/ and pins it in ws-libs.toml.
 Use 'from NAME import function' for your own and installed packages. Python searches granted modules, workspace, shared/, then vendor/. If the name conflicts, retry with the suggested --as alias.
 Use ws-lib ls, ws-lib outdated, ws-lib update PACKAGE or ws-lib remove PACKAGE.
+Library notices report changes to installed packages. Check whether a change applies before updating.
+When you change a shared package, summarize the impact at the top of CHANGELOG.md.
+Use ws-lib consumers NAME to find sessions that pinned your shared/NAME. A pin alone does not show use.
 vendor/ and ws-libs.toml are read-only. To customize behavior, wrap the installed function in your own code."""
     )
 
@@ -281,6 +293,9 @@ vendor/ and ws-libs.toml are read-only. To customize behavior, wrap the installe
             else tuple(validate_session_id(s) for s in sessions)
         )
         self._store = store
+        self._last_check: (
+            tuple[bytes, dict[str, str | None], dict[str, tuple[str, str]]] | None
+        ) = None
         self._root = normalize_root(root)
         self._lock = Lock()
         self._captured_listings: dict[str, _Contribution] | None = None
@@ -312,11 +327,79 @@ vendor/ and ws-libs.toml are read-only. To customize behavior, wrap the installe
         self._fs.index.__dict__.pop("paths", None)
         self._fs.invalidate()
 
-    def _eligible(self) -> set[str]:
+    def _eligible(self, purpose: Literal["contributions", "consumers"]) -> set[str]:
+        """Resolve one audience per operation, before reading peers.
+
+        Both audiences use the host's session list today. Contribution
+        aliases account for the viewer before hiding its own listings.
+        Consumer lookup never needs to read the viewer's lockfile.
+        """
         sessions = self._sessions() if callable(self._sessions) else self._sessions
         if isinstance(sessions, str):
             raise TypeError("Pass an iterable of session IDs")
-        return {validate_session_id(s) for s in sessions}
+        eligible = {validate_session_id(s) for s in sessions}
+        if purpose == "consumers":
+            eligible.discard(self._viewer)
+        return eligible
+
+    def _opening(self, ws: Workspace) -> dict[str, tuple[str, str]]:
+        from .wslib import _pins, notices
+
+        # Start a new capture at each turn boundary.
+        # Keep the general mount lazy. The preflight only needs pinned sources.
+        with self._lock:
+            if self._closed:
+                raise ValueError("Closed commons view")
+            if self._captured_listings is not None:
+                self._release()
+        try:
+            raw = (ws._view_fs or ws.provider.fs).read(
+                posixpath.join(ws.root, "ws-libs.toml")
+            )
+            pins = _pins(raw)
+        except (OSError, ValueError, RecursionError):
+            return {}
+        if not pins:
+            return {}
+        sources = {pin["source"] for pin in pins.values()}
+        owners = {s.partition(":")[0] for s in sources}
+        owners &= self._eligible("contributions")
+        owners.discard(self._viewer)
+        # Check visibility before consulting the cache. Keep no provider
+        # payloads, only the small descriptions that could be delivered.
+        with self._store._repo() as repo:
+            if repo is None:
+                return {}
+            heads = {owner: repo.branches.get(owner) for owner in owners}
+        last = self._last_check
+        if last is not None and last[:2] == (raw, heads):
+            return last[2]
+        with ExitStack() as holds:
+            entries = _read(
+                self._store, owners, self._root, self._viewer, holds, sources, heads
+            )
+            events = notices(pins, {r.source: r for r in entries})
+        self._last_check = (raw, heads, events)
+        return events
+
+    def _pins_of_peers(self) -> Iterator[tuple[str, bytes]]:
+        # Only the specific committed lockfile. No session opens or catalog.
+        peers = self._eligible("consumers")
+        if not peers:
+            return
+        with self._store._repo() as repo:
+            if repo is None:
+                return
+            for sid in sorted(peers):
+                head = repo.branches.get(sid)
+                if head is None:
+                    continue
+                try:
+                    fs = VirtualFS(current_layout(repo.snapshot(commit=head)))
+                    data = fs.read(posixpath.join(self._root, "ws-libs.toml"))
+                except (OSError, UnknownCommitError):
+                    continue
+                yield sid, data
 
     @property
     def _contributions(self) -> dict[str, _Contribution]:
@@ -326,7 +409,7 @@ vendor/ and ws-libs.toml are read-only. To customize behavior, wrap the installe
             if self._captured_listings is None:
                 self._store._track_snapshot(self, self._holds)
                 with ExitStack() as holds:
-                    sessions = self._eligible()
+                    sessions = self._eligible("contributions")
                     rows = list(
                         _read(self._store, sessions, self._root, self._viewer, holds)
                     )
@@ -354,7 +437,7 @@ vendor/ and ws-libs.toml are read-only. To customize behavior, wrap the installe
         return {"/commons": Mount(fs=self._fs, readonly=True)}
 
     def register(self, ws: Workspace) -> None:
-        """Bind both commands to the same snapshot as the read-only mount."""
+        """Share the mount's capture for discovery. Resolve consumers on demand."""
         from .wslib import command
 
         mount = ws._settings.mounts.get("/commons")
@@ -367,7 +450,16 @@ vendor/ and ws-libs.toml are read-only. To customize behavior, wrap the installe
 
         ws.runtime.register_command("ws-commons", self._lookup, rebind=_rebind)
 
-        ws.runtime.register_command("ws-lib", command(ws, _Rows(self)), rebind=_rebind)
+        live = ws.store is self._store and not ws.frozen
+        if live and ws.session == self._viewer:
+            ws.inbox()._opening_events = lambda: self._opening(ws)
+        caller = getattr(ws, "_schedule_home", ws.session)
+        allowed = live and caller == self._viewer
+        ws.runtime.register_command(
+            "ws-lib",
+            command(ws, _Rows(self), self if allowed else None),
+            rebind=_rebind,
+        )
 
     def _search(self, query: str) -> list[str]:
         docs = {k: _terms(k + " " + r.about) for k, r in self._contributions.items()}

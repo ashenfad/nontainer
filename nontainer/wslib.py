@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import keyword
 import posixpath
@@ -12,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 from termish import CommandResult
 
-from .commons import _Contribution, _revision
+from .commons import _NAME, Commons, _Contribution, _revision
 from .commons_metadata import Metadata, read_metadata, version_tuple
 from .executor import flatten_grants
 
@@ -314,12 +315,81 @@ def _run(
     return message + "\n" + (warning or f"Python: import {package}")
 
 
+def notices(
+    pins: dict[str, dict[str, str]], rows: dict[str, _Contribution]
+) -> dict[str, tuple[str, str]]:
+    events = {}
+    for package, pin in sorted(pins.items()):
+        row = rows.get(pin["source"])
+        if row is None or pin["revision"] == row.revision:
+            continue
+        candidate = _metadata(posixpath.basename(row.path), row)
+        status = _status(pin, candidate)
+        detail = candidate.summary
+        if "CHANGELOG.md" in row.files:
+            detail = (
+                " ".join(
+                    row.files["CHANGELOG.md"][:1024].decode(errors="replace").split()
+                )[:360]
+                or detail
+            )
+        identity = [package, row.source, pin["revision"], row.revision]
+        key = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+        events[key] = (
+            f"ws-lib {row.source}",
+            f"{package} {status}: {pin.get('version', '-')}@{pin['revision'][:12]} -> "
+            f"{candidate.version or '-'}@{row.revision[:12]}. Installed files unchanged. "
+            f"Check with ws-lib outdated.\nProvider description: {detail}",
+        )
+    return events
+
+
+def _consumers(view: Commons, args: list[str]) -> str:
+    if (
+        len(args) not in (2, 3)
+        or (len(args) == 3 and args[2] not in ("--json", "--jsonl"))
+        or not _NAME.fullmatch(args[1])
+    ):
+        raise ValueError("ws-lib consumers NAME [--json | --jsonl]")
+    source = f"{view._viewer}:shared/{args[1]}"
+    found = []
+    for sid, data in view._pins_of_peers():
+        try:
+            pins = _pins(data)
+        except (ValueError, RecursionError):
+            continue
+        for name, pin in sorted(pins.items()):
+            if pin["source"] == source:
+                found.append(
+                    dict(
+                        session=sid,
+                        package=name,
+                        source=source,
+                        revision=pin["revision"],
+                        version=pin.get("version"),
+                    )
+                )
+    if args[2:] == ["--json"]:
+        return json.dumps(found)
+    if args[2:] == ["--jsonl"]:
+        return "\n".join(map(json.dumps, found))
+    return "\n".join(
+        f"{r['session']} {r['package']} {r['revision'][:12]}" for r in found
+    )
+
+
 def command(
-    ws: Workspace, rows: Mapping[str, _Contribution]
+    ws: Workspace, rows: Mapping[str, _Contribution], consumers: Commons | None = None
 ) -> Callable[[Any], CommandResult | None]:
     def run(ctx: Any) -> CommandResult | None:
         try:
-            text = _run(ws, ctx.fs, rows, list(ctx.args))
+            args = list(ctx.args)
+            if consumers is not None and args[:1] == ["consumers"]:
+                text = _consumers(consumers, args)
+            else:
+                text = _run(ws, ctx.fs, rows, args)
+                if consumers is not None and args in ([], ["help"], ["--help"]):
+                    text += "\nws-lib consumers NAME [--json | --jsonl] lists visible pins of your shared/NAME"
         except (OSError, ValueError, RecursionError) as exc:
             return CommandResult(exit_code=1, stderr=str(exc))
         if text:
