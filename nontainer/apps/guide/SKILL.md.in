@@ -15,7 +15,7 @@ relative to this skill.
 - For a page, check real data and an interaction with `test_app`.
 - Test handlers with `ws-pytest -v` and JavaScript modules with `ws-vitest`.
 - Check what a handler writes before running it. Host objects can change
-  live data even in preview. Use an isolated test binding for writes.
+  live data even in preview. {test_selection}
 {schedule}
 {essentials}
 
@@ -51,7 +51,7 @@ example and its tests to the user's data.
 
 ## Verify and report
 
-- Try one endpoint with `ws-curl "$APP_ORIGIN/api/items"`, substituting your
+- Try one endpoint with `ws-curl{curl_env} "$APP_ORIGIN/api/items"`, substituting your
   route. Read the traceback on stderr for a 500.
 - See `references/testing.md` for test bindings and examples, and
   `references/debugging.md` for page and request failures.

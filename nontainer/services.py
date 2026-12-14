@@ -17,7 +17,7 @@ from .protocol import SESSION_ID_RE
 
 if TYPE_CHECKING:
     from .commons import Commons, _Contribution
-    from .workspace import Workspace
+    from .workspace import PythonConfig, Workspace
 
 BINDINGS_FILE = "ws-services.toml"
 _MAX_BINDINGS = 1024 * 1024
@@ -241,3 +241,12 @@ def resolve_binding(
             raise PermissionError("Service route unavailable")
         bindings = _load(fs, posixpath.join(view._root, BINDINGS_FILE))
         yield ServiceTarget(row.session, row.commit, bindings)
+
+
+def open_service_workspace(
+    view: Commons, session: str, commit: str, python: PythonConfig
+) -> Workspace:
+    """Open a provider at the retained revision under its Commons tree root."""
+    return view._store.resolve(
+        f"{session}@{commit}", root=view._root, python=python, cache=False
+    )

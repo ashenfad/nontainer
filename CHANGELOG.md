@@ -10,7 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - [Execution environments](docs/apps.md#execution-environments) let hosts
-  isolate draft tests and share test resources across requests.
+  isolate draft tests and simulate scheduled app routes with `ws-app-cron`.
+  Use [with_services](docs/commons.md#calling-services) for bounded calls
+  across same-user workspaces with a shared environment.
 
 - [Commons service offers and bindings](docs/commons.md#service-offers-and-bindings)
   use the same audience as other contributions. Authors can check public

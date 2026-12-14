@@ -94,8 +94,8 @@ runs build code or consults a package index.
 A service offers specific public app routes to sessions in the same
 user's Commons. Every visible peer can bind all offered routes, including
 writes. Choose the audience when creating the Commons view. Use stable
-session IDs and avoid recycling them. This stage covers discovery,
-bindings and resolution. It does not install a service client in Python.
+session IDs and avoid recycling them. Register the view for discovery and bindings.
+Enable calls with `nontainer.apps.with_services` as shown below.
 
 In `calendar`, explain the data, request and result shapes, and side
 effects in `shared/agenda/ABOUT.md`. Add `shared/agenda/service.toml`.
@@ -171,6 +171,57 @@ per binding with the session ID, local name, source and saved routes.
 A binding records a dependency, regardless of usage. A malformed peer
 manifest produces partial results on stdout and a nonzero exit with a
 diagnostic on stderr. Delegates cannot look up their parent's consumers.
+
+### Calling services
+
+The host supplies complete environment factories for each target. The
+same alias works in terminal Python, inline Python and app handlers.
+
+```python
+from contextlib import closing
+
+from nontainer import PythonConfig
+from nontainer.apps import AppsConfig, enable_apps, with_services
+from nontainer.commons import Commons
+
+# store, peers, live and trial belong to the host. See the factory
+# examples in the apps guide.
+view = Commons(store, viewer="planner", sessions=peers)
+profile = PythonConfig(isolation="process", environments={"live": live, "test": trial})
+with closing(view), store.open(
+    "planner", mounts=view.mounts, python=with_services(profile, view)
+) as ws:
+    view.register(ws)
+    runtime = enable_apps(ws, AppsConfig(test_environment="test"))
+    # Keep the view open for the workspace and any borrowed runtimes.
+```
+
+After binding `meetings`, the consumer can call the provider.
+
+```python
+from host import services
+
+events = services.get("meetings", "/api/events", {"day": "2030-01-02"})
+services.post("meetings", "/api/events", {"title": "Lunch"})
+```
+
+The provider runs its current committed app in a fresh frozen process
+workspace. The default uses the same environment factories with a fresh
+module profile. Pass `provider=...` to `with_services` to select a separate
+process profile with its own factories. Use the provider's resources,
+including its database. Never return the caller's private capabilities
+from a provider factory. Keep cross-user deployments separate.
+
+A provider can use its own committed bindings. Each top-level service
+call shares one deadline (default five seconds), depth limit (four hops)
+and total budget (32 calls) with descendants. Saturation fails promptly.
+The default pool admits 16 active provider workers across clients. Override
+these with `timeout`, `max_depth`, `max_calls` and a shared `slots` semaphore.
+Bound synchronous host I/O separately. A failed read leaves the answer
+unknown. After a timed-out write, reconcile with the provider before
+retrying. Effects already committed by another service survive.
+
+See [app environments](apps.md#execution-environments) for shared tests.
 
 ## Browser libraries
 
