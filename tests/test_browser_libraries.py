@@ -218,3 +218,24 @@ def test_browser_upgrade_cannot_introduce_an_unimportable_python_package():
             assert "Python package" in ws.terminal("ws-lib update shift-grid").stderr
             assert ws.files.read("ws-libs.toml") == before
             assert not ws.files.exists("vendor/shift-grid/__init__.py")
+
+
+def test_unit_import_resolves_host_module_dependencies(chromium_available):
+    config = AppsConfig(
+        browser_libraries=BrowserLibraries({"ui": "./vendor/ui.js"}),
+        static_assets={
+            "vendor": {
+                "ui.js": b"export {count} from './parts/count.js'",
+                "parts/count.js": b"export const count = 3",
+            }
+        },
+    )
+    with Store(memory=True) as store, session(store, config=config) as (ws, _):
+        ws.files.write(
+            "tests/ui.test.js",
+            """import {test, expect} from 'vitest';
+            import {count} from 'ui';
+            test('relative host import', () => expect(count).toBe(3));""",
+        )
+        result = ws.terminal("ws-vitest")
+        assert result, result

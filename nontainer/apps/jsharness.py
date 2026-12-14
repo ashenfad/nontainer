@@ -415,6 +415,11 @@ def _serve(ws: Any, rel: str, name: str | None, misses: list[str]) -> Any:
     runtime = app_runtime(ws)
     libraries = runtime.config.browser_libraries if runtime else None
     imports = import_map(ws, libraries) if libraries else {}
+    # An entry may import siblings or chunks absent from the import map.
+    # Use the runtime's normalized host prefixes, never arbitrary app paths.
+    static_roots = (
+        tuple(prefix + "/" for prefix in runtime._assets) if libraries else ()
+    )
 
     def serve(method: str, url: str, body: bytes, headers: Any) -> WireResponse:
         # Percent-DECODED before anything looks it up: a space, a `#`
@@ -435,7 +440,8 @@ def _serve(ws: Any, rel: str, name: str | None, misses: list[str]) -> Any:
         if rest == "api" or rest.startswith("api/"):
             return WireResponse(404, _HERMETIC_BODY, "application/json")
         if libraries and (
-            rest.startswith("_libs/") or "./" + rest in libraries.imports.values()
+            rest.startswith(("_libs/", *static_roots))
+            or "./" + rest in libraries.imports.values()
         ):
             # The caller holds ws.lock across this drive. Only static dispatch
             # is allowed, never a handler or a second acquisition of that lock.
