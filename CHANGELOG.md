@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.28.1 - 2026-12-14
+
+### Fixed
+
+- Hosts without a scheduler can pass `schedules=False` to `WorkspaceTools`
+  or `Toolset` to omit `ws-at`, `ws-cron`, `ws-wake` and their terminal
+  guidance. Scheduling remains enabled by default. [#482](https://github.com/ashenfad/nontainer/issues/482)
+
 ## 0.28.0 - 2026-12-14
 
 ### Added
