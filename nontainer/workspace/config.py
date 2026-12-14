@@ -10,8 +10,9 @@ from pathlib import Path
 from types import MappingProxyType, ModuleType
 from typing import TYPE_CHECKING, Any, Literal
 
+from ..environments import EnvironmentContext, _Selection
+
 if TYPE_CHECKING:
-    from ..environments import EnvironmentContext, _Selection
     from ..protocol import Executor, ViewSpec
     from .core import Workspace
 
