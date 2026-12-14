@@ -470,7 +470,9 @@ Consumers:
 1. **`ws-curl` terminal builtin** (ships with `[apps]`; `enable_apps(ws,
    config)` registers it, whether or not an app tree exists yet): `ws-curl [-X POST] [-d body]
    $APP_ORIGIN/api/scores?limit=3` → dispatch → response rendered to the pipeline.
-   The agent's fast inner loop; no browser, no server.
+   Use `ws-curl --help` for options. `ws-curl --json @event.json
+   $APP_ORIGIN/api/events` posts the workspace file as JSON (up to 1 MiB).
+   Relative paths start at the shell's working directory.
 2. **`test_app`** (headless verify): Playwright intercepts ALL requests
    from a fresh browser context via `page.route` — static paths served
    from the workspace fs, `/api/*` through dispatch, external scripts

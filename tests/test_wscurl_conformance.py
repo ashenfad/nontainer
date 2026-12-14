@@ -224,3 +224,36 @@ def test_errors_read_identically(aws):
     r = aws.terminal("ws-curl -f $APP_ORIGIN/api/absent")
     assert r.exit_code == 22
     assert said(r, "HTTP 404")
+
+
+def test_help_without_url(aws):
+    r = aws.terminal("ws-curl --help")
+    assert r.exit_code == 0
+    assert "Usage: ws-curl" in r.stdout and "--json @file" in r.stdout
+
+
+@pytest.mark.parametrize("path", ["@body.json", '@"$PWD/body.json"'])
+def test_json_file(aws, path):
+    r = aws.terminal(
+        """cd app
+echo '{"msg":"fresh"}' > body.json
+ws-curl --json """
+        + path
+        + " $APP_ORIGIN/api/echo"
+    )
+    assert r.exit_code == 0, r.stderr
+    assert json.loads(r.stdout) == {"got": "fresh"}
+
+
+def test_json_file_errors(aws, monkeypatch):
+    import nontainer.apps.wscurl as wscurl
+
+    monkeypatch.setattr(wscurl, "_JSON_FILE_LIMIT", 4)
+    for path, message in [
+        ("missing", "cannot read"),
+        ("../outside", "workspace file"),
+        ("app/api/echo.py", "exceeds"),
+    ]:
+        r = aws.terminal(f"ws-curl --json @{path} $APP_ORIGIN/api/echo")
+        assert r.exit_code != 0
+        assert message in r.stderr + r.stdout
