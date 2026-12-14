@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 0.26.0 - 2026-12-13
 
 ### Added
 
@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Require Sandtrap 0.7.0 for ordered virtual import roots.
+- The scheduling guide directs agents to the mounted app guide for
+  published jobs when the host provides one.
 
 ## 0.25.0 - 2026-12-13
 
