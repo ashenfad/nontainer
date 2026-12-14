@@ -3,7 +3,7 @@ boundary, and what to do with an answer too big for the guest frame.
 
 The relay itself is generic (:mod:`nontainer.wsverb`); what is
 ws-curl's own is that its bare arguments are URLs rather than paths,
-that only ``-o`` names a file, and that a response body can be larger
+that ``-o`` and ``--json @file`` name files, and that a response body can be larger
 than a guest round trip holds.
 
 Core, like the relay it configures: this is read on the way home from
@@ -101,12 +101,25 @@ def _over_budget(
 
 
 #: The ferry spec: bare arguments are URLs (mapping them would corrupt
-#: requests into file lookups), and the only filesystem path in the
-#: surface is the ``-o``/``--output`` value.
+#: requests into file lookups), and only file arguments are mapped.
 FERRY = FerrySpec(
     verb="ws-curl",
     map_bare_paths=False,
     path_flags=("-o", "--output"),
+    at_path_flags=("--json",),
+    opaque_flags=(
+        "-X",
+        "-d",
+        "--data",
+        "--data-raw",
+        "--data-binary",
+        "-A",
+        "--user-agent",
+        "-H",
+        "--bind",
+        "-w",
+        "--write-out",
+    ),
     budget=_budget,
     over_budget=_over_budget,
 )

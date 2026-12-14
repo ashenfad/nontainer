@@ -58,6 +58,26 @@ _REFUSED_VALUED = {
     "--retry",
 }
 
+_JSON_FILE_LIMIT = 1024 * 1024
+
+_HELP = """Usage: ws-curl [options] $APP_ORIGIN/path
+Dispatch directly to the workspace app without a network connection.
+
+  -X METHOD         Override GET (POST with a request body)
+  -d, --data BODY   Send literal data
+  --json JSON       Send JSON with JSON content-type and accept headers
+  --json @file      Read up to 1 MiB from a workspace file relative to cwd
+  -H 'Name: value'  Set a request header (repeatable)
+  -A USER_AGENT     Set the user agent
+  -i, --include     Include response status and headers
+  -o, --output FILE Save the response body in the workspace
+  -w, --write-out F Print a format with %{http_code} or %{size_download}
+  -f, --fail        Exit 22 on HTTP errors
+  -L, --location    Follow up to five redirects within the app
+  --bind NAME=OTHER Substitute a binding for this request (repeatable)
+  -h, --help        Show this help
+"""
+
 _SUPPORTED = (
     "supported: -X -d/--data --json -H -A -i -o -w -f -L --bind NAME=OTHER "
     "(plus silent "
@@ -117,6 +137,7 @@ def make_curl_command(runtime: "AppRuntime") -> Any:
 
         method = None
         body = b""
+        json_body = False
         headers: dict[str, str] = {}
         url = None
         include_headers = False
@@ -130,6 +151,9 @@ def make_curl_command(runtime: "AppRuntime") -> Any:
         i = 0
         while i < len(args):
             a = args[i]
+            if a in ("-h", "--help"):
+                ctx.stdout.write(_HELP)
+                return None
             if a == "-X" and i + 1 < len(args):
                 method = args[i + 1]
                 i += 2
@@ -141,7 +165,30 @@ def make_curl_command(runtime: "AppRuntime") -> Any:
                 body = body + b"&" + chunk if body else chunk
                 i += 2
             elif a == "--json" and i + 1 < len(args):
-                body = args[i + 1].encode()
+                json_body = True
+                value = args[i + 1]
+                if value.startswith("@"):
+                    ws = runtime.workspace
+                    path = abspath(ctx.fs.getcwd(), value[1:])
+                    if value in ("@", "@-") or not path.startswith(
+                        ws.root.rstrip("/") + "/"
+                    ):
+                        return CommandResult(
+                            exit_code=2,
+                            stderr="ws-curl: --json @file requires a workspace file\n",
+                        )
+                    try:
+                        body = ws.files.read(path, size=_JSON_FILE_LIMIT + 1)
+                    except (OSError, ValueError):
+                        return CommandResult(
+                            exit_code=26, stderr=f"ws-curl: cannot read {value[1:]!r}\n"
+                        )
+                    if len(body) > _JSON_FILE_LIMIT:
+                        return CommandResult(
+                            exit_code=26, stderr="ws-curl: --json file exceeds 1 MiB\n"
+                        )
+                else:
+                    body = value.encode()
                 headers["content-type"] = "application/json"
                 headers.setdefault("accept", "application/json")
                 i += 2
@@ -258,7 +305,7 @@ def make_curl_command(runtime: "AppRuntime") -> Any:
             notes.append(f"ws-curl: handlers read {swaps}")
         explicit_method = method is not None
         if method is None:
-            method = "POST" if body else "GET"
+            method = "POST" if body or json_body else "GET"
 
         hops = 0
         while True:

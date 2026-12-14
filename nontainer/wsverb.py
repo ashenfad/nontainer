@@ -73,6 +73,9 @@ class FerrySpec:
     """Flags whose VALUE is free text that must cross verbatim
     (``-m MESSAGE``): rewriting it would corrupt the argument."""
 
+    at_path_flags: tuple[str, ...] = ()
+    """Flags accepting either literal text or an @file path."""
+
     stdin: bool = False
     """Whether a '-' argument requests piped input from the guest."""
 
@@ -322,10 +325,15 @@ def map_argv(mapper: Any, argv: list[str], spec: FerrySpec) -> list[str]:
         if pending == "path":
             word = mapper(word) or word
             pending = ""
+        elif pending == "at_path" and word.startswith("@"):
+            word = "@" + (mapper(word[1:]) or word[1:])
+            pending = ""
         elif pending:
             pending = ""
         elif word in spec.path_flags:
             pending = "path"
+        elif word in spec.at_path_flags:
+            pending = "at_path"
         elif word in spec.opaque_flags:
             pending = "opaque"
         elif spec.map_bare_paths and word.startswith("/"):
