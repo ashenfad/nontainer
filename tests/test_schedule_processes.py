@@ -3,9 +3,10 @@
 import json
 import multiprocessing
 import time
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import Future, ProcessPoolExecutor
 from contextlib import closing, contextmanager
 from dataclasses import asdict
+from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
@@ -15,6 +16,7 @@ from nontainer.adapters.tools import Toolset
 from nontainer.schedule_fires import run_fire
 from nontainer.schedule_registry import ScheduleRegistry
 from nontainer.schedule_tests import ScheduleTest
+from nontainer.scheduler import ScheduleOccurrence, Scheduler
 
 
 @contextmanager
@@ -148,3 +150,80 @@ def test_worker_sees_pending_files_and_cache_and_discards_effects(
         assert "no fires" in ws.terminal("ws-cron log report").stdout
         with pytest.raises(WorkspaceError, match="expired"):
             requests[0].run(ws)
+
+
+def _occurrence_worker(connection, payload):
+    occurrence = ScheduleOccurrence(**json.loads(payload))
+    with _open_store(*connection) as store:
+
+        def open_existing(session, fire):
+            return store.open(session, create=False, root=occurrence.root)
+
+        return occurrence.run(
+            store,
+            registry=ScheduleRegistry(store),
+            open=open_existing,
+            now=occurrence.due + 1,
+        )
+
+
+def test_lost_worker_reply_recovers_wake_without_repeating_command(
+    tmp_path, store_postgres_dsn
+):
+    due = int(time.time() // 3600) * 3600
+    since = datetime.fromtimestamp(due - 3600, UTC).isoformat()
+    connection = (tmp_path / "shared", store_postgres_dsn, f"t_{uuid4().hex}")
+    with _open_store(*connection) as store:
+        with store.open("staffing", root="/shop") as ws:
+            ws.files.write(
+                "cron/report.cron",
+                f"# home=staffing since={since}\n"
+                "@hourly echo once >> tally && ws-wake 'report ready'\n",
+            )
+        requests = []
+        wakes = []
+        outcomes = []
+
+        def submit(job):
+            reply = Future()
+            requests.append((json.dumps(asdict(job)), reply))
+            return reply
+
+        clock = Scheduler(
+            store,
+            ["staffing"],
+            root="/shop",
+            submit=submit,
+            on_wake=wakes.append,
+            on_result=lambda session, result: outcomes.append((session, result.state)),
+        )
+        try:
+            clock.tick(now=due - 1)
+            clock.tick(now=due)
+            ((payload, reply),) = requests
+            with ProcessPoolExecutor(
+                max_workers=1, mp_context=multiprocessing.get_context("spawn")
+            ) as pool:
+                result = pool.submit(_occurrence_worker, connection, payload).result(
+                    timeout=30
+                )
+                assert result.state == "ok", result
+                assert result.wake
+                # Execution completed but the transport lost its first response.
+                reply.set_exception(TimeoutError("worker reply lost"))
+                clock.tick(now=due + 2)
+                # A queue may also redeliver the exact payload independently.
+                again = pool.submit(_occurrence_worker, connection, payload).result(
+                    timeout=30
+                )
+                assert again.state == "duplicate"
+                clock.tick(now=due + 3)
+            assert requests == [(payload, reply)]
+            assert outcomes == [("staffing", "ok")]
+            assert wakes == ["staffing"]
+            assert len(clock.registry.fires("staffing", "report")) == 1
+            assert len(store.inbox("staffing", root="/shop").pending()) == 1
+            with store.open("staffing", create=False, root="/shop") as ws:
+                assert ws.files.read("tally") == b"once\n"
+        finally:
+            clock.close()
