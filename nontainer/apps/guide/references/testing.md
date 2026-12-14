@@ -7,6 +7,7 @@ For the example in `handlers.md`:
 ```python
 from host import call
 
+
 def test_limit():
     response = call("items", params={"limit": "1"})
     assert response.status == 200
