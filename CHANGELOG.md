@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+
+- Commons can install browser and mixed Python/JavaScript contributions
+  with one pin. Opt into browser imports in apps and tests with
+  `BrowserLibraries`. Use `browser_paths` to freeze exports on publication.
+  `ws-lib check` inspects a local package. Hosts with a Sucrase bundle can
+  enable offline JSX and TypeScript authoring via `ws-lib build`.
+
 ## 0.27.0 - 2026-12-13
 
 ### Added

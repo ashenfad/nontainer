@@ -181,3 +181,37 @@ def test_no_mounted_files(tmp_path):
         rt = enable_apps(ws, APP)
         assert get(rt, "chart/index.js").status == 404
         assert browser_paths(ws, LIBS) == ("app/",)
+
+
+@pytest.mark.parametrize("name", ["shift-grid", "shift.grid"])
+def test_browser_names_round_trip_through_pins(name):
+    with Store(memory=True) as store:
+        with session(store, "owner") as (author, _):
+            author.files.write(f"shared/{name}/dist/index.js", "export const n=1")
+            author.files.write(f"shared/{name}/ABOUT.md", "grid")
+            assert "No install" in author.terminal(f"ws-lib install {name}").stderr
+            author.commit()
+        with session(store) as (ws, rt):
+            assert ws.terminal(f"ws-lib install {name}")
+            assert list(
+                tomllib.loads(ws.files.read("ws-libs.toml").decode())["libraries"]
+            ) == [name]
+            assert get(rt, f"{name}/index.js").status == 200
+            assert ws.terminal(f"ws-lib update {name}")
+            assert ws.terminal(f"ws-lib remove {name}")
+
+
+def test_browser_upgrade_cannot_introduce_an_unimportable_python_package():
+    with Store(memory=True) as store:
+        with session(store, "owner") as (author, _):
+            author.files.write("shared/shift-grid/dist/index.js", "export const n=1")
+            author.files.write("shared/shift-grid/ABOUT.md", "grid")
+        with session(store) as (ws, _):
+            assert ws.terminal("ws-lib install shift-grid")
+            before = ws.files.read("ws-libs.toml")
+        with session(store, "owner") as (author, _):
+            author.files.write("shared/shift-grid/__init__.py", "")
+        with session(store) as (ws, _):
+            assert "Python package" in ws.terminal("ws-lib update shift-grid").stderr
+            assert ws.files.read("ws-libs.toml") == before
+            assert not ws.files.exists("vendor/shift-grid/__init__.py")

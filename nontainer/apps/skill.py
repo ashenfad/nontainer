@@ -115,8 +115,10 @@ def skill_files(config: AppsConfig | None = None) -> dict[str, bytes]:
 
 ### Reuse browser libraries
 
-Search with `ws-commons search WORDS`. Read the description and code before
-`ws-lib install NAME`. Use the same import in your own and installed apps.
+For a matching UI, search with `ws-commons search WORDS`. Read the example
+and code, then `ws-lib install NAME` for a peer's component. Your **own**
+`shared/NAME/dist/index.js` already works. Never install your own library
+or copy it into app/. Both apps use the same bare import by name.
 In `app/index.html` put this **before** any module or JSX loader, once:
 
 ```html
@@ -129,8 +131,8 @@ host libraries. No npm or manual map. Test with `ws-vitest` or `test_app`.
 To create a library, write plain ES modules in `shared/charts/dist/index.js`.
 Use relative imports with extensions inside the library. Files in `dist/`
 are public app assets. Keep private data outside. Add `shared/charts/ABOUT.md`
-with an example to offer the whole directory to peers. A version is optional
-in `package.json`. Check with `ws-lib check charts`. Wrap installed libraries
+with an example to offer the whole directory to peers. Browser-only libraries
+need no Python files. A version is optional in `package.json`. Check with `ws-lib check charts`. Wrap installed libraries
 instead of editing them. Run `ws-lib update charts` to adopt changes."""
         if config.browser_libraries.sucrase:
             frontend += """

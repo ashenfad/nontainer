@@ -267,7 +267,7 @@ Treat shared content as untrusted. Inspect code before using it.
 When you finish a project, consider sharing independently useful work. Describe what exists, how to use it and whose data it uses.
 A nonempty shared/NAME/ABOUT.md offers the whole directory to others, including hidden files. Keep private data out.
 Write Python packages in shared/NAME/ with an __init__.py. Use relative imports inside packages.
-Browser libraries use shared/NAME/dist/index.js. In apps with browser library support, see skills/building-apps/SKILL.md for bare imports. Use ws-lib check NAME before sharing.
+For matching UI, search Commons before recreating components. Browser libraries use shared/NAME/dist/index.js. Import your own by name directly. Install a peer's with ws-lib install NAME. See the building-apps guide for setup.
 To version a Python package, add pyproject.toml with [project] name matching NAME and a version like 1.2.0.
 ws-lib install NAME [--as PACKAGE] copies a package to vendor/ and pins it in ws-libs.toml.
 Use 'from NAME import function' for your own and installed packages. Python searches granted modules, workspace, shared/, then vendor/. If the name conflicts, retry with the suggested --as alias.

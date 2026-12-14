@@ -70,8 +70,8 @@ and their view as well.
 ### Capabilities and metadata
 
 `ABOUT.md` is sufficient to offer a note or dataset. Add `SKILL.md` for a
-skill or `__init__.py` for a Python package. A contribution
-can have both. Check `ws-commons info NAME --json` for capabilities, version,
+skill, `__init__.py` for Python, or `dist/index.js` for browser modules.
+A contribution can have all three. Check `ws-commons info NAME --json` for capabilities, version,
 declared requirements and any metadata error.
 
 An unversioned package needs no manifest. To version a Python package, add
@@ -88,6 +88,47 @@ version = "1.2.0"
 [The roadmap](roadmap/commons.md) shows source-qualified requirements.
 Discovery reports these for inspection. It never installs dependencies,
 runs build code or consults a package index.
+
+## Browser libraries
+
+Write the following in `shared/charts/dist/index.js`. The owner can use
+it immediately in a [configured app](apps.md#browser-libraries). Add a
+nonempty `shared/charts/ABOUT.md` to share the contribution with peers.
+
+```js
+export const label = n => n + " shifts";
+```
+
+A peer runs `ws-lib install charts`. Both apps put this in `app/index.html`.
+
+```html
+<p id="summary"></p>
+<script src="_libs/imports.js"></script>
+<script type="module">
+  import { label } from "charts";
+  document.querySelector("#summary").textContent = label(3);
+</script>
+```
+
+The browser package needs no Python files. Add an optional `package.json`
+beside `ABOUT.md` to declare a version.
+
+```json
+{"name":"charts","type":"module","version":"1.2.0"}
+```
+
+The entry point stays `dist/index.js`. No package scripts run and no npm
+dependencies are fetched. A mixed contribution has **one** installation,
+revision, update notice and consumer relationship. When both manifests
+give a version they must agree. Any change in the tree changes its revision.
+Use separate listings for independent releases.
+
+Browser-only names can contain hyphens or dots. For a Python or mixed
+package choose a Python identifier or install with `--as`. That alias
+applies to both languages. Use relative imports within the package and
+include extensions for JavaScript. `ws-lib check charts` checks local
+metadata and reports a missing description. Verify actual imports with
+`ws-vitest` and page behavior with `test_app`.
 
 ## Managed Python libraries
 
