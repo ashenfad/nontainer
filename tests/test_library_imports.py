@@ -14,7 +14,7 @@ CODE = "from streaks import bonus; print(bonus(3))"
 
 @contextmanager
 def workspace(store, session, *peers, root="/workspace"):
-    view = Commons(store, sessions=peers, viewer=session, libraries=True)
+    view = Commons(store, sessions=peers, viewer=session)
     with closing(view), store.open(session, mounts=view.mounts, root=root) as ws:
         view.register(ws)
         yield ws
