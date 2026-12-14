@@ -1,4 +1,4 @@
-"""Static contribution metadata. Neither authoring format runs build code."""
+"""Static contribution metadata. Read pyproject.toml without executing build code."""
 
 from __future__ import annotations
 
@@ -77,45 +77,28 @@ def _table(value: Any) -> dict[str, Any]:
 def _manifest(
     files: Mapping[str, bytes], name: str
 ) -> tuple[str | None, tuple[Requirement, ...]]:
-    if "commons.toml" in files:
-        if "pyproject.toml" in files:
-            raise ValueError("Choose one contribution manifest")
-        project = tomllib.loads(files["commons.toml"].decode())
-        if project.get("kind") != "python" or project.keys() - {
-            "name",
-            "kind",
-            "version",
-            "dependencies",
-        }:
-            raise ValueError("Unsupported commons.toml")
-        requirements = []
-        for package, item in _table(project.get("dependencies", {})).items():
-            if set(_table(item)) != {"source", "version"}:
-                raise ValueError("Expected source and version for dependency")
-            requirements.append(_requirement(package, item["source"], item["version"]))
-    elif "pyproject.toml" in files:
-        doc = tomllib.loads(files["pyproject.toml"].decode())
-        project = _table(doc.get("project", {}))
-        if not project:
-            return None, ()
-        if project.get("dynamic"):
-            raise ValueError("Dynamic metadata is unsupported")
-        config = _table(_table(doc.get("tool", {})).get("nontainer", {}))
-        sources = _table(config.get("sources", {}))
-        deps = project.get("dependencies", [])
-        if not isinstance(deps, list):
-            raise ValueError("Expected an array of dependencies")
-        requirements = []
-        for dep in deps:
-            if not isinstance(dep, str):
-                raise ValueError("Expected a dependency string")
-            package, _, spec = dep.partition(">")
-            package = package.strip()
-            requirements.append(_requirement(package, sources.get(package), ">" + spec))
-        if len(requirements) != len(sources):
-            raise ValueError("Expected one source per dependency")
-    else:
+    if "pyproject.toml" not in files:
         return None, ()
+    doc = tomllib.loads(files["pyproject.toml"].decode())
+    project = _table(doc.get("project", {}))
+    if not project:
+        return None, ()
+    if project.get("dynamic"):
+        raise ValueError("Dynamic metadata is unsupported")
+    config = _table(_table(doc.get("tool", {})).get("nontainer", {}))
+    sources = _table(config.get("sources", {}))
+    deps = project.get("dependencies", [])
+    if not isinstance(deps, list):
+        raise ValueError("Expected an array of dependencies")
+    requirements = []
+    for dep in deps:
+        if not isinstance(dep, str):
+            raise ValueError("Expected a dependency string")
+        package, _, spec = dep.partition(">")
+        package = package.strip()
+        requirements.append(_requirement(package, sources.get(package), ">" + spec))
+    if len(requirements) != len(sources):
+        raise ValueError("Expected one source per dependency")
     if project.get("name") != name:
         raise ValueError("Manifest name must match the original directory")
     version = project.get("version")

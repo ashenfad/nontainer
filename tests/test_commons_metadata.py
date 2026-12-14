@@ -10,13 +10,6 @@ from nontainer import Store
 from nontainer.commons import Commons
 from nontainer.commons_metadata import Requirement, read_metadata
 
-COMMONS = b"""name = "kit"
-kind = "python"
-version = "1.2.0"
-
-[dependencies]
-zones = {source = "calendar:shared/timezones", version = ">=1,<2"}
-"""
 PROJECT = b"""[project]
 name = "kit"
 version = "1.2.0"
@@ -37,27 +30,35 @@ def metadata(files):
     )
 
 
-def test_same_static_metadata_in_both_trials():
+def test_static_pyproject_metadata():
     files = {"SKILL.md": b"", "__init__.py": b"raise AssertionError"}
-    one = metadata({**files, "commons.toml": COMMONS})
-    two = metadata({**files, "pyproject.toml": PROJECT})
-    assert one == two
-    assert one.capabilities == ("python", "skill")
-    assert one.summary == "Availability finder"
-    assert one.version == "1.2.0"
-    assert one.requirements == (
+    result = metadata({**files, "pyproject.toml": PROJECT})
+    assert result.capabilities == ("python", "skill")
+    assert result.summary == "Availability finder"
+    assert result.version == "1.2.0"
+    assert result.requirements == (
         Requirement("zones", "calendar:shared/timezones", ">=1,<2"),
     )
-    assert one.revision is None and one.error is None
+    assert result.revision is None and result.error is None
+
+
+def test_only_pyproject_supplies_metadata():
+    other = {"commons.toml": b"invalid toml", "__init__.py": b""}
+    unversioned = metadata(other)
+    assert unversioned.capabilities == ("python",)
+    assert unversioned.version is None and unversioned.error is None
+    assert metadata({**other, "pyproject.toml": PROJECT}) == metadata(
+        {"__init__.py": b"", "pyproject.toml": PROJECT}
+    )
 
 
 @pytest.mark.parametrize(
     "files",
     [
-        {"commons.toml": COMMONS, "pyproject.toml": PROJECT},
-        {"commons.toml": COMMONS.replace(b"1.2.0", b"1.2")},
-        {"commons.toml": COMMONS.replace(b">=1,<2", b">=1")},
-        {"commons.toml": COMMONS.replace(b">=1,<2", b">=2.0,<2")},
+        {"pyproject.toml": PROJECT.replace(b'"kit"', b'"other"')},
+        {"pyproject.toml": PROJECT.replace(b"1.2.0", b"1.2")},
+        {"pyproject.toml": PROJECT.replace(b">=1, <2", b">=1")},
+        {"pyproject.toml": PROJECT.replace(b">=1, <2", b">=2.0,<2")},
         {"pyproject.toml": PROJECT.replace(b"calendar:shared", b"../private")},
         {"pyproject.toml": b'[project]\nname="kit"\ndynamic=["dependencies"]'},
         {"pyproject.toml": b"\xff"},
@@ -80,8 +81,8 @@ def publish(store, version=None, *, session="owner", about="Kit"):
         ws.files.write("shared/kit/__init__.py", "value = 1")
         if version:
             ws.files.write(
-                "shared/kit/commons.toml",
-                f'name="kit"\nkind="python"\nversion="{version}"',
+                "shared/kit/pyproject.toml",
+                f'[project]\nname="kit"\nversion="{version}"',
             )
         return ws.commit()
 
@@ -97,7 +98,7 @@ def consumer(store, *sessions):
 def test_local_name_requires_explicit_alias_and_notes_stay_discoverable(store):
     publish(store)
     with store.open("owner") as ws:
-        ws.files.write("shared/notes/ABOUT.md", "How to use commons.toml")
+        ws.files.write("shared/notes/ABOUT.md", "How to use the commons")
     with consumer(store, "owner") as ws:
         ws.files.write("shared/kit/__init__.py", "local = True")
         assert "notes" in ws.terminal("ws-commons search commons").stdout

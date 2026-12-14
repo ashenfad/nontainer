@@ -65,9 +65,10 @@ skill or `__init__.py` for a Python package. A contribution
 can have both. Check `ws-commons info NAME --json` for capabilities, version,
 declared requirements and any metadata error.
 
-An unversioned package needs no manifest. We are trialing two static
-formats for versioned packages. Use at most one, with a name matching the
-original directory. Here is a minimal `shared/streaks/pyproject.toml` file.
+An unversioned package needs no manifest. To version a Python package, add
+a `pyproject.toml` with a static `[project]` table. Match the original
+directory name and use a three-component version. For example, save the
+following file as `shared/streaks/pyproject.toml`.
 
 ```toml
 [project]
@@ -75,17 +76,9 @@ name = "streaks"
 version = "1.2.0"
 ```
 
-The equivalent `shared/streaks/commons.toml` uses three top-level fields.
-
-```toml
-name = "streaks"
-kind = "python"
-version = "1.2.0"
-```
-
 [The roadmap](roadmap/commons.md) shows source-qualified requirements.
-These are visible for inspection. Discovery never installs dependencies. Neither format
-executes build code or consults a package index.
+Discovery reports these for inspection. It never installs dependencies,
+runs build code or consults a package index.
 
 ## Managed Python libraries
 
