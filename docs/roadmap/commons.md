@@ -29,7 +29,7 @@ from slots import find_slots
 The provider edits one implementation. Consumers keep working offline
 even after the provider vanishes. Only explicit adoption or update
 changes the consumer's code. A published app must carry a self-contained
-copy of the libraries it needs. The [services proposal](services.md)
+copy of every installed library. The [services proposal](services.md)
 describes how it could also retain selected bindings to live data.
 
 ### Decisions to preserve
@@ -76,8 +76,12 @@ a deterministic order and an explicit alias for conflicts. A top-level
 package must own its children even when another provider has the same name.
 Never import directly from peers' mutable heads.
 
-Python libraries use an optional `pyproject.toml`. Other runtimes can
-adopt their own native manifests. A package can declare a dependency
+Install each contribution as a unit. Python and browser entry points
+share a pin and a local name. Optional versions in `pyproject.toml` and
+`package.json` must agree. A live service from the same provider needs
+a [separate binding](services.md#one-installation-per-contribution).
+
+A Python package can declare a dependency
 with a bounded range and identify its source by session and path.
 
 ```toml
@@ -103,7 +107,7 @@ Checking for updates never changes the installation.
 | Track | Deliverable | Evidence before adoption |
 | --- | --- | --- |
 | A2 | Per-head metadata cache with visibility checked for each viewer | Compare cold and warm opens, listing, search, one file and install at 10, 100 and 1,000 sessions. Vary files, bytes and concurrent viewers independently. Measure KV reads, bytes, retained memory and latency. An unused mount must read zero contribution contents. |
-| B2 | Include only selected dependencies and their closure in app snapshots | Replay the same handler in development and after publishing, editing and deleting the provider. Exclude unrelated contributions. The SDK already accepts explicit publication paths. |
+| B2 | Capture all installed libraries and explicitly selected service bindings in app snapshots | Replay the same handler in development and after publishing, editing and deleting the provider. Retain unused pins. Expose only eligible browser assets from libraries. Verify a mixed pin contributes one library dependency. |
 | C2 | Flat transitive installs with one source and version per import name | Validate the complete graph before writing. Test diamonds, cycles, conflicting versions, missing sources, changed aliases, interrupted updates and local edits. Leave the previous tree and pins intact on failure. No external package lookup or build scripts. |
 
 Run the frozen discovery and vendoring regressions before comparing

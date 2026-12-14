@@ -33,10 +33,30 @@ routes = ["GET /api/records", "GET /api/coverage"]
 the returned fields and an example. The whole contribution directory is
 visible to eligible peers. Keep the database, credentials and real records
 outside it. One listing can offer a service, a Python client and a
-browser component. Each has its own declaration and validation. A
-browser package would use `package.json` without requiring Python files.
-Installing either library and binding the service are independent
-decisions. A chart only needs data passed to it by the dashboard.
+browser component. The service has its own declaration and authorization.
+The dashboard can use the grid with data it already has, bind the service
+without installing any code, or do both.
+
+### One installation per contribution
+
+In the [browser library implementation](https://github.com/ashenfad/nontainer/pull/478),
+`shared/staffing/__init__.py` supplies a Python client and
+`shared/staffing/dist/index.js` supplies a browser module. Either entry
+can stand alone. A peer runs `ws-lib install staffing` once. The installed
+tree in `vendor/staffing/` has one local name, source, content revision,
+optional version and update notice. An alias applies to both imports.
+Python needs a valid identifier. Browser-only names may contain hyphens.
+Optional versions in `pyproject.toml` and `package.json` must agree.
+
+The owner imports its own code from `shared/`. The peer imports its
+pinned copy. With browser libraries enabled, both pages load
+`_libs/imports.js` before modules and import from `"staffing"`.
+Building TSX changes the browser artifact inside that contribution.
+Updating or removing a pin acts on the entire installation. Use separate
+listings if clients and components need independent release schedules.
+A copied `service.toml` never creates a binding or grants access.
+
+### Binding the service
 
 The owner runs `ws-service check staffing` and commits the offer. The
 dashboard author discovers the contributions, chooses local names and
@@ -268,27 +288,26 @@ both filters gives the visible collection.
 Use the same rows for a session inspector, a collection-wide graph and
 reverse lookups. Key consumers by kind and ID plus immutable version for
 publications. Key providers by source. Keep consumer kind separate from
-dependency kind. Within one consumer, identify a declaration by dependency
-kind, library runtime if applicable, and local name.
+dependency kind. Within one consumer, the key is **dependency kind and
+local name**. A dashboard that installs the mixed contribution above
+and binds its live service has two dependencies on that provider.
 
-| Dependency | Runtime | Local name | Source | Details |
-| --- | --- | --- | --- | --- |
-| library | `python` | `staffing` | `project-37:shared/staffing` | Pinned revision and optional Python package version |
-| library | `browser` | `staffing` | `project-37:shared/staffing` | Independently pinned revision and optional browser package version |
-| service | — | `shifts` | `project-37:shared/staffing` | Bound GET routes |
+| Dependency | Local name | Source | Details |
+| --- | --- | --- | --- |
+| library | `staffing` | `project-37:shared/staffing` | One pinned revision and optional version, with Python and browser entry points |
+| service | `shifts` | `project-37:shared/staffing` | Bound GET routes |
 
-These are three edges even if the revisions coincide. Removing either
-package leaves the others intact. A TypeScript source compiled to an ES
-module still targets the browser. Do not create another dependency for
-the source language. The browser row illustrates a separate implementation
-track. S4 can test it with a fixture before that installer exists.
+The service could also be called `staffing`. It would still be a separate
+edge. Removing the library leaves the binding intact. Removing the
+binding leaves both imports available. Count every installed pin, even
+when unused. An author's own files in `shared/` create no self-dependency.
 
-Read existing `ws-libs.toml` pins as Python without rewriting them.
-Let each runtime supply normalized library records. Combine them with
-`ws-services.toml` and selected publication dependencies. Filter
-`ws-service consumers` to service edges and `ws-lib consumers` to library
-edges, distinguishing their runtimes. Never execute code, scan traces or
-infer imports. Only expose an edge when the viewer may see both ends.
+Read existing `ws-libs.toml` pins unchanged. Capabilities are optional
+descriptions of the pinned bytes. Never split an edge by runtime or
+infer a historical package's contents from today's provider. Combine
+pins with `ws-services.toml` bindings and retained publication records.
+Filter `ws-service consumers` to service edges and `ws-lib consumers` to
+library edges. Never execute code, scan traces or infer imports. Only expose an edge when the viewer may see both ends.
 No reverse registry, background indexing or graph-wide scan on an
 ordinary workspace open.
 
@@ -296,18 +315,24 @@ ordinary workspace open.
 
 A session can offer a service without publishing its app. The first
 publication milestone supports **published consumers of session services**.
-Keep the default `Store.publish` selection unchanged. Give the embedder a
-helper to select local service names and already installed libraries from
-one clean consumer commit. Validate the selection before publishing.
+Keep the default `Store.publish` selection unchanged. An opt-in helper
+captures **every installed library** and **only explicitly selected
+service bindings** from one clean consumer commit. Validate the pins,
+installed bytes and selected names before publishing. No import scan or
+second app dependency manifest is needed.
 
-- Select libraries by runtime and local name. Include only the files
-  needed for that runtime and the corresponding pins. A browser export
-  must never expose the whole mixed contribution, Python files or
-  manifests. Store a versioned, filtered dependency description in
-  immutable `Version.info` alongside the app snapshot. Keep private
-  identifiers in host-controlled metadata
-  inaccessible to public visitors. Never ship the whole workspace lockfile
-  by accident. No new credentials or copies of provider data travel.
+- Freeze installed libraries even if the app never imports them. Keep
+  Python files and package resources available to the backend. For the
+  browser, serve only eligible public assets under `dist/` from installed
+  and locally authored browser libraries. A local export can ship without
+  an `ABOUT.md`. Never expose the entire mixed tree, Python source, pins
+  or service declarations through browser URLs.
+- Store a versioned description of the pins and selected service bindings
+  in immutable `Version.info` under host control. Keep private identifiers
+  out of visitor responses. Never publish a workspace lockfile as a public
+  asset. No credentials or copies of provider data travel with a binding.
+  The `browser_paths` helper in [#478](https://github.com/ashenfad/nontainer/pull/478) handles browser asset selection.
+  Backend packaging and dependency records are part of this milestone.
 - Recheck access for the deployment's own identity and audience. By default
   a public link gets no access to its author's personal services. Refuse
   selections the host cannot authorize. Recheck on invocation too.
@@ -315,7 +340,7 @@ one clean consumer commit. Validate the selection before publishing.
   bindings or deletes the consumer session. Rollback restores that version's
   declarations. Include each eligible retained publication version once in
   dependency queries, marking the current version. Removing a version drops
-  its edges. Expose selected library edges through the same iterator.
+  its edges. Expose all installed library edges through the same iterator.
 - Deleting the **provider** leaves a visible broken dependency where
   authorized. Surface affected consumers to a human before deletion where
   possible. A durable published provider with its own database identity
@@ -333,15 +358,15 @@ S3. Run S4 and S5 in parallel after S3. S6 joins both.
 | S1 | Extend Commons metadata, commands and managed writes. Agree on source, route and binding formats. | Duplicate display names, custom roots, stale captures, changed offers, aliases, failed writes, rewind, read-only forks and malformed manifests. Check every declared route. Preserve an unused mount's zero payload reads. |
 | S2 | Exercise the reader factory, process transport and frozen app dispatch with a host-supplied binding. | Distinguish empty, denied, missing, timeout and failure. Try a mutating GET, private route, nested call and concurrent edit. Saturate workers. Verify no wrong database, leaked capability, deadlock or retained snapshot. |
 | S3 | Join explicit binding to runtime authorization. Add capability-aware primer and app skill examples. | Require `use` before calling. Test terminal Python, inline Python, preview, `test_app`, scheduled commands and app schedules. Check revoke and restore, checkout, fork, deletion and an offline provider. Verify no changes when disabled. |
-| S4 | Add dependency iteration and `ws-service consumers` using Commons visibility. | Match by source across aliases, multiple listings and forks. Keep same-name Python, browser and service edges distinct. Verify current visibility, partial results and no message authority. Measure cold and warm scans with 10, 100 and 1,000 sessions. |
-| S5 | Add selected publication dependencies and frozen calls, coordinating with [Commons B2](commons.md#integration-after-the-first-trials). | Verify different deployment audiences, independent versions, rollback, unrelated package exclusion and both deletion cases. Replay a page and a scheduled route without a Commons mount. |
+| S4 | Add dependency iteration and `ws-service consumers` using Commons visibility. | Match by source across aliases, multiple listings and forks. Count a mixed pin once, even when unused. Keep a same-name service distinct. Verify current visibility, partial results and no message authority. Measure cold and warm scans with 10, 100 and 1,000 sessions. |
+| S5 | Freeze all installed libraries and selected service bindings. Resolve live reads from that snapshot. Coordinate with [Commons B2](commons.md#integration-after-the-first-trials). | Verify different deployment audiences, independent versions, rollback, unused pin retention, private file exclusion from browser URLs, omitted bindings and both deletion cases. Replay a page and a scheduled route without a Commons mount. |
 | S6 | Integrate publication rows, exercise both Studio harnesses and repeat the lab trials against the SDK. | Compare session and publication graphs. Check Agno and agex with the same guidance. Reopen the stored dashboard, change both databases, revoke each source and verify real browser output. |
 
 ## Evidence and remaining questions
 
 The [calendar trial](https://github.com/ashenfad/agex-lab/blob/main/reports/calendar-service.md)
-showed that a direct GET was enough for simple reads. Two subsequent local
-agex-lab pilots used a shift scheduler, inventory tracker and daily dashboard.
+showed that a direct GET was enough for simple reads. Two subsequent
+[agex-lab pilots](https://github.com/ashenfad/agex-lab/pull/7) used a shift scheduler, inventory tracker and daily dashboard.
 With documented routes and access, all 12 saved consumer apps in Round 21
 passed replay. No agent installed a client in the eight trials offering one.
 In Round 22 one author offered to share and the simulated user accepted.
@@ -351,6 +376,11 @@ that request they made 202 denied calls between them. Eight providers
 tried their own newly declared service and got a denial because the lab
 only connected other sessions. This motivates an authoritative list of
 bindings and a separate check for authors.
+
+In the Round 23 follow-up, eight consumers installed and loaded the
+shared grid. All four dashboards adopted its accessibility repair through
+`ws-lib update` without editing their apps. This tests a browser library's
+lifecycle. SDK tests cover a contribution with both entry points.
 
 These pilots used a host-supplied route mapping. **They did not test
 explicit binding.** Repeat with the same fixtures and budgets. Verify
