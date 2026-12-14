@@ -5,7 +5,7 @@ from contextlib import closing
 
 import pytest
 
-from nontainer import PythonConfig, Store
+from nontainer import Mount, PythonConfig, Store
 from nontainer.apps import (
     AppsConfig,
     enable_apps,
@@ -118,7 +118,8 @@ def post(req):
             assert not ws.terminal(read)
 
 
-def test_simulate_draft_in_two_phases_using_one_test_scope():
+def test_simulate_draft_in_two_phases_using_one_test_scope(tmp_path):
+    (tmp_path / "id").write_text("book")
     live = Bookings()
     checks = []
 
@@ -137,7 +138,12 @@ def test_simulate_draft_in_two_phases_using_one_test_scope():
     )
     with (
         Store(memory=True) as store,
-        store.open("draft", python=cfg, autocommit=False) as ws,
+        store.open(
+            "draft",
+            python=cfg,
+            autocommit=False,
+            mounts={"/settings": Mount(tmp_path, readonly=False)},
+        ) as ws,
     ):
         enable_apps(ws, AppsConfig(test_environment="test"))
         register_schedule_test(ws, phase)
@@ -145,13 +151,21 @@ def test_simulate_draft_in_two_phases_using_one_test_scope():
         ws.files.write(
             "app/api/_cron.py",
             """def get():
-    return [{"id":"book","route":"_book","at":"2030-01-02T10:00Z"}]
+    with open("/settings/id") as f:
+        return [{"id":f.read(),"route":"_book","at":"2030-01-02T10:00Z"}]
 """,
         )
         ws.files.write(
             "app/api/_book.py",
             """from host import db
 def post(req):
+    with open("/settings/id") as f:
+        assert req.cron.id == f.read()
+    try:
+        with open("/settings/id", "w") as f:
+            f.write("changed")
+    except PermissionError:
+        pass
     return db.book(req.cron.id)
 """,
         )
@@ -165,6 +179,7 @@ def post(req):
             a, b = checks[-2:]
             assert a[:2] == b[:2] and a[2] and not b[2]
         assert checks[-1][1].rows == ["book", "book"]
+        assert (tmp_path / "id").read_text() == "book"
         assert live.rows == [] and ws.head == head and ws.uncommitted
 
 
