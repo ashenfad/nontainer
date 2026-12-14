@@ -1,11 +1,12 @@
 """End-to-end tests from committed sources through a real consumer shell."""
 
 import json
+import tomllib
 from contextlib import closing, contextmanager
 
 import pytest
 
-from nontainer import Store
+from nontainer import Mount, Store
 from nontainer.commons import Commons
 
 
@@ -64,6 +65,7 @@ def test_only_opted_in_committed_files_from_eligible_sessions(store):
         assert not ws.terminal("echo modified > /commons/kit/ABOUT.md")
         assert not ws.terminal("""python -c 'open("/commons/kit/x","w").write("x")'""")
         assert ws.terminal("cat /commons/kit/nested/data").stdout.strip() == "internal"
+        assert ws.terminal("ws-lib ls")
 
 
 def test_aliases_reserved_before_hiding_self_and_lookup(store):
@@ -85,6 +87,113 @@ def test_aliases_reserved_before_hiding_self_and_lookup(store):
         assert info["path"] == "shared/kit" and "Time zones" in info["about"]
         assert not ws.terminal("ws-commons info x")
         assert ws.terminal("ws-commons nope").exit_code == 2
+        conflict = ws.terminal("ws-lib install kit-2")
+        assert not conflict and "ws-lib install kit-2 --as my_kit_2" in conflict.stderr
+        assert ws.terminal("ws-lib install kit-2 --as local")
+        assert "local x:shared/kit " in ws.terminal("ws-lib ls").stdout
+
+
+def test_update_tracks_original_source_across_rename_and_rewind(store):
+    publish(store, "b")
+    with consumer(store, "b") as ws:
+        first = ws.terminal("ws-lib install kit")
+        assert first and first.commit
+        lock = ws.files.get("ws-libs.toml")
+        assert not ws.terminal("ws-lib install kit")
+    publish(store, "a", version="other")
+    publish(store, "b", version="two")
+    with store.open("b") as ws:
+        ws.files.remove("shared/kit/nested/data")
+        ws.files.write("shared/kit/new.txt", "new")
+        ws.commit()
+    with consumer(store, "b", "a") as ws:
+        assert ws.terminal("ws-lib update kit")
+        assert not ws.files.exists("vendor/kit/nested/data")
+        assert ws.files.exists("vendor/kit/new.txt")
+        assert (
+            ws.terminal(
+                "python -c 'from vendor.kit import version; print(version)'"
+            ).stdout
+            == "two\n"
+        )
+        pin = tomllib.loads(ws.files.get("ws-libs.toml").decode())["libraries"]["kit"]
+        assert pin["source"] == "b:shared/kit"
+        ws.checkout(first.commit)
+        assert ws.files.get("ws-libs.toml") == lock and ws.files.exists(
+            "vendor/kit/nested/data"
+        )
+    store.delete("b", min_age=0)
+    with consumer(store, "a", "b") as ws:
+        assert "unavailable" in ws.terminal("ws-lib update kit").stderr
+        assert ws.files.get("ws-libs.toml") == lock
+    with store.open("viewer") as ws:
+        assert (
+            ws.terminal(
+                "python -c 'from vendor.kit import version; print(version)'"
+            ).stdout
+            == "one\n"
+        )
+        assert not ws.terminal("ws-commons ls")
+
+
+@pytest.mark.parametrize("action", ["edit", "delete", "add"])
+def test_local_changes_abort_before_writes(store, action):
+    publish(store, "a")
+    with consumer(store, "a") as ws:
+        assert ws.terminal("ws-lib install kit")
+        if action == "delete":
+            ws.provider.fs.remove("/workspace/vendor/kit/nested/data")
+        else:
+            ws.provider.fs.write(
+                "/workspace/vendor/kit/"
+                + ("ABOUT.md" if action == "edit" else "extra"),
+                b"mine",
+            )
+        lock = ws.files.get("ws-libs.toml")
+        ws.commit()
+    publish(store, "a", version="two")
+    with consumer(store, "a") as ws:
+        assert "Local changes" in ws.terminal("ws-lib update kit").stderr
+        assert ws.files.get("ws-libs.toml") == lock
+        assert b"one" in ws.files.get("vendor/kit/__init__.py")
+
+
+def test_fork_writes_only_its_own_workspace_and_uses_root(store):
+    publish(store, "owner")
+    with consumer(store, "owner", root="/root/task") as ws, ws.fork("child") as child:
+        assert child.terminal("cd /commons && ws-lib install kit")
+        assert child.files.exists("vendor/kit/__init__.py")
+        assert not ws.files.exists("ws-libs.toml")
+        assert not ws.files.exists("vendor/kit")
+
+
+def test_reject_clobber_and_invalid_paths(store):
+    publish(store, "a")
+    with consumer(store, "a") as ws:
+        for bad in ("../other", "class", "a/b"):
+            assert not ws.terminal(f"ws-lib install kit --as {bad}")
+        ws.provider.fs.write("/workspace/vendor/kit/note", b"mine")
+        assert not ws.terminal("ws-lib install kit")
+        assert ws.files.get("vendor/kit/note") == b"mine"
+        ws.provider.fs.write("/workspace/ws-libs.toml", b"[bad]")
+        assert not ws.terminal("ws-lib install kit --as ok")
+        assert not ws.files.exists("vendor/ok")
+
+
+def test_no_install_on_writable_mount(store, tmp_path):
+    publish(store, "a")
+    view = Commons(store, sessions=["a"], viewer="viewer")
+    with store.open(
+        "viewer",
+        mounts={
+            **view.mounts,
+            "/workspace/vendor": Mount(str(tmp_path), readonly=False),
+        },
+    ) as ws:
+        view.register(ws)
+        assert "overlap" in ws.terminal("ws-lib install kit").stderr
+        assert not ws.files.exists("ws-libs.toml")
+        assert not list(tmp_path.iterdir())
 
 
 def test_source_script_and_consumer_agree_on_mounted_path(store):
@@ -103,6 +212,22 @@ def test_source_script_and_consumer_agree_on_mounted_path(store):
         )
     with store.open("other") as ws, pytest.raises(ValueError, match="mount"):
         view.register(ws)
+
+
+def test_file_directory_conflict_does_not_advance_pin(store):
+    publish(store, "a")
+    with consumer(store, "a") as ws:
+        assert ws.terminal("ws-lib install kit")
+        lock = ws.files.get("ws-libs.toml")
+    with store.open("a") as ws:
+        assert ws.terminal("rm -r shared/kit/nested")
+        ws.files.write("shared/kit/nested", "now a file")
+        ws.files.write("shared/kit/ABOUT.md", "new version")
+    with consumer(store, "a") as ws:
+        assert not ws.terminal("ws-lib update kit")
+        assert ws.files.get("ws-libs.toml") == lock
+        assert ws.files.get("vendor/kit/nested/data") == b"internal"
+        assert ws.files.get("vendor/kit/ABOUT.md").startswith(b"# Kit")
 
 
 def test_json_lines_match_json_and_filter_individually(store):
