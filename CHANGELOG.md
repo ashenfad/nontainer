@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `ws-curl --help` lists options. `--json @file` posts a workspace file up to 1 MiB.
+- `ws-vitest` supports `toMatchObject` and test-only imports of `.js` and `.mjs`
+  files under `shared/`.
 
 ## 0.26.0 - 2026-12-13
 

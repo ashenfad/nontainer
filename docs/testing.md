@@ -431,8 +431,11 @@ describe('add', () => {
 });
 ```
 
-Nothing else has a URL — not the workspace root, not `helpers/`, not
-`app/api/`.
+Tests can also import JavaScript from `shared/`, for example
+`import { slots } from '../shared/calendar/slots.js'`. Only `.js` and
+`.mjs` files there are available, and only on the test origin. The app
+does not serve the workspace's `shared/` tree. The harness excludes
+`app/api/` and other workspace trees.
 
 ## The flags
 
@@ -469,12 +472,15 @@ page, and the same names resolve through an import map:
 import { describe, it, expect, vi } from 'vitest';   // or '@jest/globals'
 ```
 
-`expect` covers `toBe`, `toEqual`, `toStrictEqual`, `toContain`,
+`expect` covers `toBe`, `toEqual`, `toStrictEqual`, `toMatchObject`, `toContain`,
 `toHaveLength`, `toBeTruthy`/`toBeFalsy`,
 `toBeNull`/`toBeUndefined`/`toBeDefined`, `toThrow`, `toMatch`,
 `toBeGreaterThan`/`toBeGreaterThanOrEqual`/`toBeLessThan`/`toBeLessThanOrEqual`,
 `toBeCloseTo`, `toHaveBeenCalled`/`toHaveBeenCalledTimes`/`toHaveBeenCalledWith`,
 `.not`, and `resolves`/`rejects`.
+
+Use `toMatchObject` for nested partial objects. Arrays must have the same
+length and order, and each element can be a partial object.
 
 `vi` supplies `fn`, `spyOn`, `stubGlobal`, `stubFetch`,
 `unstubAllGlobals` and the `clearAllMocks` family; `jest` is the same

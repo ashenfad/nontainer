@@ -9,12 +9,13 @@ that one browser.
 Two things make this a spec of its own rather than a ``test_app``
 flag.
 
-**The synthetic root has two trees under it.** ``app/`` and ``tests/``
-are served as siblings::
+**The synthetic root serves sibling trees.** Tests can load modules
+from ``app/`` and JavaScript files under ``shared/``::
 
     https://nontainer.test/apps/t-unit/            the harness page
     https://nontainer.test/apps/t-unit/__nt/harness.js
     https://nontainer.test/apps/t-unit/app/util.js
+    https://nontainer.test/apps/t-unit/shared/lib/util.js
     https://nontainer.test/apps/t-unit/tests/util.test.js
 
 so ``import { add } from '../app/util.js'`` resolves from a test file —
@@ -106,7 +107,7 @@ _NOT_FOUND_BODY = json.dumps(
     {
         "error": (
             "ws-vitest: not found. The harness serves app/ and tests/ as "
-            "siblings under one root, and nothing else."
+            "siblings, plus .js and .mjs files under shared/."
         )
     }
 ).encode()
@@ -253,11 +254,24 @@ def _abs(ws: Any, rel: str) -> str:
     return f"{root}/{rel.lstrip('/')}"
 
 
+def _servable(rel: str) -> bool:
+    """Apply the same boundary to module requests and stack source excerpts."""
+    if (
+        posixpath.normpath(rel) != rel
+        or rel == API_DIR
+        or rel.startswith(API_DIR + "/")
+    ):
+        return False
+    if rel.startswith("shared/"):
+        return rel.endswith((".js", ".mjs"))
+    return any(rel.startswith(d + "/") for d in SERVED_DIRS)
+
+
 def workspace_frames(stack: str, sources: "_Sources") -> list[TestFrame]:
     """A V8 stack as frames in workspace coordinates.
 
     A frame is kept when it names a file the agent wrote — something
-    under ``app/`` or ``tests/`` on the synthetic origin. The harness
+    served on the synthetic origin. The harness
     module and the page's own inline entry are plumbing, and a report
     that shows them teaches the agent to read past it.
     """
@@ -267,7 +281,7 @@ def workspace_frames(stack: str, sources: "_Sources") -> list[TestFrame]:
         if not url.startswith(BASE_URL):
             continue
         rel = unquote(url[len(BASE_URL) :].split("?", 1)[0].split("#", 1)[0])
-        if not any(rel == d or rel.startswith(d + "/") for d in SERVED_DIRS):
+        if not _servable(rel):
             continue
         out.append(
             TestFrame(
@@ -372,11 +386,7 @@ def _served(ws: Any, rel: str) -> tuple[bytes, str] | None:
     lock on the thread that started it (``run_js_tests``). Acquiring an
     RLock held by a different thread would simply hang."""
     clean = posixpath.normpath(rel)
-    if clean in (".", "") or clean.startswith(".."):
-        return None
-    if clean == API_DIR or clean.startswith(API_DIR + "/"):
-        return None
-    if not any(clean == d or clean.startswith(d + "/") for d in SERVED_DIRS):
+    if not _servable(clean):
         return None
     path = _abs(ws, clean)
     fs = ws.files.fs
@@ -400,7 +410,7 @@ def _serve(ws: Any, rel: str, name: str | None, misses: list[str]) -> Any:
         # or a non-ASCII character rides the wire encoded, and matching
         # the encoded spelling against a filename reports a file that is
         # right there as missing. `_served` normalizes and confines what
-        # comes out, so a decoded separator cannot escape the two trees.
+        # comes out, so a decoded separator cannot escape the allowed trees.
         rest = unquote(url.split("?", 1)[0].split("#", 1)[0].lstrip("/"))
         if rest in ("", "index.html"):
             return WireResponse(
