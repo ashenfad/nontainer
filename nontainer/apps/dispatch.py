@@ -38,6 +38,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
+from ..commons_metadata import BrowserHooks
 from ..errors import NotSupportedError
 from ..executor import ViewSpec
 from ..workspace import Workspace
@@ -56,7 +57,7 @@ from .contract import (
     nt__Encoder,
     size_refusal,
 )
-from .libraries import BrowserLibraries, bootstrap, module_path
+from .libraries import BrowserLibraries, bootstrap, build, module_path
 from .skill import AppSkill
 
 if TYPE_CHECKING:
@@ -1440,6 +1441,24 @@ class AppRuntime:
 
     # -- static ------------------------------------------------------------
 
+    def _unit_asset(self, rel: str) -> WireResponse | None:
+        """Resolve browser imports while the unit test driver holds the lock.
+
+        Allow dependencies under declared static roots. Never dispatch handlers.
+        """
+        libraries = self._config.browser_libraries
+        if not libraries or posixpath.normpath(rel) != rel:
+            return None
+        if (
+            rel.startswith("_libs/")
+            or "./" + rel in libraries.imports.values()
+            or any(rel.startswith(prefix + "/") for prefix in self._assets)
+        ):
+            req = make_request("GET", "/" + rel)
+            if req.path == "/" + rel and not req.path.startswith("/api/"):
+                return self._dispatch(req)
+        return None
+
     def _dispatch_static(self, request: Request) -> tuple[WireResponse, bool]:
         """Serve a static path. The flag says the bytes came from a
         declared ``static_assets`` directory, which exempts them from
@@ -1677,6 +1696,13 @@ def enable_apps(ws: Workspace, config: AppsConfig | None = None) -> AppRuntime:
         target_runtime = AppRuntime(target, config)
         curl = make_curl_command(target_runtime)
         curl.app_runtime = target_runtime
+        if libraries := target_runtime.config.browser_libraries:
+            curl.browser_hooks = BrowserHooks(
+                libraries.reserved,
+                (lambda fs, name: build(target, fs, name, target_runtime))
+                if libraries.sucrase
+                else None,
+            )
         target.runtime.register_command("ws-curl", curl, rebind=_register)
         # The canonical origin form needs the value in the shell, on
         # every rung: termish expands it, dud guests get it exported.

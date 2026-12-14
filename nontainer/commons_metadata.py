@@ -5,11 +5,22 @@ from __future__ import annotations
 import json
 import re
 import tomllib
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
 from .protocol import SESSION_ID_RE
+
+CONTRIBUTION_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
+RESERVED_BROWSER_NAMES = frozenset({"vitest", "__proto__"})
+
+
+@dataclass(frozen=True)
+class BrowserHooks:
+    """Workspace-local hooks supplied by an optional browser integration."""
+
+    reserved: Callable[[str], bool]
+    build: Callable[[Any, str], str] | None = None
 
 
 @dataclass(frozen=True)

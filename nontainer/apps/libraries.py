@@ -11,7 +11,8 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
-from ..commons import _NAME
+from ..commons_metadata import CONTRIBUTION_NAME as _NAME
+from ..commons_metadata import RESERVED_BROWSER_NAMES as _RESERVED
 from .contract import HttpError, WireResponse
 
 if TYPE_CHECKING:
@@ -23,7 +24,6 @@ _ASSET = re.compile(
     r"(?:[\w-][\w.-]*/)*[\w-][\w.-]*\.(?:js|mjs|css|json|png|jpg|jpeg|webp|gif|woff2?)",
     re.ASCII,
 )
-_RESERVED = {"vitest", "__proto__"}
 
 
 @dataclass(frozen=True)
@@ -57,7 +57,7 @@ def _local(ws: Workspace, path: str, *, listing: bool = False) -> bool:
         all(
             posixpath.commonpath([path, point]) != point
             and (listing or not point.startswith(path + "/"))
-            for point in ws._mount_points()
+            for point in ws.mount_points
         )
         and ws.files.fs.realpath(path) == path
     )

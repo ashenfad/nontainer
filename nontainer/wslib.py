@@ -14,7 +14,13 @@ from typing import TYPE_CHECKING, Any
 from termish import CommandResult
 
 from .commons import _NAME, Commons, _Contribution, _revision
-from .commons_metadata import Metadata, read_metadata, version_tuple
+from .commons_metadata import (
+    RESERVED_BROWSER_NAMES,
+    BrowserHooks,
+    Metadata,
+    read_metadata,
+    version_tuple,
+)
 from .executor import flatten_grants
 
 if TYPE_CHECKING:
@@ -163,12 +169,14 @@ def _shadow(ws: Workspace, fs: Any, name: str) -> str | None:
     return None
 
 
-def _browser_conflict(ws: Workspace, fs: Any, name: str) -> str | None:
-    from .apps import app_runtime
+def _browser_hooks(ws: Workspace) -> BrowserHooks | None:
+    # Like the curl command, these hooks are rebound for each fork.
+    return getattr(ws.runtime.commands.get("ws-curl"), "browser_hooks", None)
 
-    runtime = app_runtime(ws)
-    libraries = runtime.config.browser_libraries if runtime else None
-    if name in {"vitest", "__proto__"} or (libraries and libraries.reserved(name)):
+
+def _browser_conflict(ws: Workspace, fs: Any, name: str) -> str | None:
+    libraries = _browser_hooks(ws)
+    if name in RESERVED_BROWSER_NAMES or (libraries and libraries.reserved(name)):
         return "a host import"
     if fs.isfile(posixpath.join(ws.root, "shared", name, "dist/index.js")):
         return "a local browser library"
@@ -205,10 +213,7 @@ def _check(ws: Workspace, fs: Any, name: str) -> str:
             "Missing ABOUT.md. Other sessions cannot discover this contribution."
         )
     if "browser" in meta.capabilities:
-        from .apps import app_runtime
-
-        runtime = app_runtime(ws)
-        libraries = runtime.config.browser_libraries if runtime else None
+        libraries = _browser_hooks(ws)
         if libraries and libraries.reserved(name):
             raise ValueError("Browser name reserved by host. Rename the contribution.")
         lines.append(_own_import(name) if libraries else "Entry found.")
@@ -272,24 +277,23 @@ def _run(
     ws: Workspace, fs: Any, rows: Mapping[str, _Contribution], args: list[str]
 ) -> str:
     if args in ([], ["help"], ["--help"]):
-        from .apps import app_runtime
-
-        runtime = app_runtime(ws)
-        libraries = runtime.config.browser_libraries if runtime else None
+        libraries = _browser_hooks(ws)
         help_text = (
             _USAGE
             + "\nws-lib check NAME inspects shared/NAME. Packages use __init__.py or dist/index.js or both."
         )
-        if libraries and libraries.sucrase:
+        if libraries and libraries.build:
             help_text += "\nws-lib build NAME transforms shared/NAME/src/index.{jsx,ts,tsx} into dist/index.js"
         return help_text
     if len(args) == 2 and args[0] in ("check", "build") and _NAME.fullmatch(args[1]):
         if args[0] == "check":
             return _check(ws, fs, args[1])
-        from .apps import app_runtime
-        from .apps.libraries import build
-
-        return build(ws, fs, args[1], app_runtime(ws))
+        libraries = _browser_hooks(ws)
+        if not libraries or not libraries.build:
+            raise ValueError(
+                "No compiler configured. Write plain ESM in dist/index.js."
+            )
+        return libraries.build(fs, args[1])
     lock = posixpath.join(ws.root, "ws-libs.toml")
     vendor = posixpath.join(ws.root, "vendor")
     # Never write a pin or a package into a mount, even a writable one.
