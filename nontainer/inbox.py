@@ -373,7 +373,6 @@ _WITHDRAWN = "withdrawn"
 #: forgotten as :data:`SETTLED_TTL` says.
 _DONE = (_SETTLED, _WITHDRAWN)
 
-_NOTICE_ID = "_opening-event/"
 _SCHEDULE_ID = "_schedule/"
 _RECEIPT_ID = "_schedule-receipt/"
 _SCHEDULE_TEXT_LIMIT = 4
@@ -736,9 +735,6 @@ class Inbox:
         self._orphan_after = orphan_after
         self._max_hold = max_hold
         self._schedule_origins = schedule_origins
-        # Reconcile the current set only at a real opening. One durable
-        # receipt per active change, independent of inbox retry TTL.
-        self._opening_events: Callable[[], dict[str, tuple[str, str]]] | None = None
         self._attempt = _mint("a")
         self._async_callback_warned = False
         #: The attempts this object has delivered under and not yet
@@ -794,9 +790,6 @@ class Inbox:
                         continue
                     if anchor is not None:
                         row.at = anchor.at
-                if row.id.startswith(_NOTICE_ID):
-                    keep.append(row)
-                    continue
                 if row.state in _DONE and (not row.named or now - row.at >= ttl):
                     removed.add(row.id)
                 else:
@@ -876,10 +869,8 @@ class Inbox:
             raise ValueError("Only unscheduled event notes can be passive")
         supplied = id is not None
         note_id = _check_id(id) if supplied else _mint("n")
-        if note_id.startswith((_SCHEDULE_ID, _RECEIPT_ID, _NOTICE_ID)):
-            raise ValueError(
-                "that note id is reserved for schedule delivery or opening events"
-            )
+        if note_id.startswith((_SCHEDULE_ID, _RECEIPT_ID)):
+            raise ValueError("that note id is reserved for schedule delivery")
         note = Note(
             id=note_id,
             text=text,
@@ -1183,16 +1174,6 @@ class Inbox:
         lazy = self.store.shared
         read_origins = schedule_origins or self._schedule_origins
         origins: set[str] | None = None
-        events = None
-        if opening and ids is None and self._opening_events is not None:
-            # Read sources outside the retryable inbox transaction.
-            try:
-                events = {
-                    _NOTICE_ID + key: value
-                    for key, value in self._opening_events().items()
-                }
-            except Exception:
-                _logger.warning("Could not read opening events", exc_info=True)
 
         def decide(
             rows: list[InboxRow],
@@ -1211,12 +1192,7 @@ class Inbox:
             pending = [
                 row
                 for row in rows
-                if row.state == _PENDING
-                and (ids is None or row.id in ids)
-                and (
-                    not row.id.startswith(_NOTICE_ID)
-                    or (events is not None and row.id in events)
-                )
+                if row.state == _PENDING and (ids is None or row.id in ids)
             ]
             bodies = read(row.id for row in pending)
             now = time.time()
@@ -1243,33 +1219,6 @@ class Inbox:
                 # removed schedule may just have lost its last note.
                 _put_back(rows, [note.id for note in taken])
                 taken.clear()
-            if events is not None and (taken or not require_trigger):
-                # Discard superseded receipts and stale retries. Leave other
-                # workers' deliveries alone until they settle or expire.
-                removed.update(
-                    r.id
-                    for r in rows
-                    if r.id.startswith(_NOTICE_ID)
-                    and r.id not in events
-                    and r.state != _DELIVERED
-                )
-                rows[:] = [r for r in rows if r.id not in removed]
-                existing = {r.id for r in rows}
-                for key, (label, text) in events.items():
-                    if key in existing:
-                        continue
-                    event = Note(
-                        id=key,
-                        text=text,
-                        label=label,
-                        kind="event",
-                        created=now,
-                        passive=True,
-                        hold=True,
-                    )
-                    rows.append(InboxRow(key, _DELIVERED, to, now, True))
-                    added[key] = event
-                    taken.append(event)
             return taken, added, removed
 
         try:
