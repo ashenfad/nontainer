@@ -117,11 +117,11 @@ class _Chain:
         self.remaining = count
         self._interrupted = interrupted
         self._start = interrupted() if interrupted else None
-        self._lock = Lock()
+        self._chain_lock = Lock()
         self._active: set[Runtime] = set()
 
     def exhausted(self) -> bool:
-        with self._lock:
+        with self._chain_lock:
             if self.remaining == 0:
                 return True
             self.remaining -= 1
@@ -136,12 +136,12 @@ class _Chain:
 
     @contextmanager
     def track(self, runtime: Runtime) -> Iterator[None]:
-        with self._lock:
+        with self._chain_lock:
             self._active.add(runtime)
         try:
             yield
         finally:
-            with self._lock:
+            with self._chain_lock:
                 self._active.remove(runtime)
 
     @contextmanager
@@ -156,7 +156,7 @@ class _Chain:
         def monitor():
             while not done.wait(0.02):
                 if self.stopped() == "cancelled":
-                    with self._lock:
+                    with self._chain_lock:
                         active = tuple(self._active)
                     for runtime in active:
                         runtime.interrupt()
