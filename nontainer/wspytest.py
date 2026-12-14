@@ -1275,7 +1275,14 @@ def run_options(ws: Any, options: Options, cwd: str | None = None) -> TestReport
 
         try:
             with draft_workspace(ws, name) as draft:
-                return _run_options(draft, options, cwd or ws.files.fs.getcwd())
+                # Scratch runtimes wrap their execution filesystem with a
+                # private /tmp. Its cwd is independent of the public file API.
+                directory = cwd or ws.files.fs.getcwd()
+                try:
+                    draft.runtime._fs.chdir(directory)
+                except OSError as exc:
+                    return _usage_report(f"cannot enter {directory}: {exc}")
+                return _run_options(draft, options, directory)
         except (ValueError, PermissionError) as exc:
             return _usage_report(f"environment {name}: {exc}")
     return _run_options(ws, options, cwd)

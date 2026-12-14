@@ -95,12 +95,15 @@ def test_reset_browser_curl_and_unit_tests_share_data_but_never_live_state(isola
         assert not ws.runtime.python_config.environments
         rt = enable_apps(ws, AppsConfig(driver=Browser(drive), test_environment="test"))
         ws.files.write("app/api/events.py", EVENTS)
+        ws.files.write("tests/fixture.txt", "sibling")
         ws.files.write(
             "tests/test_app.py",
             """from host import db
 seen_at_import = db.read()
 
 def test_rows():
+    with open("fixture.txt") as f:
+        assert f.read() == "sibling"
     assert seen_at_import == ['seed', 'browser']
     assert call('events').json == seen_at_import
     assert call('events', db=fixture).json == ['stand-in']
@@ -122,7 +125,7 @@ def test_rows():
             assert response.status == 200
             assert json.loads(response.content) == ["seed", "browser"]
         unit = ws.terminal("cd tests && ws-pytest test_app.py")
-        assert unit and "1 passed" in unit.stdout, unit
+        assert unit and "1 passed" in unit.stdout, unit.stdout + unit.stderr
         get = request("GET", "/api/events")
         assert json.loads(rt.dispatch(get, environment="test").content) == [
             "seed",
