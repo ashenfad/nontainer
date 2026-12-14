@@ -56,6 +56,7 @@ from .contract import (
     nt__Encoder,
     size_refusal,
 )
+from .skill import AppSkill
 
 if TYPE_CHECKING:
     from .testapp import TestAppResult
@@ -834,6 +835,10 @@ class AppsConfig:
     serve handlers it can't bound.
 
     Declared last: see ``frontend_notes``."""
+
+    skill: AppSkill | None = None
+    """Guidance and starters used by skill_mounts and skill_files.
+    Supplying this alone does not mount a guide or enable capabilities."""
 
     def __post_init__(self) -> None:
         """Copy ``static_assets`` and check its in-memory files, and

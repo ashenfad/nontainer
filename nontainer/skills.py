@@ -260,7 +260,9 @@ def catalog(ws: "Workspace") -> str:
                 # Sorted order puts building-apps before scheduling. Reuse
                 # this read and only annotate the opted-in workspace guide.
                 if name == "building-apps":
-                    app_guide = mounted_app_guide(ws, content=content)
+                    app_guide = meta.get(
+                        "nontainer-app-schedules"
+                    ) != "no" and mounted_app_guide(ws, content=content)
                 if (
                     name == "scheduling"
                     and app_guide

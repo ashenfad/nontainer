@@ -1,0 +1,8 @@
+from host import call
+
+
+def test_greeting():
+    assert call("greeting").json == {"message": "Hello, world!"}
+    reply = call("greeting", params={"name": " Ada "})
+    assert reply.status == 200
+    assert reply.json == {"message": "Hello, Ada!"}

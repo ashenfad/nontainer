@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `apps.skill_mounts` provides an optional read-only building-apps skill.
+  Embedders can supply guidance, references and tested starter projects
+  through `AppSkill` or use `apps.skill_files` with an existing skill cache.
 - `ws-curl --help` lists options. `--json @file` posts a workspace file up to 1 MiB.
 - `ws-vitest` supports `toMatchObject` and test-only imports of `.js` and `.mjs`
   files under `shared/`.

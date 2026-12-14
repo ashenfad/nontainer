@@ -589,6 +589,96 @@ test_app sends the served CSP, so an approach that only works without
 one fails verification instead of passing and breaking published. That
 is why the blob caveat above is a blocker rather than a preference.
 
+### A read-only building-apps skill
+
+Use the same configuration for authoring, serving and the guide. Mount
+the guide when opening the workspace, before creating the agent's tools.
+
+```python
+from nontainer import apps, workspace
+
+config = apps.AppsConfig()
+ws = workspace("demo", memory=True, mounts=apps.skill_mounts(config))
+runtime = apps.enable_apps(ws, config)
+```
+
+Pass `root=...` to both helpers when using a custom workspace root.
+The agent sees one `skills/building-apps/SKILL.md` and can copy a working
+HTML and JavaScript page, Python handler and test. The mounted guide
+shortens the terminal primer. Explicit `frontend_notes`, `handler_example`
+and `apps_primer` still apply. Keep them short and put detailed instructions
+in the skill. Existing workspaces opt in by adding the mount.
+
+#### Customize the skill
+
+```python
+from pathlib import Path
+
+config = apps.AppsConfig(
+    script_hosts=(),
+    skill=apps.AppSkill(
+        extensions=Path("app-guidance"),
+        starter="dashboard",
+        schedules=True,
+    ),
+)
+mounts = apps.skill_mounts(config)
+```
+
+An extension directory can contain any of the following files.
+
+```text
+app-guidance/
+  essentials.md
+  frontend.md
+  references/database.md
+  starters/dashboard/
+    ABOUT.md
+    app/index.html
+    app/api/summary.py
+    tests/test_summary.py
+```
+
+- Put critical host rules in `essentials.md`. They appear before the
+  starter instructions. For example, a host that provides a test store
+  can explain how to bind it here and link to `host/references/database.md`.
+- `frontend.md` replaces the short default frontend section. The SDK
+  keeps the verification checklist, handler contract and testing guidance.
+- Files under `references/` appear under `host/references/`. Link to
+  them from your Markdown. Paths are relative to the skill root.
+- Supplying starters replaces the vanilla collection. Each starter needs
+  an `app/` tree and an `ABOUT.md` with a one-line `description` in
+  frontmatter. Use letters, digits, underscores and internal hyphens for
+  directory names. The default is the first starter in alphabetical order
+  unless selected explicitly. The copy command includes the project's
+  top-level files and directories except `ABOUT.md`.
+
+```markdown
+---
+description: A dashboard with a filtered summary and a handler test.
+---
+
+Run ws-pytest before opening the page.
+```
+
+The host can pass a tuple of extension directories selected for a session.
+Essentials appear in order. Duplicate references, multiple frontend sections,
+symlinks and unknown extension paths are errors. Keep only agent-readable
+material in these directories. Hidden files and Python caches are skipped.
+A starter is ordinary source code. Run its tests before shipping it.
+
+Set `schedules=True` only when the embedding runs published schedules.
+It includes the portable route contract and enables the cross-reference
+from the workspace scheduling skill. Describe local activation and simulation
+in your host guidance. This flag grants no new commands or access.
+
+`skill_mounts` reuses a private temporary directory for each distinct
+guide until process exit. Build once per host configuration. For hosts
+that already build skill directories, `apps.skill_files(config)` returns
+a fresh mapping of relative paths to bytes. Write that mapping under
+`building-apps/` in your existing read-only skill set. Use one mounting
+method per workspace.
+
 ### Vendored assets: files served with the app, absent from the workspace
 
 `AppsConfig.static_assets` maps a URL prefix to a host directory:

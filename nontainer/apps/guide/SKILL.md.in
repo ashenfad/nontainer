@@ -1,0 +1,61 @@
+---
+name: building-apps
+description: Build and test web apps with Python endpoints{jobs}.
+nontainer-app-schedules: {schedules}
+---
+
+# Building apps
+
+Work from the workspace root. Paths to references and starters below are
+relative to this skill.
+
+## Before you start
+
+- Put publishable code in `app/` and tests in `tests/`. Keep secrets out of both.
+- For a page, check real data and an interaction with `test_app`.
+- Test handlers with `ws-pytest -v` and JavaScript modules with `ws-vitest`.
+- Check what a handler writes before running it. Host objects can change
+  live data even in preview. Use an isolated test binding for writes.
+{schedule}
+{essentials}
+
+## Start a project
+
+{starters}
+
+Read `starters/NAME/ABOUT.md` for the example you want. Inspect existing
+files with `ls -a`. Only in a fresh workspace, copy the default project:
+
+```sh
+cp -r {sources} .
+```
+
+For an existing project, copy only the missing files you need. Adapt the
+example and its tests to the user's data.
+
+## Handlers
+
+- `app/api/items.py` serves `api/items`. Define `get(req)`, `post(req)`,
+  `put(req)`, `patch(req)` or `delete(req)`. Use one file per endpoint.
+- Use `req.params.get("q")` for optional filters and `req.require("n", int)`
+  for a required integer. `Request`, `Response` and `HttpError` are in scope.
+- Handler source runs on every request. Module globals cannot retain state.
+- Only the app tree travels with a publication. Put shared backend code in
+  `app/api/_shared.py` and import it with `from app.api._shared import fn`.
+- See `references/handlers.md` for request and publication rules. Read
+  `references/returns.md` for downloads, large results and errors.
+
+## Frontend
+
+{frontend}
+
+## Verify and report
+
+- Try one endpoint with `ws-curl "$APP_ORIGIN/api/items"`, substituting your
+  route. Read the traceback on stderr for a 500.
+- See `references/testing.md` for test bindings and examples, and
+  `references/debugging.md` for page and request failures.
+- Assert on rendered data and what changes after an interaction. A heading
+  can render even if every fetch failed.
+- Report the checks that passed, any skipped checks and the reason. Document
+  the app's entry points, data sources and any side effects.

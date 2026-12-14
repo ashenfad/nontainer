@@ -255,6 +255,8 @@ def _discover(
         _rel(ws, p)
         for p in _walk(fs, root or "/", f"{root}/{APP_DIR}")
         if not (p == tests_root or p.startswith(tests_root + "/"))
+        # The read-only starter projects deliberately contain working tests.
+        and not p.startswith(f"{root}/skills/building-apps/starters/")
     ]
     if elsewhere:
         notes.append(

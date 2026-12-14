@@ -1,0 +1,3 @@
+def get(req):
+    name = req.params.get("name", "").strip() or "world"
+    return {"message": f"Hello, {name}!"}
