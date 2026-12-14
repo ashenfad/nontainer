@@ -433,6 +433,7 @@ class Turn:
 
         attempt, notes = inbox._claim(
             held_only=not woken,
+            require_trigger=woken,
             schedule_origins=origins
             if inbox._schedule_origins is None
             and store is not None

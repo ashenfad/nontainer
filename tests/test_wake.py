@@ -410,3 +410,22 @@ def test_passive_events_only_ride_an_independent_trigger():
     principal = inbox.put("do this")
     assert wake.take(inbox, wake.next(inbox))[1] == [note, principal]
     assert not inbox.pending()
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_woken_turn_rechecks_trigger_before_delivering_passive_notes(asynchronous):
+    from nontainer import Store
+
+    with Store(memory=True) as store, store.open("reader") as ws:
+        inbox = ws.inbox()
+        note = inbox.put("shared fix", kind="event", passive=True)
+        trigger = answer(inbox)
+        assert isinstance(Wake().next(inbox), Woken)
+        inbox.withdraw(trigger.id)
+        with ws.turn(inbox=inbox) as turn:
+            text = asyncio.run(turn.aopening()) if asynchronous else turn.opening()
+            assert text is None and not turn.opened
+        assert inbox.pending() == [note]
+        with ws.turn(inbox=inbox) as turn:
+            assert "shared fix" in turn.opening(woken=False)
+        assert not inbox.pending()
