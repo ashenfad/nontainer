@@ -446,13 +446,11 @@ class Workspace:
 
             commons_fs = normalized_mounts["/commons"].fs
             if isinstance(commons_fs, _CommonsFS):
-                if commons_fs.view.libraries:
-                    self._library_roots = tuple(
-                        posixpath.join(self._root, name)
-                        for name in ("shared", "vendor")
-                    )
-                    self._managed_fs = ManagedFS(viewed, self._root)
-                    viewed = self._managed_fs
+                self._library_roots = tuple(
+                    posixpath.join(self._root, name) for name in ("shared", "vendor")
+                )
+                self._managed_fs = ManagedFS(viewed, self._root)
+                viewed = self._managed_fs
         composed = self._build_fs(viewed, normalized_mounts)
         fresh = not _quiet_isdir(viewed, self._root)
         self._fs = AttachFS(composed, self._root)

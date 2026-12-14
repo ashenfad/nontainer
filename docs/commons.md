@@ -89,9 +89,12 @@ executes build code or consults a package index.
 
 ## Managed Python libraries
 
-Use `Commons(..., libraries=True)` on both the author and the consumer.
-Keep that setting when reopening offline with `sessions=[]`. Discovery
-alone leaves the workspace import path and write rules alone. Use the
+Commons includes package discovery, managed installation and local imports.
+Mounting the view adds `shared/` and `vendor/` to the Python search path and
+reserves `vendor/` and `ws-libs.toml` for managed writes. Register the view
+to enable both terminal commands. Use `sessions=[]` to keep local library
+support without exposing any peers. Workspaces without Commons keep their
+original import and write behavior. Use the
 local executor with Sandtrap's `Policy.extra_module_roots`. An embedder
 that replaces the default policy must supply its own import roots.
 

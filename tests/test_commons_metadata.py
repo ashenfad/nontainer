@@ -88,9 +88,7 @@ def publish(store, version=None, *, session="owner", about="Kit"):
 
 @contextmanager
 def consumer(store, *sessions):
-    with closing(
-        Commons(store, viewer="user", sessions=sessions, libraries=True)
-    ) as view:
+    with closing(Commons(store, viewer="user", sessions=sessions)) as view:
         with store.open("user", mounts=view.mounts) as ws:
             view.register(ws)
             yield ws

@@ -30,7 +30,7 @@ def publish(store, sid, name="kit", version="one"):
 
 @contextmanager
 def consumer(store, *sessions, **kwargs):
-    view = Commons(store, sessions=sessions, viewer="viewer", libraries=True)
+    view = Commons(store, sessions=sessions, viewer="viewer")
     with closing(view), store.open("viewer", mounts=view.mounts, **kwargs) as ws:
         view.register(ws)
         yield ws
@@ -65,7 +65,7 @@ def test_only_opted_in_committed_files_from_eligible_sessions(store):
         assert not ws.terminal("echo modified > /commons/kit/ABOUT.md")
         assert not ws.terminal("""python -c 'open("/commons/kit/x","w").write("x")'""")
         assert ws.terminal("cat /commons/kit/nested/data").stdout.strip() == "internal"
-        assert not ws.terminal("ws-lib ls")
+        assert ws.terminal("ws-lib ls")
 
 
 def test_aliases_reserved_before_hiding_self_and_lookup(store):
@@ -181,7 +181,7 @@ def test_reject_clobber_and_invalid_paths(store):
 
 def test_no_install_on_writable_mount(store, tmp_path):
     publish(store, "a")
-    view = Commons(store, sessions=["a"], viewer="viewer", libraries=True)
+    view = Commons(store, sessions=["a"], viewer="viewer")
     with store.open(
         "viewer",
         mounts={

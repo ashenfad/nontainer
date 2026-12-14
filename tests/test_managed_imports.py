@@ -23,7 +23,7 @@ def publish(store, value):
 
 
 def view(store, **opts):
-    return Commons(store, sessions=["author"], viewer="game", libraries=True, **opts)
+    return Commons(store, sessions=["author"], viewer="game", **opts)
 
 
 def test_order_resources_alias_and_surfaces():
@@ -149,14 +149,27 @@ def test_remove_one_alias_without_a_source_and_rewind():
             assert ws.files.get("vendor/local_score/value") == b"7"
 
 
-def test_discovery_does_not_reserve_user_directories():
+def test_commons_includes_libraries_even_without_peers():
     with Store(memory=True) as store:
-        with (
-            closing(Commons(store, viewer="game", sessions=[])) as v,
-            store.open("game", mounts=v.mounts) as ws,
-        ):
-            v.register(ws)
+        with store.open("game") as ws:
             assert ws.terminal("mkdir vendor && echo original > vendor/file")
             assert not ws.terminal("ws-lib ls")
             ws.files.write("shared/toy/__init__.py", "value=1")
+            assert ws.run_python("import toy").error
+        with closing(Commons(store, viewer="game", sessions=[])) as view:
+            assert "ws-lib install" in view.primer
+            with (
+                closing(view.fresh()) as fresh,
+                store.open("game", mounts=fresh.mounts) as ws,
+            ):
+                fresh.register(ws)
+                assert ws.terminal("ws-commons ls")
+                assert ws.terminal("ws-lib ls")
+                assert not ws.terminal("echo changed > vendor/file")
+                assert ws.files.get("vendor/file") == b"original\n"
+                assert (
+                    ws.run_python("from toy import value; print(value)").stdout == "1\n"
+                )
+        with store.open("game") as ws:
+            assert ws.terminal("echo changed > vendor/file")
             assert ws.run_python("import toy").error
