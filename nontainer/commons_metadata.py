@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import tomllib
 from collections.abc import Mapping
@@ -125,7 +126,11 @@ def read_metadata(
     )
     capabilities = tuple(
         kind
-        for path, kind in (("__init__.py", "python"), ("SKILL.md", "skill"))
+        for path, kind in (
+            ("__init__.py", "python"),
+            ("dist/index.js", "browser"),
+            ("SKILL.md", "skill"),
+        )
         if path in files
     )
     identity = (
@@ -137,7 +142,24 @@ def read_metadata(
         capabilities,
     )
     try:
-        version, requirements = _manifest(files, source.rsplit("/", 1)[-1])
+        original = source.rsplit("/", 1)[-1]
+        version, requirements = _manifest(files, original)
+        if "browser" in capabilities and "package.json" in files:
+            raw = files["package.json"]
+            if len(raw) > 65536:
+                raise ValueError("package.json exceeds 64 KiB")
+            doc = json.loads(raw)
+            if not isinstance(doc, dict) or doc.get("name", original) != original:
+                raise ValueError("package.json name must match the original directory")
+            if doc.get("type", "module") != "module":
+                raise ValueError("Browser libraries require ES modules")
+            if "version" in doc:
+                version_tuple(doc["version"])
+                if version and version != doc["version"]:
+                    raise ValueError(
+                        "Use one version in pyproject.toml and package.json"
+                    )
+                version = doc["version"]
     except (ValueError, RecursionError) as exc:
         return Metadata(*identity, error=str(exc))
     return Metadata(*identity, version, requirements)

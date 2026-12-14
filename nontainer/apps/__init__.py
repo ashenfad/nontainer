@@ -39,6 +39,7 @@ from .dispatch import (
     request,
 )
 from .driver import AppDriver, DriveReport, DriveSpec
+from .libraries import BrowserLibraries, browser_paths
 from .schedules import AppScheduleRegistry
 from .skill import AppSkill, skill_files, skill_mounts
 from .testapp import (
@@ -65,6 +66,8 @@ __all__ = [
     "AppScheduleRegistry",
     "app_runtime",
     "AppsConfig",
+    "BrowserLibraries",
+    "browser_paths",
     "AppSkill",
     "skill_files",
     "skill_mounts",

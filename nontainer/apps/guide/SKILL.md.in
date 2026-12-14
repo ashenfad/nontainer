@@ -40,7 +40,7 @@ example and its tests to the user's data.
 - Use `req.params.get("q")` for optional filters and `req.require("n", int)`
   for a required integer. `Request`, `Response` and `HttpError` are in scope.
 - Handler source runs on every request. Module globals cannot retain state.
-- Only the app tree travels with a publication. Put shared backend code in
+- For portable backend imports, put shared code in
   `app/api/_shared.py` and import it with `from app.api._shared import fn`.
 - See `references/handlers.md` for request and publication rules. Read
   `references/returns.md` for downloads, large results and errors.
