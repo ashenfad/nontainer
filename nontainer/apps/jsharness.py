@@ -162,15 +162,19 @@ def harness_js() -> bytes:
     return asset(HARNESS_FILE)
 
 
-def page_html(rel: str, options: dict[str, Any]) -> bytes:
+def page_html(
+    rel: str, options: dict[str, Any], imports: dict[str, str] | None = None
+) -> bytes:
     """The harness page for one test file: the import map, and the entry
     that imports it. ``rel`` is workspace-relative (``tests/x.test.js``),
     which is also its path under the synthetic root."""
     spec = "/".join(quote(part, safe="") for part in rel.split("/"))
-    return (
-        asset(PAGE_FILE)
-        .replace(b"__SPEC__", spec.encode())
-        .replace(b"__OPTS__", json.dumps(options).encode())
+    template = asset(PAGE_FILE)
+    if imports:
+        entries = json.dumps(imports).replace("<", r"\u003c")[1:-1].encode()
+        template = template.replace(b'"vitest":', entries + b', "vitest":', 1)
+    return template.replace(b"__SPEC__", spec.encode()).replace(
+        b"__OPTS__", json.dumps(options).encode()
     )
 
 
@@ -405,6 +409,13 @@ def _serve(ws: Any, rel: str, name: str | None, misses: list[str]) -> Any:
     that was missing.
     """
 
+    from .dispatch import app_runtime, request
+    from .libraries import import_map
+
+    runtime = app_runtime(ws)
+    libraries = runtime.config.browser_libraries if runtime else None
+    imports = import_map(ws, libraries) if libraries else {}
+
     def serve(method: str, url: str, body: bytes, headers: Any) -> WireResponse:
         # Percent-DECODED before anything looks it up: a space, a `#`
         # or a non-ASCII character rides the wire encoded, and matching
@@ -415,7 +426,7 @@ def _serve(ws: Any, rel: str, name: str | None, misses: list[str]) -> Any:
         if rest in ("", "index.html"):
             return WireResponse(
                 200,
-                page_html(rel, {"name": name} if name else {}),
+                page_html(rel, {"name": name} if name else {}, imports),
                 "text/html; charset=utf-8",
                 {"content-security-policy": UNIT_CSP},
             )
@@ -423,6 +434,13 @@ def _serve(ws: Any, rel: str, name: str | None, misses: list[str]) -> Any:
             return WireResponse(200, harness_js(), "text/javascript; charset=utf-8")
         if rest == "api" or rest.startswith("api/"):
             return WireResponse(404, _HERMETIC_BODY, "application/json")
+        if libraries and (
+            rest.startswith("_libs/") or "./" + rest in libraries.imports.values()
+        ):
+            # The caller holds ws.lock across this drive. Only static dispatch
+            # is allowed, never a handler or a second acquisition of that lock.
+            if posixpath.normpath(rest) == rest and not rest.startswith("api/"):
+                return runtime._dispatch(request("GET", "/" + rest))
         found = _served(ws, rest)
         if found is None:
             if rest not in misses and len(misses) < 20:

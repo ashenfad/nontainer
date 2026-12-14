@@ -69,7 +69,7 @@ def _metadata(alias: str, row: _Contribution) -> Metadata:
 
 
 def _blocked(candidate: Metadata) -> str | None:
-    if candidate.error or "python" not in candidate.capabilities:
+    if candidate.error or not ({"python", "browser"} & set(candidate.capabilities)):
         return "invalid-metadata"
     if candidate.requirements:
         return "unsupported-requirements"
@@ -162,6 +162,51 @@ def _shadow(ws: Workspace, fs: Any, name: str) -> str | None:
     return None
 
 
+def _browser_conflict(ws: Workspace, fs: Any, name: str) -> str | None:
+    from .apps import app_runtime
+
+    runtime = app_runtime(ws)
+    libraries = runtime.config.browser_libraries if runtime else None
+    if name in {"vitest", "__proto__"} or (libraries and libraries.reserved(name)):
+        return "a host import"
+    if fs.isfile(posixpath.join(ws.root, "shared", name, "dist/index.js")):
+        return "a local browser library"
+    return None
+
+
+def _check(ws, fs, name):
+    folder = posixpath.join(ws.root, "shared", name)
+    files = _local(fs, folder)
+    meta = read_metadata(
+        files=files,
+        about="",
+        source=f"{ws.session}:shared/{name}",
+        alias=name,
+        commit="",
+    )
+    if problem := _blocked(meta):
+        raise ValueError(
+            meta.error
+            or f"{problem}: check __init__.py, dist/index.js and requirements"
+        )
+    lines = [
+        f"{name}: {', '.join(meta.capabilities)} {meta.version or '(unversioned)'}"
+    ]
+    if not files.get("ABOUT.md", b"").strip():
+        lines.append(
+            "Missing ABOUT.md. Other sessions cannot discover this contribution."
+        )
+    if "browser" in meta.capabilities:
+        from .apps import app_runtime
+
+        runtime = app_runtime(ws)
+        libraries = runtime.config.browser_libraries if runtime else None
+        if libraries and libraries.reserved(name):
+            raise ValueError("Browser name reserved by host. Rename the contribution.")
+        lines.append("Entry found. Run ws-vitest or test_app to verify imports.")
+    return "\n".join(lines)
+
+
 def _alternative(
     ws: Workspace, fs: Any, vendor: str, pins: Mapping[str, Any], name: str
 ) -> str:
@@ -176,6 +221,7 @@ def _alternative(
             and not fs.exists(dest)
             and not fs.exists(dest + ".py")
             and not _shadow(ws, fs, alias)
+            and not _browser_conflict(ws, fs, alias)
         ):
             return f"ws-lib install {name} --as {alias}"
         index += 1
@@ -217,7 +263,24 @@ def _run(
     ws: Workspace, fs: Any, rows: Mapping[str, _Contribution], args: list[str]
 ) -> str:
     if args in ([], ["help"], ["--help"]):
-        return _USAGE
+        from .apps import app_runtime
+
+        runtime = app_runtime(ws)
+        libraries = runtime.config.browser_libraries if runtime else None
+        help_text = (
+            _USAGE
+            + "\nws-lib check NAME inspects shared/NAME. Packages use __init__.py or dist/index.js or both."
+        )
+        if libraries and libraries.sucrase:
+            help_text += "\nws-lib build NAME transforms shared/NAME/src/index.{jsx,ts,tsx} into dist/index.js"
+        return help_text
+    if len(args) == 2 and args[0] in ("check", "build") and _NAME.fullmatch(args[1]):
+        if args[0] == "check":
+            return _check(ws, fs, args[1])
+        from .apps import app_runtime
+        from .apps.libraries import build
+
+        return build(ws, fs, args[1], app_runtime(ws))
     lock = posixpath.join(ws.root, "ws-libs.toml")
     vendor = posixpath.join(ws.root, "vendor")
     # Never write a pin or a package into a mount, even a writable one.
@@ -278,10 +341,16 @@ def _run(
         detail = candidate.error or (
             "Dependency installation is unsupported"
             if candidate.requirements
-            else "Managed packages require __init__.py"
+            else "Managed packages require __init__.py or dist/index.js"
         )
         raise ValueError(f"{problem}: {detail}")
-    shadow = _shadow(ws, fs, package)
+    python = "python" in candidate.capabilities
+    browser = "browser" in candidate.capabilities
+    if browser and (occupied := _browser_conflict(ws, fs, package)):
+        raise ValueError(
+            f"Browser name {package} conflicts with {occupied}. Try {_alternative(ws, fs, vendor, pins, name)}"
+        )
+    shadow = _shadow(ws, fs, package) if python else None
     warning = ""
     if shadow:
         alternative = _alternative(ws, fs, vendor, pins, name)
@@ -312,7 +381,11 @@ def _run(
     finally:
         _installing.reset(token)
     message = f"{args[0]} {package} from {row.source} at {row.revision[:12]} in vendor/{package}/"
-    return message + "\n" + (warning or f"Python: import {package}")
+    if python:
+        message += "\n" + (warning or f"Python: import {package}")
+    if browser:
+        message += f'\nJavaScript: import {{ ... }} from "{package}"'
+    return message
 
 
 def notices(

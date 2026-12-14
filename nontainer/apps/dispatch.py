@@ -56,6 +56,7 @@ from .contract import (
     nt__Encoder,
     size_refusal,
 )
+from .libraries import BrowserLibraries, bootstrap, module_path
 from .skill import AppSkill
 
 if TYPE_CHECKING:
@@ -840,12 +841,19 @@ class AppsConfig:
     """Guidance and starters used by skill_mounts and skill_files.
     Supplying this alone does not mount a guide or enable capabilities."""
 
+    browser_libraries: BrowserLibraries | None = None
+    """Serve workspace browser exports at _libs/ and compose an import map."""
+
     def __post_init__(self) -> None:
         """Copy ``static_assets`` and check its in-memory files, and
         validate ``csp_extend`` and ``request_deadline``, at
         construction: the traceback then points at the embedder's own
         call."""
         object.__setattr__(self, "static_assets", _frozen_assets(self.static_assets))
+        if self.browser_libraries and any(
+            prefix.strip("/").split("/")[0] == "_libs" for prefix in self.static_assets
+        ):
+            raise ValueError("_libs is reserved for browser libraries")
         self._check_csp_extend()
         self._check_request_deadline()
 
@@ -1469,6 +1477,20 @@ class AppRuntime:
         # reopen these paths whatever the config holds.
         if _unserved_top(rel) is not None:
             raise HttpError(404, f"not found: {request.path}")
+        libraries = self._config.browser_libraries
+        if libraries and rel.split("/")[0] == "_libs":
+            if rel == "_libs/imports.js":
+                return bootstrap(self._ws, libraries), False
+            path = module_path(self._ws, libraries, rel)
+            fs = self._ws.files.fs
+            if fs.getsize(path) > max(
+                self._config.max_response_bytes, self._config.max_binary_response_bytes
+            ):
+                raise HttpError(413, "Browser export exceeds the response budget")
+            response = _static_file(fs, path, request)
+            return replace(
+                response, headers={**response.headers, "cache-control": "no-store"}
+            ), False
         asset = self._asset_response(rel, request)
         if asset is not None:
             return asset, True

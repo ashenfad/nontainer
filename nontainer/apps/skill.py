@@ -110,6 +110,34 @@ def skill_files(config: AppsConfig | None = None) -> dict[str, bytes]:
 
     if frontend is None:
         frontend = (_GUIDE / "frontend.md").read_text(encoding="utf-8").strip()
+    if config and config.browser_libraries:
+        frontend += """
+
+### Reuse browser libraries
+
+Search with `ws-commons search WORDS`. Read the description and code before
+`ws-lib install NAME`. Use the same import in your own and installed apps.
+In `app/index.html` put this **before** any module or JSX loader, once:
+
+```html
+<script src="_libs/imports.js"></script>
+```
+
+Then use `import { Timeline } from "charts"` in a module. The map includes
+host libraries. No npm or manual map. Test with `ws-vitest` or `test_app`.
+
+To create a library, write plain ES modules in `shared/charts/dist/index.js`.
+Use relative imports with extensions inside the library. Files in `dist/`
+are public app assets. Keep private data outside. Add `shared/charts/ABOUT.md`
+with an example to offer the whole directory to peers. A version is optional
+in `package.json`. Check with `ws-lib check charts`. Wrap installed libraries
+instead of editing them. Run `ws-lib update charts` to adopt changes."""
+        if config.browser_libraries.sucrase:
+            frontend += """
+
+For JSX or TypeScript write one `shared/charts/src/index.tsx` (or .jsx or
+.ts) and run `ws-lib build charts` after edits. It generates `dist/index.js`
+without bundling or type checking. Keep any helper modules in dist/."""
     prefix = f"starters/{default}/"
     sources = sorted(
         {key.split("/")[2] for key in files if key.startswith(prefix)} - {"ABOUT.md"}
