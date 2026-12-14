@@ -27,7 +27,7 @@ dependencies = [
     # whose features nontainer uses; the CHANGELOG says which needed what.
     "termish>=0.6.0",
     "monkeyfs>=0.3.1",
-    "sandtrap[render]>=0.6.0",
+    "sandtrap[render]>=0.7.0",
     # Capped below 0.6: a new kvgit minor version may change the
     # storage format, as 0.5 did for disk stores.
     "kvgit>=0.5.3,<0.6",

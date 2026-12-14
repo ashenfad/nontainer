@@ -79,3 +79,65 @@ version = "1.2.0"
 [The roadmap](roadmap/commons.md) shows source-qualified requirements.
 Discovery reports these for inspection. It never installs dependencies,
 runs build code or consults a package index.
+
+## Managed Python libraries
+
+Commons includes package discovery, managed installation and local imports.
+Mounting the view adds `shared/` and `vendor/` to the Python search path and
+reserves `vendor/` and `ws-libs.toml` for managed writes. Register the view
+to enable both terminal commands. Use `sessions=[]` to keep local library
+support without exposing any peers. Workspaces without Commons keep their
+original import and write behavior. Use the
+local executor with Sandtrap's `Policy.extra_module_roots`. An embedder
+that replaces the default policy must supply its own import roots.
+
+```sh
+ws-lib install streaks
+python -c 'from streaks import bonus; print(bonus(3))'
+ws-lib ls
+ws-lib outdated
+ws-lib update streaks
+ws-lib remove streaks
+```
+
+The author edits `shared/streaks/__init__.py`. The consumer installs a
+pinned copy under `vendor/streaks/`. Both can use the same import, even
+after the provider session is deleted. Python checks granted modules, the
+workspace, `shared/`, then `vendor/`. Use relative imports inside the package.
+
+If the requested name already resolves to a granted module or local code,
+`ws-lib install` leaves the workspace unchanged and suggests an available
+alias. For example, if Python already provides `calendar`, retry with
+`ws-lib install calendar --as my_calendar` and use `import my_calendar`.
+The same check applies to explicit aliases. If local code later hides a
+pinned package, `ws-lib update` still updates the pin and warns about the
+import conflict.
+
+Only `ws-lib` writes to `vendor/` and `ws-libs.toml` in the workspace
+filesystem. Keep custom behavior in a wrapper calling the installed
+function. This protects ordinary edits. Checkouts, merges and trusted
+host code still operate on repository history. Removal works offline
+and refuses to discard local changes. Removing the last pin also removes
+the generated lockfile. Packages with requirements are refused until
+dependency resolution is supported.
+
+`ws-lib update streaks` follows the pin's session and path in the current capture. It replaces changed files and removes obsolete files. Missing sources, modified local files, unmanaged destinations, overlapping mounts and file/directory conflicts are refused. Pins cover relative file names and bytes including the description. The digest is SHA-256 of a sorted JSON object mapping relative paths to hex SHA-256 hashes, using Python's default JSON encoding. Empty directories, timestamps and the generated provenance file are excluded.
+
+The files and pins live in the consumer's history. They survive source deletion, follow forks and rewind together. A pin records what was copied. It does not keep an old producer commit alive or establish authorship. Embedders should use stable session IDs and avoid recycling them.
+
+Use `ws-lib outdated` to compare pins with the latest visible sources.
+A higher version with the same major is marked compatible. A downgrade
+or new major is marked breaking. Authors remain responsible for verifying API compatibility. A new digest with no comparable version change is reported
+separately. Only an explicit update replaces the installed copy.
+
+Plain output and `--jsonl` stay silent when nothing needs attention.
+`--json` returns an array, including `[]`. To check for changes on a
+schedule, filter results by source and remember the last reported
+revision before piping a message to `ws-wake -`. A pending update can
+appear again on every poll.
+
+A client executes with the caller's grants. Installing a client grants
+no access to another session's database or service. Publication includes
+only `app/` by default. Pass explicit paths to `Store.publish` to bundle
+required packages and provide the corresponding import settings to
+`Publication.open`.
