@@ -77,7 +77,8 @@ package must own its children even when another provider has the same name.
 Never import directly from peers' mutable heads.
 
 Python libraries use an optional `pyproject.toml`. Other runtimes can
-adopt their own native manifests. A package can declare a dependency
+adopt their own native manifests. The [browser library spike](browser-libraries.md)
+uses `package.json` and ES modules. A Python package can declare a dependency
 with a bounded range and identify its source by session and path.
 
 ```toml

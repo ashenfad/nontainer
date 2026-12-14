@@ -280,8 +280,9 @@ kind, library runtime if applicable, and local name.
 These are three edges even if the revisions coincide. Removing either
 package leaves the others intact. A TypeScript source compiled to an ES
 module still targets the browser. Do not create another dependency for
-the source language. The browser row illustrates a separate implementation
-track. S4 can test it with a fixture before that installer exists.
+the source language. The [browser library spike](browser-libraries.md)
+explores that row independently. S4 can test it with a fixture before
+that installer exists.
 
 Read existing `ws-libs.toml` pins as Python without rewriting them.
 Let each runtime supply normalized library records. Combine them with
