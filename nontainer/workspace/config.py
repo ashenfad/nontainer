@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import AbstractContextManager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import MappingProxyType, ModuleType
 from typing import TYPE_CHECKING, Any, Literal
@@ -589,6 +589,18 @@ class Profile:
         object.__setattr__(self, "variables", MappingProxyType(dict(variables)))
         object.__setattr__(self, "root", normalize_root(self.root))
         object.__setattr__(self, "ignore", tuple(self.ignore))
+
+    @classmethod
+    def selected(cls, ws: Workspace) -> Profile:
+        """Derive a helper profile from the resources selected for this run.
+
+        Preserve per-workspace HostObject factories. Exclude the environment
+        registry and dispatch-bound services client. Narrow the returned
+        host_objects before adding task inputs. The caller must keep the
+        source invocation alive until its helpers finish. Use of() instead
+        when a new session should select its own environment.
+        """
+        return replace(cls.of(ws), python=ws._selected_python)
 
     @classmethod
     def of(cls, ws: Workspace) -> Profile:

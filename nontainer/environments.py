@@ -133,6 +133,7 @@ class _Selection:
     config: PythonConfig
     context: EnvironmentContext
     scopes: _Scopes | None
+    injected_client: bool = False
 
 
 _DEFAULT = object()
@@ -164,7 +165,9 @@ def select_python(
         host_objects=objects,
         environments={},
         _services_factory=hook,
-        _selection=_Selection(config, ctx, _scopes),
+        _selection=_Selection(
+            config, ctx, _scopes, services is not _DEFAULT and services is not None
+        ),
     )
 
 
@@ -182,8 +185,17 @@ def _prepare_python(ws: Workspace, config: PythonConfig) -> PythonConfig:
         if config.environments:
             config = select_python(config, scopes.live)
     else:
+        ws._selected_python = config
         return config
+    # A scratch helper may narrow the selected resources. Keep each host
+    # object's factory, but leave the invocation-bound service client behind.
     objects = dict(config.host_objects)
+    selected = objects.copy()
+    if selection is not None and selection.injected_client:
+        del selected["services"]
+    ws._selected_python = replace(
+        config, host_objects=selected, _services_factory=None, _selection=None
+    )
     if config._services_factory is not None:
         if "services" in objects:
             raise ValueError("environment already supplies 'services'")

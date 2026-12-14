@@ -329,6 +329,7 @@ def test_provider_receives_own_context_and_no_root_client_or_live_resources():
             provider = select_python(p, ctx, services="child")
             with store.open("b", python=provider) as b:
                 assert b.environment_context == ctx
+                assert Profile.selected(b).python.host_objects == {"identity": "b"}
                 assert b.runtime.python_config.host_objects == {
                     "identity": "b",
                     "services": "child",
@@ -442,3 +443,23 @@ document.querySelector('#book').onclick = async () => {
         unit = tools.terminal("ws-pytest")
         assert not unit.is_error and "1 passed" in unit.text, unit.text
         assert live.read() == ["real"]
+
+
+def test_selected_profile_preserves_factories_and_never_reselects_live():
+    live = Rows(["live"])
+    config = python_for(live)
+    with Store(memory=True) as store, store.open("a", python=config) as ws:
+        assert Profile.of(ws).python is config
+        with draft_workspace(ws, "test") as draft:
+            selected = Profile.selected(draft)
+            assert not selected.python.environments
+            objects = selected.python.host_objects
+            assert objects["db"] is not live
+            assert objects["fixture"].factory is not None
+            with store.open("helper", profile=selected) as helper:
+                actual = helper.runtime.python_config.host_objects
+                assert actual["db"] is objects["db"]
+                assert (
+                    actual["fixture"].obj
+                    is not draft.runtime.python_config.host_objects["fixture"].obj
+                )
