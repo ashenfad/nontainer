@@ -111,20 +111,82 @@ def test_protection_updates_and_rewind():
                 assert not child.terminal("rm ws-libs.toml")
 
 
+def test_granted_module_refuses_install_and_suggests_a_working_alias():
+    with Store(memory=True) as store:
+        publish(store, 4)
+        with closing(view(store)) as v, store.open("game", mounts=v.mounts) as ws:
+            v.register(ws)
+            result = ws.terminal("ws-lib install calendar")
+            assert not result and "granted module" in result.stderr
+            assert not ws.files.exists("ws-libs.toml")
+            assert not ws.files.exists("vendor/calendar")
+            command = result.stderr.split("Try ")[1].strip()
+            assert command == "ws-lib install calendar --as my_calendar"
+            assert ws.terminal(command)
+            assert (
+                ws.run_python(
+                    "import calendar, my_calendar; print(calendar.isleap(2024), my_calendar.special)"
+                ).stdout
+                == "True 7\n"
+            )
+
+
+def test_alias_skips_pins_and_local_names_and_preserves_existing_files():
+    with Store(memory=True) as store:
+        publish(store, 4)
+        with closing(view(store)) as v, store.open("game", mounts=v.mounts) as ws:
+            v.register(ws)
+            assert ws.terminal("ws-lib install calendar --as my_points")
+            lock = ws.files.get("ws-libs.toml")
+            ws.files.write("points.py", "score=1")
+            ws.files.write("shared/my_points_2/__init__.py", "score=2")
+            for args, conflict in [
+                ("", "points.py"),
+                (" --as calendar", "granted module"),
+                (" --as my_points", "already in use"),
+            ]:
+                result = ws.terminal("ws-lib install points" + args)
+                assert not result and conflict in result.stderr
+                assert "ws-lib install points --as my_points_3" in result.stderr
+                assert ws.files.get("ws-libs.toml") == lock
+                assert not ws.files.exists("vendor/points")
+            assert ws.terminal("ws-lib install points --as my_points_3")
+            assert (
+                ws.run_python(
+                    "import points, my_points, my_points_3; print(points.score, my_points.special, my_points_3.score())"
+                ).stdout
+                == "1 7 4\n"
+            )
+
+
+def test_later_local_module_does_not_redirect_a_pinned_update():
+    with Store(memory=True) as store:
+        publish(store, 4)
+        with closing(view(store)) as v, store.open("game", mounts=v.mounts) as ws:
+            v.register(ws)
+            assert ws.terminal("ws-lib install points")
+            ws.files.write("points.py", "score=1")
+        publish(store, 8)
+        with closing(view(store)) as v, store.open("game", mounts=v.mounts) as ws:
+            v.register(ws)
+            result = ws.terminal("ws-lib update points")
+            assert (
+                result and "Warning" in result.stdout and "points.py" in result.stdout
+            )
+            assert "ws-lib install points --as my_points" in result.stdout
+            assert ws.files.get("vendor/points/value") == b"8"
+            assert ws.files.get("points.py") == b"score=1"
+
+
 def test_remove_one_alias_without_a_source_and_rewind():
     with Store(memory=True) as store:
         publish(store, 4)
         with closing(view(store)) as v, store.open("game", mounts=v.mounts) as ws:
             v.register(ws)
-            assert "granted module" in ws.terminal("ws-lib install calendar").stdout
-            ws.files.write("points.py", "score=1")
-            result = ws.terminal("ws-lib install points")
-            assert result and "points.py" in result.stdout and "--as" in result.stdout
             assert ws.terminal("ws-lib install points --as local_score")
+            assert ws.terminal("ws-lib install points")
             assert ws.terminal("ws-lib remove points")
             assert not ws.files.exists("vendor/points")
-            assert ws.files.exists("points.py")
-            assert ws.terminal("ws-lib remove calendar")
             assert not ws.terminal("ws-lib remove points")
             assert ws.terminal("ws-lib install points")
             assert ws.terminal("ws-lib remove points")

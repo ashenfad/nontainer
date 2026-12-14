@@ -103,8 +103,10 @@ def test_local_name_requires_explicit_alias_and_notes_stay_discoverable(store):
         ws.files.write("shared/kit/__init__.py", "local = True")
         assert "notes" in ws.terminal("ws-commons search commons").stdout
         assert "__init__.py" in ws.terminal("ws-lib install notes").stderr
-        assert "--as" in ws.terminal("ws-lib install kit").stdout
-        assert ws.terminal("ws-lib remove kit")
+        result = ws.terminal("ws-lib install kit")
+        assert not result and "shared/kit/__init__.py" in result.stderr
+        assert "ws-lib install kit --as my_kit" in result.stderr
+        assert not ws.files.exists("vendor/kit")
         assert not ws.files.exists("ws-libs.toml")
         assert "import other" in ws.terminal("ws-lib install kit --as other").stdout
 

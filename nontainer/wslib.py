@@ -154,11 +154,31 @@ def _shadow(ws: Workspace, fs: Any, name: str) -> str | None:
     if name == "host" or any(m.partition(".")[0] == name for m in modules):
         return "a granted module"
     for folder in ("", "shared/"):
-        for suffix in (".py", "/__init__.py"):
+        for suffix in ("/__init__.py", ".py"):
             path = folder + name + suffix
             if fs.exists(posixpath.join(ws.root, path)):
                 return path
     return None
+
+
+def _alternative(
+    ws: Workspace, fs: Any, vendor: str, pins: Mapping[str, Any], name: str
+) -> str:
+    """Suggest a command using an available import name for this listing."""
+    stem = "my_" + re.sub(r"[^a-zA-Z0-9_]", "_", name)
+    alias = stem
+    index = 1
+    while True:
+        dest = f"{vendor}/{alias}"
+        if (
+            alias not in pins
+            and not fs.exists(dest)
+            and not fs.exists(dest + ".py")
+            and not _shadow(ws, fs, alias)
+        ):
+            return f"ws-lib install {name} --as {alias}"
+        index += 1
+        alias = f"{stem}_{index}"
 
 
 def _remove(
@@ -220,16 +240,24 @@ def _run(
             pass
         case _:
             raise ValueError(_USAGE)
+    if args[0] == "install" and name not in rows:
+        raise ValueError("Unknown contribution")
     if not _package(package):
-        raise ValueError("Use a Python package name (install NAME --as PACKAGE)")
+        if args[0] == "install":
+            raise ValueError(
+                f"Invalid Python package name. Try {_alternative(ws, fs, vendor, pins, name)}"
+            )
+        raise ValueError("Use a Python package name")
     dest = f"{vendor}/{package}"
     old = {}
     if args[0] == "install":
-        if name not in rows:
-            raise ValueError("Unknown contribution")
-        if package in pins or fs.exists(dest):
-            raise ValueError("Already present. Use update for managed packages.")
         row = rows[name]
+        if package in pins and pins[package]["source"] == row.source:
+            raise ValueError(f"Already installed. Use ws-lib update {package}")
+        if package in pins or fs.exists(dest):
+            raise ValueError(
+                f"Package name already in use. Try {_alternative(ws, fs, vendor, pins, name)}"
+            )
     else:
         if package not in pins:
             raise ValueError("Not installed")
@@ -252,6 +280,16 @@ def _run(
             else "Managed packages require __init__.py"
         )
         raise ValueError(f"{problem}: {detail}")
+    shadow = _shadow(ws, fs, package)
+    warning = ""
+    if shadow:
+        alternative = _alternative(ws, fs, vendor, pins, name)
+        conflict = f"Python resolves {package} to {shadow}."
+        if args[0] == "install":
+            raise ValueError(f"{conflict} Try {alternative}")
+        # A local file can appear after installation. The pin still identifies
+        # the source to update, even if a bare import now finds the local file.
+        warning = f"Warning: {conflict} To use a separate alias, try {alternative}"
     pins[package] = {
         "source": row.source,
         "revision": row.revision,
@@ -273,12 +311,7 @@ def _run(
     finally:
         _installing.reset(token)
     message = f"{args[0]} {package} from {row.source} at {row.revision[:12]} in vendor/{package}/"
-    if shadow := _shadow(ws, fs, package):
-        return (
-            message
-            + f"\nWarning: import {package} resolves to {shadow}. Use ws-lib remove {package} and ws-lib install {name} --as ALIAS."
-        )
-    return message + f"\nPython: import {package}"
+    return message + "\n" + (warning or f"Python: import {package}")
 
 
 def command(
