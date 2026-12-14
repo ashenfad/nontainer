@@ -33,7 +33,13 @@ class _PostFailure(Exception):
 @contextmanager
 def _phase(draft, factory, discovery, log_sink):
     python, apps = factory(draft, discovery)
-    child = draft.store.resolve(draft.ref, root=draft.root, python=python, cache=False)
+    child = draft.store.resolve(
+        draft.ref,
+        root=draft.root,
+        python=python,
+        cache=False,
+        mounts=draft._settings.mounts,
+    )
     with linked_runtime(draft, child):
         yield AppRuntime(child, apps, frozen=True, log_sink=log_sink)
 
