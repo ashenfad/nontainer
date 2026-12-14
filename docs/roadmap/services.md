@@ -32,8 +32,11 @@ routes = ["GET /api/records", "GET /api/coverage"]
 `ABOUT.md` explains whose shifts these are, the day and time conventions,
 the returned fields and an example. The whole contribution directory is
 visible to eligible peers. Keep the database, credentials and real records
-outside it. A skill or Python package can live alongside the service.
-Installing the package and binding the service are independent decisions.
+outside it. One listing can offer a service, a Python client and a
+browser component. Each has its own declaration and validation. A
+browser package would use `package.json` without requiring Python files.
+Installing either library and binding the service are independent
+decisions. A chart only needs data passed to it by the dashboard.
 
 The owner runs `ws-service check staffing` and commits the offer. The
 dashboard author discovers the contributions, chooses local names and
@@ -264,12 +267,30 @@ For example, `dependencies(viewer, consumer=...)` selects outgoing edges,
 both filters gives the visible collection.
 Use the same rows for a session inspector, a collection-wide graph and
 reverse lookups. Key consumers by kind and ID plus immutable version for
-publications. Key providers by source. Label edges as library (local name,
-revision and optional version) or service (local name and bound routes).
-Compute the graph from `ws-libs.toml`, `ws-services.toml` and selected
-publication dependencies. Never execute code, scan traces or infer imports.
-Only expose an edge when the viewer may see both ends. No reverse registry,
-background indexing or graph-wide scan on an ordinary workspace open.
+publications. Key providers by source. Keep consumer kind separate from
+dependency kind. Within one consumer, identify a declaration by dependency
+kind, library runtime if applicable, and local name.
+
+| Dependency | Runtime | Local name | Source | Details |
+| --- | --- | --- | --- | --- |
+| library | `python` | `staffing` | `project-37:shared/staffing` | Pinned revision and optional Python package version |
+| library | `browser` | `staffing` | `project-37:shared/staffing` | Independently pinned revision and optional browser package version |
+| service | — | `shifts` | `project-37:shared/staffing` | Bound GET routes |
+
+These are three edges even if the revisions coincide. Removing either
+package leaves the others intact. A TypeScript source compiled to an ES
+module still targets the browser. Do not create another dependency for
+the source language. The browser row illustrates a separate implementation
+track. S4 can test it with a fixture before that installer exists.
+
+Read existing `ws-libs.toml` pins as Python without rewriting them.
+Let each runtime supply normalized library records. Combine them with
+`ws-services.toml` and selected publication dependencies. Filter
+`ws-service consumers` to service edges and `ws-lib consumers` to library
+edges, distinguishing their runtimes. Never execute code, scan traces or
+infer imports. Only expose an edge when the viewer may see both ends.
+No reverse registry, background indexing or graph-wide scan on an
+ordinary workspace open.
 
 ## Publication and lifetime
 
@@ -279,9 +300,12 @@ Keep the default `Store.publish` selection unchanged. Give the embedder a
 helper to select local service names and already installed libraries from
 one clean consumer commit. Validate the selection before publishing.
 
-- Include only selected library trees and their pins. Store a versioned,
-  filtered dependency description in immutable `Version.info` alongside
-  the app snapshot. Keep private identifiers in host-controlled metadata
+- Select libraries by runtime and local name. Include only the files
+  needed for that runtime and the corresponding pins. A browser export
+  must never expose the whole mixed contribution, Python files or
+  manifests. Store a versioned, filtered dependency description in
+  immutable `Version.info` alongside the app snapshot. Keep private
+  identifiers in host-controlled metadata
   inaccessible to public visitors. Never ship the whole workspace lockfile
   by accident. No new credentials or copies of provider data travel.
 - Recheck access for the deployment's own identity and audience. By default
@@ -309,7 +333,7 @@ S3. Run S4 and S5 in parallel after S3. S6 joins both.
 | S1 | Extend Commons metadata, commands and managed writes. Agree on source, route and binding formats. | Duplicate display names, custom roots, stale captures, changed offers, aliases, failed writes, rewind, read-only forks and malformed manifests. Check every declared route. Preserve an unused mount's zero payload reads. |
 | S2 | Exercise the reader factory, process transport and frozen app dispatch with a host-supplied binding. | Distinguish empty, denied, missing, timeout and failure. Try a mutating GET, private route, nested call and concurrent edit. Saturate workers. Verify no wrong database, leaked capability, deadlock or retained snapshot. |
 | S3 | Join explicit binding to runtime authorization. Add capability-aware primer and app skill examples. | Require `use` before calling. Test terminal Python, inline Python, preview, `test_app`, scheduled commands and app schedules. Check revoke and restore, checkout, fork, deletion and an offline provider. Verify no changes when disabled. |
-| S4 | Add dependency iteration and `ws-service consumers` using Commons visibility. | Match by source across aliases, multiple listings and forks. Verify current visibility, partial results and no message authority. Measure cold and warm scans with 10, 100 and 1,000 sessions. |
+| S4 | Add dependency iteration and `ws-service consumers` using Commons visibility. | Match by source across aliases, multiple listings and forks. Keep same-name Python, browser and service edges distinct. Verify current visibility, partial results and no message authority. Measure cold and warm scans with 10, 100 and 1,000 sessions. |
 | S5 | Add selected publication dependencies and frozen calls, coordinating with [Commons B2](commons.md#integration-after-the-first-trials). | Verify different deployment audiences, independent versions, rollback, unrelated package exclusion and both deletion cases. Replay a page and a scheduled route without a Commons mount. |
 | S6 | Integrate publication rows, exercise both Studio harnesses and repeat the lab trials against the SDK. | Compare session and publication graphs. Check Agno and agex with the same guidance. Reopen the stored dashboard, change both databases, revoke each source and verify real browser output. |
 
@@ -339,4 +363,6 @@ request from a blocked consumer, independently of the runtime contract.
 Review the proposed error surface, route refresh behavior and publication
 selection API before implementation. Defer automatic client installation,
 package-derived bindings, writes, cross-user publication, automated outreach
-and TypeScript parity. Existing clients can accept a local binding name.
+and parity with the TypeScript SDK. Browser library delivery can proceed
+independently of service dispatch. Existing clients can accept a local
+binding name.
