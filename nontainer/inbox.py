@@ -180,6 +180,9 @@ class Note:
     redelivered: str = field(default="", compare=False)
     """What an earlier failed turn did after reading this note."""
 
+    passive: bool = False
+    """An informational event that can accompany a turn but never start one."""
+
     _schedule_texts: tuple[_ScheduleText, ...] = field(
         default=(), repr=False, compare=False
     )
@@ -574,7 +577,15 @@ def _note_to_json(note: Note) -> bytes:
     if note.images:
         # The bytes are blobs of their own (``image/<id>/<n>``).
         data["images"] = [{"label": image.label} for image in note.images]
-    for key in ("origin", "hold", "final", "command", "redelivered", "_schedule_texts"):
+    for key in (
+        "origin",
+        "passive",
+        "hold",
+        "final",
+        "command",
+        "redelivered",
+        "_schedule_texts",
+    ):
         if value := getattr(note, key):
             data[key] = value
     return json.dumps(data, separators=(",", ":")).encode()
@@ -598,6 +609,7 @@ def _note_from_json(raw: bytes) -> Note:
         ),
         origin=data.get("origin"),
         hold=data.get("hold", False),
+        passive=data.get("passive", False),
         final=data.get("final", False),
         command=data.get("command", ""),
         redelivered=data.get("redelivered", ""),
@@ -824,10 +836,14 @@ class Inbox:
         if_absent: bool = False,
         origin: str | None = None,
         hold: bool = False,
+        passive: bool = False,
         final: bool = False,
         command: str = "",
     ) -> Note:
         """Queue a note for the next tool result; returns it.
+
+        A passive event waits for an independently started turn. It is
+        held automatically and cannot satisfy a wake or a wait on its own.
 
         Callable from any thread at any moment, including while the
         agent is inside a tool call — which is the whole point.
@@ -849,6 +865,8 @@ class Inbox:
         ``images`` come with the note (:class:`NoteImage`): its rendered
         text names them, and a harness shows them to the model beside it.
         """
+        if passive and (kind != "event" or origin is not None):
+            raise ValueError("Only unscheduled event notes can be passive")
         supplied = id is not None
         note_id = _check_id(id) if supplied else _mint("n")
         if note_id.startswith((_SCHEDULE_ID, _RECEIPT_ID)):
@@ -863,7 +881,8 @@ class Inbox:
             answer=answer,
             images=_check_images(images),
             origin=origin,
-            hold=hold,
+            hold=hold or passive,
+            passive=passive,
             final=final,
             command=command,
         )
@@ -966,7 +985,7 @@ class Inbox:
     def wait(
         self, timeout: "float | None" = None, *, poll: float = 0.5
     ) -> "list[Note]":
-        """Block until a note is pending, or ``timeout`` seconds pass;
+        """Block until a non-passive note is pending, or ``timeout`` seconds pass;
         returns what is pending (``[]`` on a timeout). Delivers nothing.
 
         A put through this object wakes it at once. Notes another
@@ -981,7 +1000,7 @@ class Inbox:
             # the wait.
             with self._news:
                 found = self.pending()
-                if found:
+                if any(not note.passive for note in found):
                     return found
                 left = None if deadline is None else deadline - time.monotonic()
                 if left is not None and left <= 0:
@@ -1011,7 +1030,7 @@ class Inbox:
                 self._watchers.add(watcher)
             try:
                 found = self.pending()
-                if found:
+                if any(not note.passive for note in found):
                     return found
                 left = None if deadline is None else deadline - loop.time()
                 if left is not None and left <= 0:
@@ -1146,6 +1165,7 @@ class Inbox:
         *,
         opening: bool = False,
         held_only: bool = False,
+        require_trigger: bool = False,
         schedule_origins: Callable[[], set[str]] | None = None,
     ) -> list[Note]:
         """Move the pending notes ``ids`` (every pending one for
@@ -1194,6 +1214,11 @@ class Inbox:
                             continue
                 row.state, row.attempt, row.at = _DELIVERED, to, now
                 taken.append(note)
+            if require_trigger and taken and all(note.passive for note in taken):
+                # A competing reader may have taken the trigger, or a
+                # removed schedule may just have lost its last note.
+                _put_back(rows, [note.id for note in taken])
+                taken.clear()
             return taken, added, removed
 
         try:
@@ -1213,6 +1238,7 @@ class Inbox:
         ids: Iterable[str] | None = None,
         *,
         held_only: bool = False,
+        require_trigger: bool = False,
         schedule_origins: Callable[[], set[str]] | None = None,
     ) -> tuple[str, list[Note]]:
         """Take every pending note into a fresh attempt; returns that
@@ -1244,6 +1270,7 @@ class Inbox:
             wanted,
             opening=True,
             held_only=held_only,
+            require_trigger=require_trigger,
             schedule_origins=schedule_origins,
         )
 
@@ -1612,6 +1639,7 @@ def _check_same(existing: Note, note: Note) -> None:
         "images",
         "origin",
         "hold",
+        "passive",
         "final",
         "command",
     ):

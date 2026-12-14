@@ -685,6 +685,7 @@ class Toolset:
         apps: Any = None,
         sessions: Any = None,
         sessions_interface: SessionsInterface = "tool",
+        send_to: Iterable[str] | Callable[[], Iterable[str]] | None = None,
         terminal_primer: str | None = None,
         python_primer: str | None = None,
         vision: bool = True,
@@ -703,16 +704,22 @@ class Toolset:
         self.terminal_sessions = (
             sessions is not None and sessions_interface == "terminal"
         )
-        if self.terminal_sessions and (
+        self._session_commands = self.terminal_sessions or send_to is not None
+        if self._session_commands and (
             workspace.frozen or getattr(workspace, "_schedule_fire", None)
         ):
             raise ValueError("ws-sessions requires an ordinary writable workspace")
-        if self.terminal_sessions and not (
+        if self._session_commands and not (
             workspace.runtime.supports_commands or workspace.runtime.supports_ws_verbs
         ):
             raise ValueError(
                 "this executor cannot run ws-sessions; use sessions_interface='tool'"
             )
+        self._send = None
+        if send_to is not None:
+            from .wssessions import sender
+
+            self._send = sender(workspace, send_to)
         if calls not in ("in_place", "fork"):
             raise ValueError(f"calls must be 'in_place' or 'fork': {calls!r}")
         if wait_limit is not None and not wait_limit > 0:
@@ -891,6 +898,11 @@ class Toolset:
             from .render import SESSIONS_DESCRIPTION
 
             descriptions["sessions"] = SESSIONS_DESCRIPTION
+        if self._send is not None:
+            descriptions["terminal"] += (
+                '\nUse ws-sessions send SESSION "note" or pipe to ws-sessions send SESSION - '
+                "to leave information for another session’s next turn without waking it."
+            )
         self._descriptions = descriptions
 
     # ------------------------------------------------------------------
@@ -1199,7 +1211,7 @@ class Toolset:
                 is_error=result.exit_code != 0 or bool(note),
             )
 
-        delegate_wait = threading.Event() if self.terminal_sessions else None
+        delegate_wait = threading.Event() if self._session_commands else None
 
         def work(ws: Workspace) -> Any:
             if delegate_wait is None:
@@ -1209,10 +1221,12 @@ class Toolset:
             stopped = _stopped_by_interrupt(ws, cancelled)
             with terminal_sessions(
                 ws,
-                self.sessions,
+                self.sessions if self.terminal_sessions else None,
                 lambda: self._wait_stop(stopped),
                 self.wakes,
                 delegate_wait,
+                send=self._send,
+                calls=self.call_table,
             ):
                 return ws.terminal(command, cwd=cwd or root)
 

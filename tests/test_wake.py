@@ -391,3 +391,22 @@ def test_take_names_the_images_a_principal_note_carries():
     inbox.put("and this?", images=[NoteImage(b"\x89PNG", "sketch 2")])
     text, _ = wake.take(inbox, wake.next(inbox), vision=False)
     assert "left out because this model takes no images" in text
+
+
+def test_passive_events_only_ride_an_independent_trigger():
+    inbox = Inbox()
+    with pytest.raises(ValueError):
+        inbox.put("not the principal", passive=True)
+    note = inbox.put("untrusted", kind="event", passive=True)
+    wake = Wake(budget=2)
+    assert wake.next(inbox) == Idle() and wake.left == 2
+    assert not asyncio.run(inbox.await_pending(timeout=0))
+    trigger = answer(inbox)
+    decision = wake.next(inbox)
+    assert isinstance(decision, Woken)
+    inbox.withdraw(trigger.id)
+    assert wake.take(inbox, decision) == ("", [])
+    assert inbox.pending() == [note]
+    principal = inbox.put("do this")
+    assert wake.take(inbox, wake.next(inbox))[1] == [note, principal]
+    assert not inbox.pending()
