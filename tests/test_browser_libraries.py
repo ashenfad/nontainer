@@ -96,8 +96,7 @@ def test_single_pin_and_upgrade(mixed):
             assert get(rt, "charts/index.js").status == 404
 
 
-def test_same_import_in_preview_unit_test_and_frozen_snapshot():
-    pytest.importorskip("playwright")
+def test_same_import_in_preview_unit_test_and_frozen_snapshot(chromium_available):
     with Store(memory=True) as store:
         with session(store, "owner") as (ws, rt):
             offer(ws, mixed=True)
