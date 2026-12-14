@@ -117,6 +117,7 @@ FERRY = FerrySpec(
         "--user-agent",
         "-H",
         "--bind",
+        "--env",
         "-w",
         "--write-out",
     ),

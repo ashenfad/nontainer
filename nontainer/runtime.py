@@ -156,9 +156,10 @@ class Runtime:
         self._closed = False
         self._interrupts = 0
         self._interrupts_lock = threading.Lock()
-        # Runtimes running calls on this workspace's behalf (a forked
-        # call's scratch session): interrupt() reaches them too.
+        # Drain every linked worker. Interrupt only those executing the
+        # current operation, never an independent background tool fork.
         self._linked: set[Runtime] = set()
+        self._inline: set[Runtime] = set()
         if python is not None:
             self._python_config = python
         else:
@@ -819,24 +820,31 @@ class Runtime:
             return False
         with self._interrupts_lock:
             self._interrupts += 1
+            inline = list(self._inline)
         interrupt = getattr(self._executor, "interrupt", None)
-        return bool(interrupt()) if interrupt is not None else False
+        stopped = bool(interrupt()) if interrupt is not None else False
+        for runtime in inline:
+            stopped = runtime.interrupt() or stopped
+        return stopped
 
-    def _link(self, runtime: "Runtime") -> None:
+    def _link(self, runtime: "Runtime", *, interrupt: bool = False) -> None:
         """:meth:`drain` here also reaches ``runtime`` from now on: the
         runtime of a fork running a call for this workspace, kept until
         :meth:`_unlink` once its processes are confirmed gone. Refused
         once this runtime is closed, so no call starts on a fork after a
-        drain. :meth:`interrupt` does not reach it: a forked call stops
-        through its row in the call table."""
+        drain. Only an inline worker opts in to :meth:`interrupt`.
+        A forked call stops through its row in the call table."""
         with self._interrupts_lock:
             if self._closed:
                 raise RuntimeError("Runtime is closed")
             self._linked.add(runtime)
+            if interrupt:
+                self._inline.add(runtime)
 
     def _unlink(self, runtime: "Runtime") -> None:
         with self._interrupts_lock:
             self._linked.discard(runtime)
+            self._inline.discard(runtime)
 
     def _prune_linked(self) -> None:
         """Unlink the closed runtimes whose processes are confirmed gone,
