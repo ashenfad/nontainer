@@ -239,3 +239,30 @@ def test_unit_import_resolves_host_module_dependencies(chromium_available):
         )
         result = ws.terminal("ws-vitest")
         assert result, result
+
+
+def test_sparse_fork_keeps_host_imports_without_hidden_libraries(chromium_available):
+    config = AppsConfig(
+        browser_libraries=BrowserLibraries({"ui": "./vendor/ui.js"}),
+        static_assets={"vendor": {"ui.js": b"export const count = 3"}},
+    )
+    with Store(memory=True) as store, store.open("parent") as ws:
+        enable_apps(ws, config)
+        ws.files.write("shared/private/dist/index.js", "export const value = 4")
+        ws.files.write("app/index.html", "ok")
+        ws.files.write(
+            "tests/ui.test.js",
+            """import {test, expect} from 'vitest';
+            import {count} from 'ui';
+            test('host import', () => expect(count).toBe(3));""",
+        )
+        ws.commit()
+        with ws.fork("child", paths=["app/", "tests/"]) as child:
+            rt = enable_apps(child, config)
+            assert browser_paths(child, config.browser_libraries) == ("app/",)
+            script = get(rt, "imports.js")
+            assert script.status == 200 and "vendor/ui.js" in script.text
+            assert "private" not in script.text
+            assert get(rt, "private/index.js").status == 404
+            result = child.terminal("ws-vitest")
+            assert result, result
