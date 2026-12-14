@@ -1,4 +1,4 @@
-"""Two real process boundaries. No Commons registration or metadata parsing."""
+"""Real process boundaries. No Commons registration or metadata parsing."""
 
 import gc
 import json
@@ -13,9 +13,9 @@ from typing import NamedTuple
 
 import pytest
 
-from nontainer import HostObject, PythonConfig, Store
+from nontainer import PythonConfig, Store
 from nontainer.apps import request
-from nontainer.apps._service import ServiceCalls, ServiceStub
+from nontainer.apps._service import services_object
 from nontainer.apps.dispatch import AppRuntime
 
 SOURCE = "owner:shared/staff"
@@ -49,92 +49,96 @@ class Database:
         self.value = value
 
 
-class Reader:
-    """Only this facade crosses into provider code."""
-
-    def __init__(self, database):
-        self._database = database
-
-    def read(self):
-        return self._database.read()
+class Target(NamedTuple):
+    session: str
+    commit: str
+    bindings: dict[str, Binding]
 
 
 class Host:
-    def __init__(self, store):
+    def __init__(self, store, capacity=1):
         self.store = store
         self.db = Database("provider")
-        self.slots = threading.BoundedSemaphore(1)
+        self.databases = {"owner": self.db}
+        self.capacity = capacity
+        self.slots = threading.BoundedSemaphore(capacity)
         self.allowed = True
         self.resolutions = []
         self.opened = []
         self.snapshots = []
-        self.active = None
-
-    def resolve(self, caller, source, route):
-        self.resolutions.append((caller, source, route))
-        if self.allowed and (caller, source, route) == (
-            "dashboard",
-            SOURCE,
-            "GET /api/records",
-        ):
-            return self.store.repo.branches["owner"]
+        self.active = {}
+        self.bindings = {
+            "dashboard": {
+                "staff": Binding(SOURCE, ("GET /api/records", "GET /api/_private"))
+            },
+            "owner": {},
+        }
+        self.visible = {"dashboard": {"owner"}, "owner": set()}
 
     @contextmanager
-    def open_reader(self, caller, source, commit):
-        self.opened.append((caller, source, commit))
-        # A whole-session snapshot could still read the owner's private
-        # files. This host packages just the approved handler from that ref.
-        with Store(memory=True) as isolated:
-            with self.store.resolve(f"owner@{commit}") as snapshot:
-                with isolated.open("api") as app:
-                    app.files.write(RECORDS, snapshot.files.read(RECORDS))
-                    ref = app.ref
-            cfg = PythonConfig(
-                isolation="process", host_objects={"db": Reader(self.db)}
-            )
-            with isolated.resolve(ref, python=cfg, cache=False) as reader:
-                self.active = reader
-                try:
-                    yield reader
-                finally:
-                    self.active = None
-                    self.snapshots.extend([weakref.ref(reader), weakref.ref(snapshot)])
+    def resolve(self, caller, binding, route):
+        self.resolutions.append((caller, binding.source, route))
+        session = binding.source.split(":")[0]
+        if not self.allowed or session not in self.visible[caller]:
+            raise PermissionError
+        commit = self.store.repo.branches[session]
+        yield Target(session, commit, self.bindings[session].copy())
 
-    def calls(self, timeout=5, open_reader=None):
-        binding = Binding(SOURCE, ("GET /api/records", "GET /api/_private"))
-        return ServiceCalls(
-            "dashboard",
-            {"staff": binding},
-            self.resolve,
-            open_reader or self.open_reader,
-            self.slots,
-            timeout,
+    @contextmanager
+    def open_provider(self, call, child):
+        self.opened.append(call)
+        cfg = PythonConfig(
+            isolation="process",
+            host_objects={"db": self.databases[call.target], "services": child},
         )
+        with self.store.resolve(
+            f"{call.target}@{call.commit}", python=cfg, cache=False
+        ) as ws:
+            self.active[call.target] = ws
+            try:
+                yield ws
+            finally:
+                del self.active[call.target]
+                self.snapshots.append(weakref.ref(ws))
 
-    def dashboard(self, **kwargs):
+    @contextmanager
+    def dashboard(self, open_provider=None, **kwargs):
+        obj = services_object(
+            "dashboard",
+            self.bindings["dashboard"],
+            self.resolve,
+            open_provider or self.open_provider,
+            self.slots,
+            interrupted=lambda: ws.runtime.interrupts,
+            **kwargs,
+        )
         objects = {
-            "services": HostObject(self.calls(**kwargs), stub=ServiceStub),
+            "services": obj,
             "db": Database("consumer"),
             "testdb": Database("test"),
         }
         python = PythonConfig(isolation="process", host_objects=objects)
-        return self.store.open("dashboard", python=python)
+        with self.store.open("dashboard", python=python) as ws:
+            yield ws
+
+    def assert_closed(self, workers):
+        assert not self.active
+        gc.collect()
+        assert len(self.snapshots) == len(self.opened)
+        assert all(ref() is None for ref in self.snapshots)
+        assert set(multiprocessing.active_children()) <= workers
+        for _ in range(self.capacity):
+            assert self.slots.acquire(blocking=False)
 
 
 @pytest.fixture
 def pair():
     with Store(memory=True) as store, store.open("owner") as owner:
-        owner.files.write("secret.txt", "confidential")
         owner.files.write(RECORDS, READ)
         host = Host(store)
         workers = set(multiprocessing.active_children())
         yield host, owner
-        assert host.active is None
-        gc.collect()
-        assert len(host.snapshots) == 2 * len(host.opened)
-        assert all(ref() is None for ref in host.snapshots)
-        assert set(multiprocessing.active_children()) <= workers
-        assert host.slots.acquire(blocking=False)
+        host.assert_closed(workers)
 
 
 def run(ws, code):
@@ -169,7 +173,9 @@ def get(req):
         ]
         host.db.write("live")
         assert run(ws, "print(services.get('staff', '/api/records')[0])") == "live"
-    assert host.opened == [("dashboard", SOURCE, owner.head)] * 2
+    assert [(c.caller, c.source, c.commit) for c in host.opened] == [
+        ("dashboard", SOURCE, owner.head)
+    ] * 2
     assert "private" not in caplog.text
     assert owner.head in caplog.text
 
@@ -189,7 +195,7 @@ except (LookupError, PermissionError, RuntimeError, TimeoutError) as exc:
 FAILED = "RuntimeError service request failed"
 DENIED = "PermissionError service unavailable"
 MISSING = "LookupError unknown service or route"
-EXPIRED = "TimeoutError service deadline exceeded"
+EXPIRED = "TimeoutError service deadline exceeded, outcome unknown"
 
 
 def test_denied_and_missing_are_distinct_from_json_values(pair):
@@ -220,14 +226,12 @@ def test_denied_and_missing_are_distinct_from_json_values(pair):
         assert len(host.opened) == 3
 
 
-def test_refuse_writes_forwarding_private_files_and_bad_responses(pair, caplog):
+def test_refuse_fs_writes_unbound_forwarding_and_bad_responses(pair, caplog):
     host, owner = pair
     caplog.set_level(logging.DEBUG, logger="nontainer.apps")
     with host.dashboard() as ws:
         for action in [
-            "db.write('changed')",
             "open('saved', 'w').write('changed')",
-            "open('secret.txt').read()",
             "from host import services; services.get('staff', '/api/records')",
             "raise RuntimeError('confidential')",
             "raise HttpError(404, 'confidential')",
@@ -249,7 +253,7 @@ def test_refuse_writes_forwarding_private_files_and_bad_responses(pair, caplog):
     assert "confidential" not in caplog.text
 
 
-def test_refuse_a_mutable_or_overprivileged_reader(pair):
+def test_refuse_a_mutable_or_wrong_revision_workspace(pair):
     host, owner = pair
 
     @contextmanager
@@ -257,16 +261,20 @@ def test_refuse_a_mutable_or_overprivileged_reader(pair):
         yield owner
 
     @contextmanager
-    def extra(*_):
-        cfg = PythonConfig(
-            isolation="process",
-            host_objects={"db": Reader(host.db), "services": host.calls()},
-        )
-        with host.store.resolve(owner.ref, cache=False, python=cfg) as ws:
+    def stale(call, child):
+        owner.files.write(RECORDS, "def get(req): return ['wrong commit']")
+        cfg = PythonConfig(isolation="process", host_objects={"services": child})
+        with host.store.resolve(owner.ref, python=cfg) as ws:
             yield ws
 
-    for factory in (mutable, extra):
-        with host.dashboard(open_reader=factory) as ws:
+    @contextmanager
+    def missing_client(call, child):
+        cfg = PythonConfig(isolation="process", host_objects={"db": host.db})
+        with host.store.resolve(f"owner@{call.commit}", python=cfg) as ws:
+            yield ws
+
+    for factory in (mutable, stale, missing_client):
+        with host.dashboard(open_provider=factory) as ws:
             assert call(ws) == DENIED
     assert not host.db.reading.is_set()
 
@@ -276,11 +284,11 @@ def test_reader_failure_discards_result_and_releases_capacity(pair):
 
     @contextmanager
     def fails_on_close(*args):
-        with host.open_reader(*args) as reader:
+        with host.open_provider(*args) as reader:
             yield reader
         raise OSError("private database information")
 
-    with host.dashboard(open_reader=fails_on_close) as ws:
+    with host.dashboard(open_provider=fails_on_close) as ws:
         assert call(ws) == FAILED
         assert host.db.reading.is_set()
     with host.dashboard() as ws:
@@ -296,11 +304,11 @@ def test_call_uses_exact_authorized_commit_without_waiting_on_owner(pair):
     def paused(*args):
         start.set()
         assert resume.wait(10)
-        with host.open_reader(*args) as reader:
+        with host.open_provider(*args) as reader:
             yield reader
 
     old = owner.head
-    with host.dashboard(open_reader=paused) as ws, ThreadPoolExecutor() as pool:
+    with host.dashboard(open_provider=paused) as ws, ThreadPoolExecutor() as pool:
         with owner.lock:
             pending = pool.submit(call, ws)
             try:
@@ -311,7 +319,7 @@ def test_call_uses_exact_authorized_commit_without_waiting_on_owner(pair):
             finally:
                 resume.set()
         assert call(ws) == "['new']"
-    assert [commit for _, _, commit in host.opened] == [old, owner.head]
+    assert [c.commit for c in host.opened] == [old, owner.head]
 
 
 def test_busy_and_cancelled_workers_release_the_reader(pair):
@@ -340,16 +348,17 @@ while True:
             assert host.db.reading.wait(5)
             # A separate caller can't take a second provider slot or queue.
             with host.dashboard() as other:
-                assert pool.submit(call, other).result(timeout=3) == FAILED
+                assert (
+                    pool.submit(call, other).result(timeout=3)
+                    == "RuntimeError service busy"
+                )
                 assert len(host.opened) == 1
-            # Stopping the caller alone doesn't interrupt the provider.
             assert ws.runtime.interrupt()
-            assert host.active.runtime.interrupt()
         finally:
             host.db.resume.set()
         result = pending.result(timeout=4)
         assert "cancelled" in result.error.lower()
-        assert host.active is None
+        assert not host.active
         owner.files.write(RECORDS, READ)
         assert call(ws) == "['provider', {}, {}, 0]"
 
@@ -372,17 +381,279 @@ def get(req):
         assert call(ws) == EXPIRED
         assert time.monotonic() - start < 6
         assert host.db.reading.is_set()
-        assert host.active is None
+        assert not host.active
         owner.files.write(RECORDS, READ)
         assert call(ws) == "['provider', {}, {}, 0]"
 
     @contextmanager
     def delayed(*args):
-        with host.open_reader(*args) as reader:
+        with host.open_provider(*args) as reader:
             time.sleep(0.15)
             yield reader
 
     host.db.reading.clear()
-    with host.dashboard(timeout=0.1, open_reader=delayed) as ws:
+    with host.dashboard(timeout=0.1, open_provider=delayed) as ws:
         assert call(ws) == EXPIRED
         assert not host.db.reading.is_set()
+
+
+STAFFING = """
+from host import services
+
+def get(req):
+    try:
+        first = services.get("agenda", "/api/events")
+        if "again" in req.params:
+            return [first, services.get("other-name", "/api/events")]
+        return first
+    except (RuntimeError, PermissionError) as exc:
+        return {"error": str(exc)}
+
+def post(req):
+    return services.post("agenda", "/api/events", req.json, req.params)
+"""
+
+EVENTS = """
+from app.api._format import label
+from host import db
+
+def get(req):
+    return {"title": db.read()}
+
+def post(req):
+    db.write(label(req.json["title"]))
+    return {"saved": db.read(), "params": req.params}
+"""
+
+EVENT_PATH = "app/api/events.py"
+
+
+@pytest.fixture
+def chain():
+    with (
+        Store(memory=True) as store,
+        store.open("owner") as owner,
+        store.open("calendar") as calendar,
+    ):
+        owner.files.write(RECORDS, STAFFING)
+        calendar.files.write("app/api/_format.py", "def label(s): return 'Shift: ' + s")
+        calendar.files.write(EVENT_PATH, EVENTS)
+        host = Host(store, capacity=3)
+        host.databases["calendar"] = Database("Morning")
+        host.bindings["dashboard"]["staff"] = Binding(
+            SOURCE, ("GET /api/records", "POST /api/records")
+        )
+        calendar_binding = Binding(
+            "calendar:shared/events", ("GET /api/events", "POST /api/events")
+        )
+        host.bindings["owner"] = {
+            "agenda": calendar_binding,
+            "other-name": calendar_binding,
+        }
+        host.bindings["calendar"] = {}
+        host.visible["owner"].add("calendar")
+        host.visible["calendar"] = set()
+        workers = set(multiprocessing.active_children())
+        yield host, calendar
+        host.assert_closed(workers)
+
+
+def test_dashboard_staffing_calendar_use_own_bindings_and_same_test_scope(chain):
+    host, _ = chain
+    live = host.databases["calendar"]
+    host.databases["calendar"] = Database("test")
+    with host.dashboard() as ws:
+        ws.files.write(
+            "app/api/dashboard.py",
+            """
+from host import services
+
+def post(req):
+    return services.post("staff", "/api/records", req.json, req.params)
+""",
+        )
+        assert call(ws, "agenda", "/api/events") == MISSING
+        result = AppRuntime(ws).dispatch(
+            request(
+                "POST",
+                "/api/dashboard?weekday=Monday",
+                body=b'{"title":"Lunch"}',
+            ),
+            log=lambda _: None,
+        )
+        assert result.status == 200
+        assert json.loads(result.content) == {
+            "saved": "Shift: Lunch",
+            "params": {"weekday": "Monday"},
+        }
+        assert live.value == "Morning"
+        assert host.db.value == "provider"
+        assert host.databases["calendar"].value == "Shift: Lunch"
+        assert [(c.origin, c.caller, c.target) for c in host.opened] == [
+            ("dashboard", "dashboard", "owner"),
+            ("dashboard", "owner", "calendar"),
+        ]
+        assert host.opened[0].deadline == host.opened[1].deadline
+        assert call(ws) == "{'title': 'Shift: Lunch'}"
+        host.visible["owner"].clear()
+        assert call(ws) == "{'error': 'service unavailable'}"
+        assert host.opened[-1].target == "owner"
+
+
+def test_provider_identity_cycles_are_distinct_from_siblings(chain):
+    host, calendar = chain
+    with host.dashboard() as ws:
+        assert call(ws, again="true") == "[{'title': 'Morning'}, {'title': 'Morning'}]"
+        host.visible["calendar"].add("owner")
+        host.bindings["calendar"]["other"] = Binding(
+            "owner:shared/another", ("GET /api/records",)
+        )
+        calendar.files.write(
+            EVENT_PATH,
+            """
+from host import services
+
+def get(req):
+    try:
+        return services.get("other", "/api/records")
+    except RuntimeError as exc:
+        return {"error": str(exc)}
+""",
+        )
+        assert call(ws) == "{'error': 'service cycle'}"
+        assert [c.target for c in host.opened] == [
+            "owner",
+            "calendar",
+            "calendar",
+            "owner",
+            "calendar",
+        ]
+
+
+def test_chain_has_shared_call_budget_depth_and_nonblocking_admission(chain):
+    host, _ = chain
+    with host.dashboard(max_depth=1) as ws:
+        assert call(ws) == "{'error': 'service call limit exceeded'}"
+        assert len(host.opened) == 1
+    with host.dashboard(max_calls=2) as ws:
+        assert call(ws, again="true") == "{'error': 'service call limit exceeded'}"
+        assert len(host.opened) == 3
+        assert call(ws) == "{'title': 'Morning'}"
+        with host.slots, host.slots:
+            assert call(ws) == "{'error': 'service busy'}"
+        assert call(ws) == "{'title': 'Morning'}"
+
+
+def test_cancelling_origin_interrupts_every_descendant_and_releases_slots(chain):
+    host, calendar = chain
+    calendar.files.write(
+        EVENT_PATH,
+        """
+from host import db
+
+def get(req):
+    db.read()
+    while True:
+        pass
+""",
+    )
+    db = host.databases["calendar"]
+    db.resume.clear()
+    with host.dashboard(timeout=15) as ws, ThreadPoolExecutor() as pool:
+        code = """
+try:
+    services.get("staff", "/api/records")
+except RuntimeError:
+    pass
+while True:
+    pass
+"""
+        pending = pool.submit(ws.run_python, code)
+        try:
+            assert db.reading.wait(5)
+            assert set(host.active) == {"owner", "calendar"}
+            assert ws.runtime.interrupt()
+            until = time.monotonic() + 2
+            while not all(w.runtime.interrupts for w in host.active.values()):
+                assert time.monotonic() < until
+                time.sleep(0.01)
+        finally:
+            # A synchronous database RPC must return before sandbox
+            # cancellation can take effect. Real hosts need I/O deadlines.
+            db.resume.set()
+        result = pending.result(timeout=4)
+        assert "cancelled" in result.error.lower()
+        assert not host.active
+        calendar.files.write(EVENT_PATH, EVENTS)
+        assert call(ws) == "{'title': 'Morning'}"
+        assert not any(t.name == "service-interrupt" for t in threading.enumerate())
+
+
+def test_timeout_after_nested_write_has_unknown_outcome_and_no_retry(chain):
+    host, calendar = chain
+    calendar.files.write(
+        EVENT_PATH,
+        """
+from host import db
+import time
+
+def post(req):
+    db.write(db.read() + "!")
+    time.sleep(30)
+    return {}
+""",
+    )
+    with host.dashboard(timeout=1.5) as ws:
+        answer = run(
+            ws,
+            """
+try:
+    services.post("staff", "/api/records", {})
+except TimeoutError as exc:
+    print(str(exc))
+""",
+        )
+        assert "outcome unknown" in answer
+        assert host.databases["calendar"].value == "Morning!"
+        assert len(host.opened) == 2
+        assert not host.active
+        calendar.files.write(EVENT_PATH, EVENTS)
+        assert call(ws) == "{'title': 'Morning!'}"
+
+
+def test_public_write_methods_use_only_the_declared_routes_and_json(pair):
+    host, owner = pair
+    verbs = ("post", "put", "patch", "delete")
+    owner.files.write(
+        RECORDS,
+        "".join(
+            f"def {verb}(req):\n    return [req.method, req.json, req.params]\n"
+            for verb in verbs
+        ),
+    )
+    code = "print(services.post('staff', '/api/records', {}))"
+    with host.dashboard() as ws:
+        assert "LookupError" in ws.run_python(code).error
+    host.bindings["dashboard"]["staff"] = Binding(
+        SOURCE, tuple(f"{verb.upper()} /api/records" for verb in verbs)
+    )
+    with host.dashboard() as ws:
+        for verb in verbs:
+            value = run(
+                ws,
+                f"print(services.{verb}('staff', '/api/records', {{'x': 1}}, {{'y': 'two'}}))",
+            )
+            assert value == f"['{verb.upper()}', {{'x': 1}}, {{'y': 'two'}}]"
+        assert (
+            run(
+                ws,
+                """
+try:
+    services.post("staff", "/api/records", {"large": "x" * (1 << 20)})
+except RuntimeError as exc:
+    print(str(exc))
+""",
+            )
+            == "service request failed"
+        )
+        assert len(host.opened) == len(verbs)
