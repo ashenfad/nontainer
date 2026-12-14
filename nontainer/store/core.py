@@ -25,8 +25,9 @@ from __future__ import annotations
 
 import os
 import threading
+import weakref
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
@@ -179,6 +180,9 @@ class Store(_Publishing, _Changes):
         # networked backend rather than one per call.
         self._kvgit: Any = None
         self._kvgit_lock = threading.Lock()
+        # GC can run inside the backend's own lock. Reap abandoned snapshot
+        # holds on the next capture or store close, never in a finalizer.
+        self._snapshot_holds: dict[weakref.ReferenceType[Any], ExitStack] = {}
         # Whether the store built the backend under that repository (from
         # a URL, or on disk) and so closes it. A KVStore handed in as
         # ``kv=`` stays the caller's.
@@ -964,6 +968,17 @@ class Store(_Publishing, _Changes):
     # lifecycle
     # ------------------------------------------------------------------
 
+    def _track_snapshot(self, owner: Any, holds: ExitStack | None) -> None:
+        with self._kvgit_lock:
+            if holds is None:
+                self._snapshot_holds.pop(weakref.ref(owner), None)
+                return
+            stale = [ref for ref in self._snapshot_holds if ref() is None]
+            expired = [self._snapshot_holds.pop(ref) for ref in stale]
+            self._snapshot_holds[weakref.ref(owner)] = holds
+        for stack in expired:
+            stack.close()
+
     def close(self) -> None:
         """Release store-level resources: the kvgit repository every
         session of this store shares, and with it — when the store built
@@ -982,8 +997,12 @@ class Store(_Publishing, _Changes):
         with self._kvgit_lock:
             repo, self._kvgit = self._kvgit, None
             owned = self._owns_backend
-        if repo is not None and owned:
-            repo.close()
+            retained, self._snapshot_holds = self._snapshot_holds, {}
+        with ExitStack() as cleanup:
+            if repo is not None and owned:
+                cleanup.callback(repo.close)
+            for stack in retained.values():
+                cleanup.callback(stack.close)
 
     def __enter__(self) -> "Store":
         return self

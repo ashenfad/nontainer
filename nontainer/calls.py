@@ -420,7 +420,12 @@ def _land(
 
 
 def _open_scratch(
-    ws: Workspace, at: str, *, name: str | None = None, schedule: bool = False
+    ws: Workspace,
+    at: str,
+    *,
+    name: str | None = None,
+    schedule: bool = False,
+    settings: dict[str, Any] | None = None,
 ) -> Workspace:
     """A scratch session at ``at`` with ``ws``'s settings, commands and
     shell environment, its ws-* verbs bound to itself, named ``name``
@@ -436,7 +441,7 @@ def _open_scratch(
                     name,
                     commands=ws.runtime.forkable_commands(),
                     autocommit=True,
-                    **ws._settings.as_kwargs(),
+                    **(settings if settings is not None else ws._settings.as_kwargs()),
                 )
             break
         except WorkspaceError:
@@ -521,8 +526,16 @@ def schedule_scratch(
             with ws.lock:
                 if ws.uncommitted:
                     session, base = _schedule_test_base(ws, base, staging)
+        settings = ws._settings.as_kwargs()
+        mount = settings["mounts"].get("/commons")
+        if mount is not None:
+            from .commons import _CommonsFS
+
+            if isinstance(mount.fs, _CommonsFS):
+                view = mount.fs.view.fresh()
+                staging.callback(view.close)
+                settings["mounts"] = {**settings["mounts"], **view.mounts}
         if readonly:
-            settings = ws._settings.as_kwargs()
             settings["mounts"] = {
                 point: replace(mount, readonly=True)
                 for point, mount in settings["mounts"].items()
@@ -539,6 +552,7 @@ def schedule_scratch(
                 f"{session}@{base}",
                 name=live.fork if live is not None else None,
                 schedule=True,
+                settings=settings,
             )
         keep = False
 

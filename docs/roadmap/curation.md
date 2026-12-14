@@ -172,6 +172,11 @@ the traces. The builder has a choice.
 | How to parse a document | A tested library installed at a version |
 | The cost of rebuilding the same index | A headless app that refreshes one shared index |
 
+The [session commons roadmap](commons.md) describes how a builder could
+offer a reusable component and how consumers could report problems
+against the revision they used. Those reports could give a maintainer
+evidence about the same problem across several projects.
+
 Under the [headless app proposal](app-schedules.md#a-headless-app),
 the app's private `_refresh` handler could update the index on a
 schedule after the builder's session is gone. A separate search
