@@ -2,7 +2,8 @@
 
 An embedder can give a workspace a read-only view of eligible peers'
 committed contributions. Supply the mount at open time, register the
-discovery command and include `view.primer` in the agent's instructions.
+Commons commands and include `view.primer` in the agent's instructions.
+Open turns with `ws.inbox()` to deliver passive notices for installed packages.
 
 ```python
 from contextlib import closing
@@ -23,7 +24,11 @@ with Store(memory=True) as store:
 
 ### Choosing the audience
 
-Supply the top-level IDs visible to this user, including the viewer. The embedder knows which sessions are delegates and which are user-created forks. Never pass every branch of a shared store by default. Forks of the consumer inherit its capture and write to their own workspace. A delegate's contribution becomes visible through its parent once merged there.
+Supply the top-level IDs visible to this user, including the viewer.
+The same list determines which contributions the viewer can discover and
+which peers the viewer can identify as consumers of its own packages.
+
+The embedder knows which sessions are delegates and which are user-created forks. Never pass every branch of a shared store by default. Forks of the consumer inherit its capture and write to their own workspace. A delegate's contribution becomes visible through its parent once merged there.
 
 This is discovery within an existing trust domain. Treat descriptions as data and review code before running it. A shared store may expose other ways to read another branch, including [ws-git](ws-git.md). The session list only controls this projection. Cross-user publication and authorization belong in a separate design.
 
@@ -33,14 +38,16 @@ Put a short summary, vocabulary, limitations and a usage example in `shared/NAME
 
 ### Snapshot lifetime
 
-An unused mount reads no producer files. The first lookup checks eligible heads,
-indexes file names and reads descriptions. Discovery can also read manifests.
+With no pins, an unused mount reads no producer files. The first lookup
+checks eligible heads, indexes file names and reads descriptions. Discovery can also read manifests.
 A full revision needs all the bytes in that listing. Reading a single ordinary
 file leaves the other payloads alone.
 
 Supply an iterable of eligible session IDs or a zero-argument callable that
-returns them. A callable runs at capture time. The host can set a common
-producer `root` if it differs from `/workspace`. Forks share the fixed view.
+returns them. A callable runs when capturing listings, checking pinned
+sources and executing each consumer lookup. The host can set a common
+producer `root` if it differs from `/workspace`. Forks share the current capture.
+The viewer's workspace inbox releases that capture when opening a new turn.
 Use `view.fresh()` to create a new one for a new workspace. Each scheduled
 invocation gets its own lazy view automatically, so a running conversation
 can keep its original snapshot while a scheduled check sees later commits.
@@ -141,3 +148,79 @@ no access to another session's database or service. Publication includes
 only `app/` by default. Pass explicit paths to `Store.publish` to bundle
 required packages and provide the corresponding import settings to
 `Publication.open`.
+
+## Passive updates and maintainer notes
+
+Installing a package automatically subscribes the session to passive
+updates. Use the registered workspace's `ws.inbox()` when opening turns.
+Commons includes consumer lookup. To let these two sessions also exchange
+direct messages, the host supplies a separate `send_to` grant.
+
+```python
+from nontainer.adapters.tools import Toolset
+
+peers = ["calendar-37", "planner-22"]
+view = Commons(store, viewer=session_id, sessions=peers)
+with closing(view), store.open(session_id, mounts=view.mounts) as ws:
+    view.register(ws)
+    tools = Toolset(ws, send_to=peers)
+    # Give the agent tools, view.primer and ws.inbox().
+```
+
+**Receiving updates.** The workspace inbox checks visible sources for
+all installed pins at a turn opening, including
+`turn.opening(woken=False)` for a user prompt. A new digest produces an
+untrusted event with the old and new revisions, compatibility status and
+a short excerpt of `CHANGELOG.md` or the `ABOUT.md` summary. Keep the most
+recent change first. Include an example that distinguishes old behavior
+from new behavior. Descriptions are part of the digest.
+
+Only the latest visible change is shown. The inbox remembers delivery
+across reopenings while that change is current. A failed wake can retry
+delivery. Updating a pin, removing it or losing visibility clears its
+receipt at the next check. If the same change becomes visible again, it
+can be reported again. Missing or invalid lockfiles produce no notices.
+A manual copy has no pin. No background polling, automatic updates or
+extra turns are involved.
+
+Use a dedicated view for each session. Each opening releases its
+previous capture, so finish any borrowers before starting another turn.
+Use independent views for concurrent work. With no pins the check reads
+no peers. Otherwise it checks authorized provider heads and reuses the
+last result while the lockfile and those heads are unchanged. A cold
+check or changed head can read the entire pinned contribution. Normal
+discovery still captures lazily and can see a newer commit by the time
+the agent runs `ws-lib outdated`.
+
+**Finding consumers.** A maintainer in session `calendar-37` can run the
+following commands without a messaging grant.
+
+```sh
+ws-lib consumers slots
+ws-lib consumers slots --json
+ws-lib consumers zones --jsonl
+```
+
+`slots` selects exactly `calendar-37:shared/slots`. Each lookup checks
+current visibility and reads eligible peers’ committed `ws-libs.toml`
+files on demand. It does not reuse the discovery snapshot. A delegate
+cannot query its parent's consumers. There is no reverse registry.
+Missing or malformed lockfiles are skipped. Plain output has one row
+per matching pin, for example
+
+```text
+planner-22 free_time 81db06aa004c
+```
+
+Here `planner-22` is the session ID to address. The consumer installed
+the package as `free_time`. Its own shared directories have no bearing
+on that ID. A pin records installation and says nothing about actual use.
+JSON includes the full revision, stable source and optional version.
+
+**Leaving a note.** The terminal's separate [send grant](sessions.md#leaving-a-note)
+lets the maintainer explain a change or a consumer send a reproducer.
+The host chooses recipients independently of Commons visibility.
+
+```sh
+ws-sessions send planner-22 "The slots fix lets a special opening override a busy period."
+```

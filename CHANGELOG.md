@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - [Commons](docs/commons.md) supports discovery and pinned Python libraries.
   Authors and consumers can use the same imports from `shared/` and `vendor/`.
+- Installed libraries report changes at turn openings. Maintainers can use
+  `ws-lib consumers` to find eligible sessions that pinned their packages.
+- With a separate `send_to` grant, `ws-sessions send` leaves a note for
+  the recipient's next turn without waking it.
 
 ### Changed
 
