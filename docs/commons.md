@@ -3,6 +3,8 @@
 An embedder can give a workspace a read-only view of eligible peers'
 committed contributions. Supply the mount at open time, register the
 Commons commands and include `view.primer` in the agent's instructions.
+The primer covers discovery, the limits of a library's data access and how
+to offer reusable work. Add any host-specific access instructions separately.
 Open turns with `ws.inbox()` to deliver passive notices for installed packages.
 
 ```python

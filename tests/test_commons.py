@@ -10,6 +10,17 @@ from nontainer import Mount, Store
 from nontainer.commons import Commons
 
 
+def test_primer_teaches_discovery_data_access_and_sharing():
+    primer = Commons.primer
+    assert "run ws-commons search" in primer
+    assert "/commons/NAME/ABOUT.md" in primer
+    assert "grants no access to the author's live data" in primer
+    assert "If the read fails, report the error" in primer
+    assert "consider sharing independently useful work" in primer
+    assert "shared/NAME/ABOUT.md" in primer
+    assert "including hidden files" in primer
+
+
 @pytest.fixture
 def store():
     with closing(Store(memory=True)) as s:
