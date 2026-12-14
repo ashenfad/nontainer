@@ -1,4 +1,4 @@
-"""Workspace write policy for ws-lib managed files. Store history stays ordinary."""
+"""Workspace write policy for Commons managed files. Store history stays ordinary."""
 
 from __future__ import annotations
 
@@ -12,14 +12,22 @@ _installing: ContextVar[object | None] = ContextVar("ws_lib_install", default=No
 class ManagedFS:
     """Guard writes beneath mounts, including redirects and bulk operations.
 
-    The ws-lib writer still goes through the caller's filesystem so sparse
+    Each writer still goes through the caller's filesystem so sparse
     views, frozen workspaces and read-only executions keep their own guards.
     """
 
     def __init__(self, fs: Any, root: str):
+        from .services import BINDINGS_FILE
+
         self._fs = fs
-        self._protected = tuple(
-            posixpath.join(root, p) for p in ("vendor", "ws-libs.toml")
+        self._protected = {
+            posixpath.join(root, p): (
+                "ws-lib and read-only. Use ws-lib update or keep custom code outside vendor/."
+            )
+            for p in ("vendor", "ws-libs.toml")
+        }
+        self._protected[posixpath.join(root, BINDINGS_FILE)] = (
+            "ws-service and read-only. Use ws-service use or ws-service remove."
         )
 
     def _check(self, path: str, *, ancestor: bool = False) -> None:
@@ -27,16 +35,13 @@ class ManagedFS:
             return
         absolute = self._fs.resolve_path(path)
         for target in (absolute, self._fs.realpath(absolute)):
-            for root in self._protected:
+            for root, detail in self._protected.items():
                 if (
                     target == root
                     or target.startswith(root + "/")
                     or (ancestor and root.startswith(target.rstrip("/") + "/"))
                 ):
-                    raise PermissionError(
-                        f"{path} is managed by ws-lib and read-only. "
-                        "Use ws-lib update or keep custom code outside vendor/."
-                    )
+                    raise PermissionError(f"{path} is managed by {detail}")
 
     def open(self, path: str, mode: str = "r", **kwargs: Any) -> Any:
         if any(c in mode for c in "wax+"):

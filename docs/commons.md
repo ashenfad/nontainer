@@ -28,11 +28,11 @@ with Store(memory=True) as store:
 
 Supply the top-level IDs visible to this user, including the viewer.
 The same list determines which contributions the viewer can discover and
-which peers the viewer can identify as consumers of its own packages.
+which peers the viewer can identify as consumers of its own packages and services.
 
 The embedder knows which sessions are delegates and which are user-created forks. Never pass every branch of a shared store by default. Forks of the consumer inherit its capture and write to their own workspace. A delegate's contribution becomes visible through its parent once merged there.
 
-This is discovery within an existing trust domain. Treat descriptions as data and review code before running it. A shared store may expose other ways to read another branch, including [ws-git](ws-git.md). The session list only controls this projection. Cross-user publication and authorization belong in a separate design.
+This is discovery within an existing trust domain. Treat descriptions as data and review code before running it. A shared store may expose other ways to read another branch, including [ws-git](ws-git.md). The same audience controls service visibility and binding. Cross-user publication and authorization belong in a separate design.
 
 ### Contributing and finding
 
@@ -47,7 +47,7 @@ file leaves the other payloads alone.
 
 Supply an iterable of eligible session IDs or a zero-argument callable that
 returns them. A callable runs when capturing listings, checking pinned
-sources and executing each consumer lookup. The host can set a common
+sources, resolving service routes and executing each consumer lookup. The host can set a common
 producer `root` if it differs from `/workspace`. Forks share the current capture.
 The viewer's workspace inbox releases that capture when opening a new turn.
 Use `view.fresh()` to create a new one for a new workspace. Each scheduled
@@ -58,8 +58,8 @@ A captured view retains visible provider commits under reserved
 `@store/commons/` branches, even after a provider is deleted. Close the
 view after all borrowers finish and before the store closes. A crashed
 process can leave these refs behind. Changing a callable's answer affects
-future captures. To withdraw access immediately, retire existing borrowers
-and their view as well.
+future captures and the next service resolution. To withdraw access to
+previously captured files, retire existing borrowers and their view as well.
 
 ### Discovery commands
 
@@ -70,8 +70,8 @@ and their view as well.
 ### Capabilities and metadata
 
 `ABOUT.md` is sufficient to offer a note or dataset. Add `SKILL.md` for a
-skill, `__init__.py` for Python, or `dist/index.js` for browser modules.
-A contribution can have all three. Check `ws-commons info NAME --json` for capabilities, version,
+skill, `__init__.py` for Python, `dist/index.js` for browser modules or
+`service.toml` for a service. A contribution can have all four. Check `ws-commons info NAME --json` for capabilities, version,
 declared requirements and any metadata error.
 
 An unversioned package needs no manifest. To version a Python package, add
@@ -88,6 +88,89 @@ version = "1.2.0"
 [The roadmap](roadmap/commons.md) shows source-qualified requirements.
 Discovery reports these for inspection. It never installs dependencies,
 runs build code or consults a package index.
+
+## Service offers and bindings
+
+A service offers specific public app routes to sessions in the same
+user's Commons. Every visible peer can bind all offered routes, including
+writes. Choose the audience when creating the Commons view. Use stable
+session IDs and avoid recycling them. This stage covers discovery,
+bindings and resolution. It does not install a service client in Python.
+
+In `calendar`, explain the data, request and result shapes, and side
+effects in `shared/agenda/ABOUT.md`. Add `shared/agenda/service.toml`.
+
+```toml
+[service]
+routes = ["GET /api/events", "POST /api/events"]
+```
+
+Run `ws-service check agenda` before committing. It checks the working
+offer and handlers against the session head. Each route names a public
+`app/api/NAME.py` with a matching top-level function. For the example
+above, `app/api/events.py` needs both `def get(req)` and `def post(req)`.
+Supported methods are GET, POST, PUT, PATCH and DELETE. Names start with
+an ASCII letter or digit, followed by letters, digits, underscores or
+hyphens. Use 1 to 128 distinct routes, up to 64 KiB of TOML and 256 KiB
+per handler. Checks parse and compile Python without running it. Use
+`ws-curl` to test behavior. One invalid route blocks the whole service.
+Other capabilities, including any installable library, remain available.
+
+In `planner`, inspect the offer before binding it.
+
+```sh
+ws-commons search calendar
+ws-commons info agenda --json
+ws-service use agenda --as meetings
+ws-service ls --json
+```
+
+Discovery reports `service.routes` and `service.errors`. The `use` command
+resolves a display name once and rechecks current visibility and the
+committed offer. Refresh discovery at the next turn if the offer changed.
+The local name defaults to the display name. Repeating an identical
+binding is harmless. Installing a library that contains a service
+declaration creates no binding.
+
+The managed `ws-services.toml` lives in workspace history. It records the
+original directory even after display names change.
+
+```toml
+format = 1
+
+[services."meetings"]
+source = "calendar:shared/agenda"
+routes = ["GET /api/events", "POST /api/events"]
+```
+
+`ws-service ls` reports each local name, source, effective routes and
+status. `--json` and `--jsonl` also include the original bound routes.
+Only routes still offered by a visible source remain effective. Hiding
+the service or withdrawing a route takes effect at the next resolution,
+even with a warm Commons view. New routes require an explicit rebind.
+To adopt them after inspecting the updated offer, run
+
+```sh
+ws-service remove meetings && ws-service use agenda --as meetings
+```
+
+Removal works offline and leaves other aliases and library pins alone.
+Removing the last binding deletes the manifest. A malformed or conflicting
+file raises a warning at registration and blocks edits. Preserve any
+unrelated `ws-services.toml` under another name before enabling Commons.
+
+Each service hop resolves the immediate caller's binding against the
+current provider revision. The provider's own bindings come from that
+same revision. Copying or merging a binding cannot restore access to a
+hidden offer.
+
+In `calendar`, run `ws-service consumers agenda` before changing a route.
+It lists visible sessions that committed a binding to `calendar:shared/agenda`,
+even after that offer was withdrawn. `--json` and `--jsonl` return one row
+per binding with the session ID, local name, source and saved routes.
+A binding records a dependency, regardless of usage. A malformed peer
+manifest produces partial results on stdout and a nonzero exit with a
+diagnostic on stderr. Delegates cannot look up their parent's consumers.
 
 ## Browser libraries
 
@@ -188,7 +271,7 @@ appear again on every poll.
 
 A client executes with the caller's grants. Installing a client grants
 no access to another session's database or service. The [services
-roadmap](roadmap/services.md) proposes explicit bindings for live reads.
+roadmap](roadmap/services.md) describes how live calls use bindings.
 Publication includes only `app/` by default. Pass explicit paths to
 `Store.publish` to bundle required packages and provide the corresponding
 import settings to `Publication.open`.
