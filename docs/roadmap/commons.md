@@ -69,9 +69,9 @@ a deterministic order and an explicit alias for conflicts. A top-level
 package must own its children even when another provider has the same name.
 Never import directly from peers' mutable heads.
 
-The trial accepted two optional static manifests. Compare the cost of
-teaching and maintaining these before promising both formats long term.
-Both describe the same dependency on a specific source.
+Python libraries use an optional `pyproject.toml`. Other runtimes can
+adopt their own native manifests. A package can declare a dependency
+with a bounded range and identify its source by session and path.
 
 ```toml
 # pyproject.toml
@@ -84,23 +84,12 @@ dependencies = ["timezones>=1,<2"]
 timezones = "calendar:shared/timezones"
 ```
 
-```toml
-# commons.toml
-name = "slots"
-kind = "python"
-version = "1.2.0"
-
-[dependencies]
-timezones = { source = "calendar:shared/timezones", version = ">=1,<2" }
-```
-
-Try three-component versions and bounded ranges. Test legacy unversioned
-packages and pins. Keep ordinary notes discoverable without a manifest.
-Decide how a library opts into managed installation and how to handle
-a changed revision at an unchanged version. `ws-lib outdated` should
-distinguish a compatible update, a breaking change, missing source and
-local edits. Offer machine-readable output and silence on an unchanged
-healthy set. Never install as a side effect of checking.
+Discovery reports these requirements. Until a resolver is available,
+`ws-lib` refuses to install or update packages that declare them.
+An unversioned library still pins by content. A changed revision at the
+same version is reported separately. `ws-lib outdated` distinguishes
+compatible updates, breaking changes, missing sources and local edits.
+Checking for updates never changes the installation.
 
 ## Integration after the first trials
 
