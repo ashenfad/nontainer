@@ -33,7 +33,7 @@ def _pins(data: bytes) -> dict[str, dict[str, str]]:
         raise ValueError("Invalid ws-libs.toml")
     for name, pin in doc["libraries"].items():
         if (
-            not _package(name)
+            not _NAME.fullmatch(name)
             or not isinstance(pin, dict)
             or not {"source", "revision"}
             <= pin.keys()
@@ -52,7 +52,8 @@ def _pins(data: bytes) -> dict[str, dict[str, str]]:
 def _encode(pins: dict[str, dict[str, str]]) -> bytes:
     lines = []
     for name, pin in sorted(pins.items()):
-        lines.append(f"[libraries.{name}]\n")
+        key = name if _package(name) else json.dumps(name)
+        lines.append(f"[libraries.{key}]\n")
         lines.extend(f"{key} = {json.dumps(value)}\n" for key, value in pin.items())
     return "".join(lines).encode()
 
@@ -174,7 +175,14 @@ def _browser_conflict(ws: Workspace, fs: Any, name: str) -> str | None:
     return None
 
 
-def _check(ws, fs, name):
+def _own_import(name: str) -> str:
+    return (
+        f'Your app can import directly from "{name}". No install or copy needed. '
+        'Put <script src="_libs/imports.js"></script> before modules in app/index.html.'
+    )
+
+
+def _check(ws: Workspace, fs: Any, name: str) -> str:
     folder = posixpath.join(ws.root, "shared", name)
     files = _local(fs, folder)
     meta = read_metadata(
@@ -203,7 +211,8 @@ def _check(ws, fs, name):
         libraries = runtime.config.browser_libraries if runtime else None
         if libraries and libraries.reserved(name):
             raise ValueError("Browser name reserved by host. Rename the contribution.")
-        lines.append("Entry found. Run ws-vitest or test_app to verify imports.")
+        lines.append(_own_import(name) if libraries else "Entry found.")
+        lines.append("Run ws-vitest or test_app to verify imports.")
     return "\n".join(lines)
 
 
@@ -305,13 +314,13 @@ def _run(
         case _:
             raise ValueError(_USAGE)
     if args[0] == "install" and name not in rows:
+        if _NAME.fullmatch(name) and fs.isfile(
+            posixpath.join(ws.root, "shared", name, "dist/index.js")
+        ):
+            raise ValueError(_own_import(name))
         raise ValueError("Unknown contribution")
-    if not _package(package):
-        if args[0] == "install":
-            raise ValueError(
-                f"Invalid Python package name. Try {_alternative(ws, fs, vendor, pins, name)}"
-            )
-        raise ValueError("Use a Python package name")
+    if not _NAME.fullmatch(package):
+        raise ValueError("Use a valid Commons package name")
     dest = f"{vendor}/{package}"
     old = {}
     if args[0] == "install":
@@ -346,6 +355,10 @@ def _run(
         raise ValueError(f"{problem}: {detail}")
     python = "python" in candidate.capabilities
     browser = "browser" in candidate.capabilities
+    if python and not _package(package):
+        raise ValueError(
+            f"Invalid Python package name. Try {_alternative(ws, fs, vendor, pins, name)}"
+        )
     if browser and (occupied := _browser_conflict(ws, fs, package)):
         raise ValueError(
             f"Browser name {package} conflicts with {occupied}. Try {_alternative(ws, fs, vendor, pins, name)}"

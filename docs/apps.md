@@ -589,6 +589,53 @@ test_app sends the served CSP, so an approach that only works without
 one fails verification instead of passing and breaking published. That
 is why the blob caveat above is a blocker rather than a preference.
 
+### Browser libraries
+
+Opt in with `BrowserLibraries`. The owner works in `shared/NAME/` and
+peers install a [managed copy](commons.md#browser-libraries) in
+`vendor/NAME/`. A page includes `<script src="_libs/imports.js"></script>`
+once before any module or JSX loader. The synchronous script generates
+one import map for both roots. Installing or removing a library takes
+effect on reload. Existing pages with their own import map need to
+consolidate it first. The example assumes an app-root page.
+
+```python
+from nontainer.apps import AppsConfig, BrowserLibraries, browser_paths, enable_apps
+
+libraries = BrowserLibraries()
+config = AppsConfig(browser_libraries=libraries)
+runtime = enable_apps(ws, config)
+# After committing, publish from the same clean workspace under its turn lock.
+published = store.publish(ws, "daily", paths=browser_paths(ws, libraries))
+```
+
+Use the same config for `skill_mounts`, `enable_apps` and `build_router`.
+Register [Commons](commons.md) for `ws-lib`. The generic `Store.publish`
+default stays unchanged. Keep browser support enabled when serving the
+snapshot. No peer, live mount or compiler is needed for replay.
+
+- Treat every `dist/` with an `index.js` in either root as public,
+  even without an `ABOUT.md` or a page import. Every visible library
+  travels with the app. Publication includes JS, MJS, CSS, JSON, common
+  raster images and WOFF fonts with simple filenames. Keep secrets out.
+  Hidden files, source maps, Python and files outside dist stay off this
+  surface. Library code runs with the page's privileges.
+- The app-relative `_libs/` prefix is reserved. Existing host imports
+  win, then the local shared package, then the installed one. A package
+  owns its whole subtree. Host imports map bare names to app-relative
+  static assets, for example `BrowserLibraries(imports={"react":
+  "./vendor/react.min.js"})`. This URL is separate from workspace
+  `vendor/`. The bootstrap requires a CSP permitting an inline import map.
+- Optionally supply a trusted local Sucrase ESM bundle with
+  `BrowserLibraries(sucrase=path)`. Run `ws-lib build charts` for one
+  `shared/charts/src/index.tsx`, `.ts` or `.jsx` file. The command
+  transforms source text in a separate offline browser page. It writes
+  `dist/index.js` and refuses to overwrite handwritten or edited output.
+  Commit the result with its source. Run the command again after edits.
+  JSX uses the automatic runtime, so provide `react/jsx-runtime` in the
+  host imports. The transform preserves module specifiers. It does no
+  type checking or bundling.
+
 ### A read-only building-apps skill
 
 Use the same configuration for authoring, serving and the guide. Mount

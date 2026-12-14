@@ -431,6 +431,10 @@ describe('add', () => {
 });
 ```
 
+With [browser libraries](apps.md#browser-libraries) enabled, tests use the
+same bare imports as the app. Import the package by name. The harness adds
+it to its own map alongside `vitest`. No page script tag is needed.
+
 Tests can also import JavaScript from `shared/`, for example
 `import { slots } from '../shared/calendar/slots.js'`. Only `.js` and
 `.mjs` files there are available, and only on the test origin. The app
