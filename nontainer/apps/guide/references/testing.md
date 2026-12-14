@@ -19,15 +19,16 @@ def test_limit():
 Check an HTTP endpoint from the terminal with `ws-curl`. To send JSON
 from a file, use `ws-curl --json @fixture.json` with the target URL.
 
-A request can touch live host objects. If the workspace provides
+{selection}A request can touch live host objects. If the workspace provides
 a `store` binding and an isolated `fake`, substitute the latter throughout a check:
 
 - Use `call("items", store=fake)` inside a test with `fake` in scope.
-- Use `ws-curl --bind store=fake "$APP_ORIGIN/api/items"` for a request.
+- Use `ws-curl{curl_env} --bind store=fake "$APP_ORIGIN/api/items"` for a request.
 - Use `bind={"store":"fake"}` in `test_app` for page interactions.
 
-Without a test binding, use fakes where possible and skip unsafe writes.
-A later cleanup cannot reliably undo a live write.
+Without an isolated environment or a test binding, skip unsafe writes.
+A local binding only substitutes one object. Use a test environment to
+include calls to other services. Cleanup cannot reliably undo live writes.
 
 For JavaScript, put module tests in `tests/items.test.js`, import
 `{test, expect}` from `"vitest"` and run `ws-vitest`. Stub network

@@ -84,9 +84,23 @@ def skill_files(config: AppsConfig | None = None) -> dict[str, bytes]:
             else:
                 raise ValueError(f"unknown app skill extension: {path}")
 
+    test_env = config.test_environment if config else None
     for path in _tree(_GUIDE / "references"):
         if path.name != "schedules.md" or spec.schedules:
-            files[f"references/{path.name}"] = path.read_bytes()
+            data = path.read_bytes()
+            if path.name == "testing.md":
+                selection = ""
+                if test_env:
+                    selection = (
+                        f"`test_app` and `ws-pytest` share the `{test_env}` environment. "
+                        f"Use `ws-curl --env {test_env}` to seed and inspect the same data. "
+                        "An ordinary `ws-curl` request uses live resources. "
+                        f"Start empty with `ws-env reset {test_env}`.\n\n"
+                    )
+                data = data.replace(b"{selection}", selection.encode()).replace(
+                    b"{curl_env}", f" --env {test_env}".encode() if test_env else b""
+                )
+            files[f"references/{path.name}"] = data
 
     if not any(key.startswith("starters/") for key in files):
         for path in _tree(_GUIDE / "starters"):
@@ -145,6 +159,12 @@ without bundling or type checking. Keep any helper modules in dist/."""
         {key.split("/")[2] for key in files if key.startswith(prefix)} - {"ABOUT.md"}
     )
     sections = {
+        "curl_env": f" --env {test_env}" if test_env else "",
+        "test_selection": (
+            f"`test_app` and `ws-pytest` use `{test_env}`. Use `ws-curl --env {test_env}` for test requests."
+            if test_env
+            else "Use an isolated test binding for writes."
+        ),
         "essentials": "\n".join(essentials),
         "frontend": frontend,
         "starters": "\n".join(choices),

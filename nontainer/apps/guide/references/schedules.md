@@ -18,6 +18,9 @@ stable key for external writes so retries cannot repeat the effect.
 An underscore route cannot be called over HTTP. Files and cache are
 read-only. Use only the host objects granted to jobs.
 
-Check discovery and simulate a due time using the workspace's facilities.
+If available, run `ws-app-cron list` against the test environment, then
+`ws-app-cron test daily 2030-01-02T09:00Z` for the example above.
+Supply an exact due time with its offset. Each invocation reads the
+draft again and starts with fresh schedule history. Test data persists.
 Verify the resulting data. Confirm activation separately before reporting
 that the schedule is running.

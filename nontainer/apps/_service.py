@@ -315,7 +315,7 @@ class _Calls:
                 or ws.session != call.target
                 or ws.head != call.commit
                 or not ws.runtime.executes
-                or ws.runtime.python_config.isolation != "process"
+                or ws.runtime.python_config.isolation not in ("process", "kernel")
                 # Opening with a root client here would reset the call
                 # budget and the path used for cycle detection.
                 or ws.runtime.python_config.host_objects.get("services") is not client

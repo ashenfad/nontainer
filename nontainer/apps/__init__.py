@@ -52,6 +52,15 @@ from .testapp import (
 
 
 def __getattr__(name):
+    # Guest workers can import dispatch without the host store or kvgit.
+    if name == "with_services":
+        from .services import with_services
+
+        return with_services
+    if name == "register_schedule_test":
+        from .simulation import register_schedule_test
+
+        return register_schedule_test
     # Lazy: serving needs the optional starlette dependency.
     if name in ("build_router", "mint_token"):
         from . import serve
@@ -73,6 +82,8 @@ __all__ = [
     "skill_mounts",
     "DEFAULT_SCRIPT_HOSTS",
     "enable_apps",
+    "with_services",
+    "register_schedule_test",
     "request",
     "Cron",
     "ScheduleDiscoveryError",

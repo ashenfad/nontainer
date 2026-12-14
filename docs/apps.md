@@ -48,7 +48,8 @@ with store.open("planner", python=profile) as ws:
 Here `databases` is the embedder's database manager. A missing resource or
 failed factory fails the call. Context includes the environment, scope,
 target session, immediate caller, revision and service route when applicable.
-Use the underlying database identity as the key so
+[Service bindings](commons.md#calling-services) propagate this selection
+across providers. Use the underlying database identity as the key so
 aliases and sessions sharing a database see the same test rows.
 
 - Ordinary Python, preview and `ws-curl` use live data.
@@ -62,13 +63,23 @@ aliases and sessions sharing a database see the same test rows.
   in-flight requests finish against the previous generation.
 - Use `runtime.dispatch(request, environment="test")` for host checks.
   For individual mocks, `bind` substitutes named objects within that
-  environment.
+  environment. Binding only the local database leaves service calls in
+  their selected environment.
 
 For short-lived task helpers, `Profile.selected(ws)` returns the current
 resources and per-workspace factories. It excludes the injected service
 client and the environment registry. Keep the source invocation alive
 until the helper finishes. `Profile.of(ws)` retains the configured factories
 so a new session can obtain its own resources.
+
+For scheduled apps, call `register_schedule_test(ws, factory)` from
+`nontainer.apps` after enabling apps. The host function
+`factory(draft, discovering)` returns `(PythonConfig, AppsConfig)` for
+each phase. Use the selected test objects on `draft.runtime.python_config`,
+restrict discovery to reads and give the POST its normal test grants.
+Do not put live handles in either configuration. `ws-app-cron list`
+validates the draft. `ws-app-cron test ID DUE` also simulates a scheduled
+POST at the supplied timestamp with offset. Both use disposable history.
 
 ## Scope
 
