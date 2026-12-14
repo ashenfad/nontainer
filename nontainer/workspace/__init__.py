@@ -7,7 +7,7 @@ return, :mod:`.facades` ``ws.files``, ``ws.index`` and ``ws.tags``,
 error reads to the agent. Everything is importable from here.
 """
 
-from .. import host_objects
+from .. import environments, host_objects
 from ..host_objects import HostObject
 from . import config, facades
 from .config import (
@@ -33,7 +33,8 @@ from .tracebacks import _render_error, _trim_rendered_traceback
 # import would cycle. Bound here, once everything is loaded, so that
 # typing.get_type_hints resolves them.
 config.Workspace = facades.Workspace = host_objects.Workspace = Workspace
-host_objects.PythonConfig = PythonConfig
+environments.Workspace = Workspace
+environments.PythonConfig = host_objects.PythonConfig = PythonConfig
 
 __all__ = [
     "HostObject",

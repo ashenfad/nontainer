@@ -358,6 +358,7 @@ def test_refuse_missing_or_denied_environment_without_running_or_leaking_a_captu
         with pytest.raises(PermissionError, match="denied"):
             rt.dispatch(post("wrong"), environment="test")
         assert not ws.terminal("ws-env reset live")
+        assert not ws.terminal("ws-curl --env test --env live $APP_ORIGIN/api/events")
         assert not ws.terminal("ws-curl --env missing $APP_ORIGIN/api/events")
         assert not ws.terminal("ws-curl --env test $APP_ORIGIN/api/events")
         assert not ws.terminal("ws-pytest")
@@ -397,3 +398,47 @@ def test_draft_forwards_interrupt_and_releases_worker():
         with pytest.raises(WorkspaceError, match="closed"):
             draft.run_python("pass")
         assert not ws.runtime._linked
+
+
+def test_browser_click_through_a_forked_tool_and_followup_pytest(chromium_available):
+    live = Rows(["real"])
+    with (
+        Store(memory=True) as store,
+        store.open("planner", python=python_for(live, isolation="process")) as ws,
+    ):
+        ws.files.write("app/api/events.py", EVENTS)
+        ws.files.write(
+            "app/index.html",
+            """<!doctype html><button id="book">Book</button>
+<output id="result"></output>
+<script>
+document.querySelector('#book').onclick = async () => {
+  const reply = await fetch('api/events', {
+    method: 'POST', body: JSON.stringify({title: 'click'})
+  })
+  document.querySelector('#result').textContent = (await reply.json()).join(',')
+}
+</script>""",
+        )
+        ws.files.write(
+            "tests/test_calendar.py",
+            "def test_calendar(): assert call('events').json == ['seed', 'click']",
+        )
+        app = enable_apps(ws, AppsConfig(test_environment="test"))
+        tools = Toolset(ws, apps=app, calls="fork")
+        assert not tools.terminal(
+            """ws-curl --env test --json '{"title":"seed"}' $APP_ORIGIN/api/events"""
+        ).is_error
+        result = tools.test_app(
+            [
+                {"click": "#book"},
+                {
+                    "assert": "document.querySelector('#result').textContent === 'seed,click'"
+                },
+            ]
+        )
+        assert not result.is_error, result.text
+        assert "[environment: test]" in result.text
+        unit = tools.terminal("ws-pytest")
+        assert not unit.is_error and "1 passed" in unit.text, unit.text
+        assert live.read() == ["real"]

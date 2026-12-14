@@ -199,11 +199,12 @@ def _borrow_live(ws: Workspace, settings: dict[str, Any]) -> None:
     scopes = ws._environment_scopes
     if scopes is not None:
         config = settings["python"]
-        settings["python"] = replace(
-            config, _selection=_Selection(config, scopes.live, scopes)
-        )
         if config.environments:
             settings["python"] = select_python(config, scopes.live, _scopes=scopes)
+        else:
+            settings["python"] = replace(
+                config, _selection=_Selection(config, scopes.live, scopes)
+            )
 
 
 def _test_scopes(ws: Workspace, name: str) -> _Scopes:

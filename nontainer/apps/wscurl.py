@@ -213,6 +213,10 @@ def make_curl_command(runtime: "AppRuntime") -> Any:
                 include_headers = True
                 i += 1
             elif a == "--env" and i + 1 < len(args):
+                if environment is not None:
+                    return CommandResult(
+                        exit_code=2, stderr="ws-curl: pass --env only once\n"
+                    )
                 environment = args[i + 1]
                 if environment not in ("live", runtime.config.test_environment):
                     return CommandResult(
