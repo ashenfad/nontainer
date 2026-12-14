@@ -103,10 +103,15 @@ ws-lib remove streaks
 The author edits `shared/streaks/__init__.py`. The consumer installs a
 pinned copy under `vendor/streaks/`. Both can use the same import, even
 after the provider session is deleted. Python checks granted modules, the
-workspace, `shared/`, then `vendor/`. A collision warns at install time.
-Remove a redundant copy and reinstall with `ws-lib install streaks --as game_streaks`.
-Use relative imports inside the package. Later edits to workspace code
-can also change which import wins.
+workspace, `shared/`, then `vendor/`. Use relative imports inside the package.
+
+If the requested name already resolves to a granted module or local code,
+`ws-lib install` leaves the workspace unchanged and suggests an available
+alias. For example, if Python already provides `calendar`, retry with
+`ws-lib install calendar --as my_calendar` and use `import my_calendar`.
+The same check applies to explicit aliases. If local code later hides a
+pinned package, `ws-lib update` still updates the pin and warns about the
+import conflict.
 
 Only `ws-lib` writes to `vendor/` and `ws-libs.toml` in the workspace
 filesystem. Keep custom behavior in a wrapper calling the installed

@@ -87,7 +87,8 @@ def test_aliases_reserved_before_hiding_self_and_lookup(store):
         assert info["path"] == "shared/kit" and "Time zones" in info["about"]
         assert not ws.terminal("ws-commons info x")
         assert ws.terminal("ws-commons nope").exit_code == 2
-        assert not ws.terminal("ws-lib install kit-2")
+        conflict = ws.terminal("ws-lib install kit-2")
+        assert not conflict and "ws-lib install kit-2 --as my_kit_2" in conflict.stderr
         assert ws.terminal("ws-lib install kit-2 --as local")
         assert "local x:shared/kit " in ws.terminal("ws-lib ls").stdout
 
