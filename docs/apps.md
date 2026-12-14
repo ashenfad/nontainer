@@ -18,6 +18,58 @@ dispatched into sandboxed executions on demand. No processes to babysit,
 multi-tenancy reduces to routing, and the whole app — code and state —
 forks and checks out with the session.
 
+## Execution environments
+
+Opt in by supplying named factories on `PythonConfig`. Existing
+`host_objects` profiles keep their previous behavior. Choose one source
+of host objects per profile. Each factory returns the complete mapping
+for one target. Keep real external effects out of test factories.
+
+```python
+from nontainer import PythonConfig
+from nontainer.apps import AppsConfig, enable_apps
+
+
+def live(ctx):
+    return {"db": databases.open_for(ctx.target)}
+
+def trial(ctx):
+    key = databases.identity(ctx.target)
+    def create():
+        # The host checks permission before copying any live data.
+        return databases.test_copy(key) if ctx.scope.copy_live else databases.empty()
+    return {"db": ctx.scope.resource(key, create, close=lambda db: db.close())}
+
+profile = PythonConfig(isolation="process", environments={"live": live, "test": trial})
+with store.open("planner", python=profile) as ws:
+    runtime = enable_apps(ws, AppsConfig(test_environment="test"))
+```
+
+Here `databases` is the embedder's database manager. A missing resource or
+failed factory fails the call. Context includes the environment, scope,
+target session, immediate caller, revision and service route when applicable.
+Use the underlying database identity as the key so
+aliases and sessions sharing a database see the same test rows.
+
+- Ordinary Python, preview and `ws-curl` use live data.
+- `ws-curl --env test`, `ws-pytest` and `test_app` share a test scope.
+  Capture pending edits once per invocation. Scratch file changes expire
+  at the end of that invocation. Seed files needed by a later run in the
+  author's workspace. The outer terminal command keeps its usual commit
+  policy.
+- `ws-env reset test` starts empty. With `--copy-live`, each database can
+  be copied on first use. Copies may reflect different moments. Old
+  in-flight requests finish against the previous generation.
+- Use `runtime.dispatch(request, environment="test")` for host checks.
+  For individual mocks, `bind` substitutes named objects within that
+  environment.
+
+For short-lived task helpers, `Profile.selected(ws)` returns the current
+resources and per-workspace factories. It excludes the injected service
+client and the environment registry. Keep the source invocation alive
+until the helper finishes. `Profile.of(ws)` retains the configured factories
+so a new session can obtain its own resources.
+
 ## Scope
 
 Supported: the dispatch core, the handler contract, a `ws-curl` terminal
