@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 0.27.0 - 2026-12-13
 
 ### Added
 
@@ -18,6 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The Commons primer teaches agents to discover existing work, verify
+  which project's live data they queried and describe reusable results.
 - Require Termish 0.7.0 for script-local assignments and bounded command
   substitution, and Sandtrap 0.8.0 for workspace-defined private methods.
   The optional sandbox file-copy module still requires a host grant.
