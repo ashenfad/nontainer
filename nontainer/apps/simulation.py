@@ -11,7 +11,7 @@ from termish import CommandResult
 
 from ..environments import draft_workspace, linked_runtime
 from ..store import Store
-from ..workspace import PythonConfig, Workspace
+from ..workspace import Profile, PythonConfig, Workspace
 from .dispatch import AppRuntime, AppsConfig, app_runtime
 from .schedules import AppScheduleRegistry
 
@@ -38,7 +38,7 @@ def _phase(draft, factory, discovery, log_sink):
         root=draft.root,
         python=python,
         cache=False,
-        mounts=draft._settings.mounts,
+        mounts=Profile.of(draft).mounts,
     )
     with linked_runtime(draft, child):
         yield AppRuntime(child, apps, frozen=True, log_sink=log_sink)
