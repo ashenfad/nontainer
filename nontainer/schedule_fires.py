@@ -39,6 +39,10 @@ _READ_ONLY = (
 )
 
 
+class _AdmissionChanged(WorkspaceError):
+    """The worker lost permission to start while opening the workspace."""
+
+
 class _FireStopped(WorkspaceError):
     """The host withdrew permission for a fire while it was landing."""
 
@@ -267,6 +271,7 @@ def run_fire(
     missed: int = 0,
     skip: str | None = None,
     root: str | None = None,
+    expected_revision: str | None = None,
 ) -> FireResult:
     """Run one occurrence at most once per occurrence key.
 
@@ -275,6 +280,9 @@ def run_fire(
     ``nontainer.adapters.wssessions.scheduled_sessions(helper)`` to grant delegation.
     The helper must use this session's shared call table and run async
     delegates on another thread's event loop.
+
+    Pass expected_revision to reject a delayed delivery if the definition
+    has changed, without consuming the replacement's occurrence key.
     """
     started = time.monotonic()
     live_clock = now is None
@@ -286,6 +294,10 @@ def run_fire(
     head, spec, invalid = _lookup(store, session, name, root=root)
     if head is None:
         return FireResult("gone", error="session is gone", missed=missed)
+    if expected_revision is not None and (
+        spec is None or spec.revision != expected_revision
+    ):
+        return FireResult("skipped", error="schedule revision changed", missed=missed)
     if manual:
         due, missed = now, 0
     elif due is None and spec is not None:
@@ -344,6 +356,9 @@ def run_fire(
             "waiting_until": spec.at + spec.late if waiting else None,
         },
     )
+    if expected_revision is not None and store.repo.branches.get(session) != head:
+        # Re-evaluate admission against a fresh snapshot on the next attempt.
+        raise WorkspaceError("session changed during schedule admission")
     chosen, live, stopped = table.claim_fire(
         row, overlap=fire.overlap, now=wall_started
     )
@@ -377,6 +392,7 @@ def run_fire(
 
     timeout = threading.Event()
     timer = None
+    release = False
 
     def stop() -> None:
         if table._request_kill(fire.id, timed_out=True):
@@ -401,6 +417,11 @@ def run_fire(
         try:
             with open(session, fire) as opened:
                 ws, custom_inbox, terminal = _workspace(opened, session)
+                if expected_revision is not None:
+                    from .workspace.config import normalize_root
+
+                    if ws.root != normalize_root(root or "/workspace"):
+                        raise _AdmissionChanged("schedule workspace root changed")
                 if custom_inbox is not None:
                     inbox = custom_inbox
                 result = _execute(
@@ -414,7 +435,11 @@ def run_fire(
                     arm,
                     terminal,
                     admission_time,
+                    expected_revision,
                 )
+        except _AdmissionChanged as error:
+            release = True
+            return FireResult("skipped", error=str(error), missed=missed, wake=waking)
         except Exception as error:
             # If landing was already completed, its row is authoritative even
             # when releasing the workspace subsequently fails.
@@ -448,7 +473,19 @@ def run_fire(
     finally:
         if timer is not None:
             timer.cancel()
+            if release:
+                timer.join()
         live.forget()
+        if release:
+            # No command started. Retire our timer and live handle before
+            # another revision can reuse this key, even on the same table.
+            def unclaim(rows, read):
+                row = rows.calls.get(fire.id)
+                if row is not None and row.running and row.owner == table.owner:
+                    del rows.calls[fire.id]
+                return None, {}, set()
+
+            table.records.change(unclaim)
 
 
 def _workspace(
@@ -493,6 +530,7 @@ def _execute(
     arm: Callable[[float], None],
     terminal: FireTerminal | None,
     admission_time: Callable[[], float],
+    expected_revision: str | None,
 ) -> FireResult:
     from .schedule_terminal import delegated_terminal, fire_terminal
 
@@ -501,6 +539,10 @@ def _execute(
         with ws.lock:
             ws._check_open()
             base, spec, invalid = _lookup(store, fire.session, fire.name, root=ws.root)
+        if expected_revision is not None and (
+            spec is None or spec.revision != expected_revision
+        ):
+            raise _AdmissionChanged("schedule revision changed")
         if base is None:
             result = FireResult("gone", error="session is gone", missed=fire.missed)
             _end(table, live, result)
@@ -530,7 +572,9 @@ def _execute(
             return FireResult(
                 "lost", base=base, error="fire lease lapsed", missed=fire.missed
             )
-        refusal, _ = _decision(store, fire, spec, invalid, registry)
+        refusal, waiting = _decision(store, fire, spec, invalid, registry)
+        if expected_revision is not None and waiting:
+            raise _AdmissionChanged(refusal.error)
         interrupted = _interrupted(fire, live, timeout)
         if interrupted is not None or refusal is not None:
             result = interrupted or replace(refusal, base=base)
