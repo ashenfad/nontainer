@@ -8,12 +8,20 @@ import posixpath
 import threading
 import time
 from collections import Counter
-from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
-from dataclasses import dataclass
+from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import dataclass, replace
 from math import ceil
 
 from .errors import CommitNotFoundError, WorkspaceError
-from .schedule_fires import fire_id, kill_fires, recover_fires, run_fire
+from .schedule_fires import (
+    FireResult,
+    _result,
+    fire_id,
+    kill_fires,
+    recover_fires,
+    run_fire,
+)
 from .schedule_registry import ScheduleRegistry
 from .schedule_specs import ScheduleSpec
 from .store import Ref
@@ -106,17 +114,42 @@ class _ClockState:
 
 
 @dataclass(frozen=True)
-class _Occurrence:
+class ScheduleOccurrence:
+    """A due command for a host worker. Serialize with dataclasses.asdict."""
+
     session: str
     root: str | None
     name: str
     due: float
     missed: int
-    reason: str | None
+    revision: str
+
+    def run(self, store, *, registry, open, now=None) -> FireResult:
+        """Admit against the shared store using the worker's clock by default."""
+        if not self.revision:
+            raise ValueError("a schedule occurrence needs its expected revision")
+        return run_fire(
+            store,
+            self.session,
+            self.name,
+            registry=registry,
+            open=open,
+            due=self.due,
+            missed=self.missed,
+            root=self.root,
+            now=now,
+            expected_revision=self.revision,
+        )
 
     @property
     def key(self) -> tuple[str, str, float]:
         return self.session, self.name, self.due
+
+
+@dataclass(frozen=True)
+class _Job:
+    occurrence: ScheduleOccurrence
+    reason: str | None
 
 
 class Scheduler:
@@ -124,7 +157,10 @@ class Scheduler:
 
     Pass the same registry and workspace root used to configure the toolsets.
     `open(session, fire)` supplies a context manager over a live workspace or
-    toolset, and must only open existing sessions. `on_result(session, result)`
+    toolset, and must only open existing sessions. Alternatively pass
+    `submit(occurrence)` returning a concurrent.futures.Future for the worker's
+    FireResult. Fail the future on a lost acknowledgement. The host owns
+    that executor and its shutdown. `on_result(session, result)`
     receives outcomes and `on_wake(session)` signals newly delivered notes,
     including recovered notes. Use tick() for a host-driven clock, or
     start()/close() for a background clock. tick() returns this tick's futures.
@@ -135,7 +171,8 @@ class Scheduler:
         store,
         sessions,
         *,
-        open,
+        open=None,
+        submit: Callable[[ScheduleOccurrence], Future[FireResult]] | None = None,
         registry=None,
         on_result=None,
         on_wake=None,
@@ -146,23 +183,28 @@ class Scheduler:
     ):
         if not interval > 0 or max_workers < 1 or per_session < 1:
             raise ValueError("interval and concurrency limits must be positive")
+        if open is None and submit is None:
+            raise TypeError("Scheduler requires open or submit")
         self.store = store
         self.sessions = sessions if callable(sessions) else tuple(sessions)
         self._default_registry = ScheduleRegistry(store)
         self.registry = registry if registry is not None else self._default_registry
         self.open = open
+        self.submit = submit
         self.root = root
         self.on_result = on_result
         self.on_wake = on_wake
         self.interval = interval
-        self._pool = ThreadPoolExecutor(
-            max_workers=max_workers, thread_name_prefix="ws-cron"
+        self._pool = (
+            ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="ws-cron")
+            if submit is None
+            else None
         )
         self._max_workers = max_workers
         self._per_session = per_session
         self._running = Counter()
-        self._pending: dict[tuple[str, str, float], _Occurrence] = {}
-        self._retry: dict[tuple[str, str, float], _Occurrence] = {}
+        self._pending: dict[tuple[str, str, float], _Job] = {}
+        self._retry: dict[tuple[str, str, float], _Job] = {}
         self._states: dict[str, _ClockState] = {}
         self._lock = threading.RLock()
         self._stopped = threading.Event()
@@ -182,20 +224,35 @@ class Scheduler:
                 del self._states[removed]
             jobs = {}
             visited = set()
+            recovered = set()
             for session in sorted(names):
                 try:
-                    items = self._poll(session, now)
+                    items = self._poll(session, now, recovered.add)
                 except Exception:
                     _log.exception("reconciling schedules for %s failed", session)
                     continue
                 if session in self._states:
                     visited.add(session)
-                    jobs.update((job.key, job) for job in items)
+                    jobs.update((job.occurrence.key, job) for job in items)
             for key, job in list(self._retry.items()):
-                if job.session in visited:
-                    jobs.setdefault(key, job)
-                elif job.session not in self._states:
+                item = job.occurrence
+                if item.session not in self._states:
                     del self._retry[key]
+                    continue
+                if item.session not in visited:
+                    continue
+                try:
+                    if self.submit is not None and self._recover_submission(
+                        item, recovered
+                    ):
+                        jobs.pop(key, None)
+                    else:
+                        jobs.setdefault(key, job)
+                except Exception:
+                    _log.exception("checking scheduled occurrence %s failed", key)
+                    jobs.pop(key, None)
+            for session in recovered:
+                _emit(self.on_wake, session)
             futures = []
             # Reserve workers for current occurrences before recording a
             # historical backlog. No skipped occurrence opens a workspace.
@@ -218,7 +275,7 @@ class Scheduler:
                     state.heartbeat = cursor
             return futures
 
-    def _poll(self, session, now):
+    def _poll(self, session, now, on_wake):
         root = self.root(session) if callable(self.root) else self.root
         if root is not None:
             root = normalize_root(root)
@@ -239,7 +296,7 @@ class Scheduler:
                 registry=self.registry,
                 root=root,
                 now=now,
-                on_wake=self.on_wake,
+                on_wake=on_wake,
             )
             if head is None:
                 self._states.pop(session, None)
@@ -252,7 +309,7 @@ class Scheduler:
         elif recover_fires(
             self.store, session, registry=self.registry, now=now, root=root
         ):
-            _emit(self.on_wake, session)
+            on_wake(session)
 
         jobs = []
         session_paused = self.registry.paused(session)
@@ -260,6 +317,11 @@ class Scheduler:
         for spec in state.specs.values():
             if spec.home != session or spec.expired(now):
                 continue
+            stopped = (
+                spec.paused
+                or session_paused
+                or self.registry.hold(session, spec.name, spec.revision)
+            )
             if spec.at is not None:
                 if not spec.at <= now <= spec.at + spec.late:
                     continue
@@ -269,21 +331,17 @@ class Scheduler:
                 if occurrence in call_rows.fire_claims:
                     continue
                 row = call_rows.calls.get(occurrence)
-                if row is not None and (
-                    row.state != "waiting"
-                    or spec.paused
-                    or session_paused
-                    or self.registry.hold(session, spec.name, spec.revision)
-                ):
+                if row is not None and (row.state != "waiting" or stopped):
                     continue
-            elif (
-                spec.paused
-                or session_paused
-                or self.registry.hold(session, spec.name, spec.revision)
-            ):
+            elif stopped:
                 continue
             jobs.extend(
-                _Occurrence(session, root, spec.name, due, missed, reason)
+                _Job(
+                    ScheduleOccurrence(
+                        session, root, spec.name, due, missed, spec.revision
+                    ),
+                    "paused or held" if stopped and self.submit is not None else reason,
+                )
                 for due, missed, reason in _occurrences(spec, state.cursor, now)
             )
         state.cursor = max(state.cursor, now)
@@ -303,55 +361,118 @@ class Scheduler:
             for file in change.files
         )
 
+    def _recover_submission(self, item, recovered):
+        """A transport error can arrive after the worker took the claim."""
+        table = self.store.calls(item.session)
+        rows = table.records.rows()
+        call = fire_id(item.name, item.due)
+        row = rows.calls.get(call)
+        if call in rows.fire_claims:
+            result = FireResult("duplicate", missed=item.missed)
+        elif row is None:
+            state = self._states[item.session]
+            spec = state.specs.get(item.name)
+            if state.root == item.root and spec and spec.revision == item.revision:
+                return False
+            result = FireResult(
+                "skipped", error="schedule revision changed", missed=item.missed
+            )
+        elif row.state != "waiting" and not (row.noted and row.recorded):
+            return True  # Leave it in _retry until it settles or its lease lapses.
+        else:
+            result = _result(table, row)
+        # A worker may have published and cleared the owed note before
+        # losing its reply. Recovery alone would not signal that delivery.
+        if self.on_wake is not None or self.on_result is not None:
+            inbox = self.store.inbox(item.session, root=item.root)
+            if any(note.call == call for note in inbox.pending()):
+                recovered.add(item.session)
+                result = replace(result, wake=True)
+        del self._retry[item.key]
+        _emit(self.on_result, item.session, result)
+        return True
+
+    def _submit(self, item, reason, now):
+        if reason is None and self.submit is not None:
+            future = self.submit(item)
+            if not isinstance(future, Future):
+                raise TypeError("submit must return a concurrent.futures.Future")
+            return future
+
+        kwargs = dict(
+            registry=self.registry,
+            open=self.open,
+            due=item.due,
+            now=now,
+            missed=item.missed,
+            skip=reason,
+            root=item.root,
+        )
+        if reason is None:
+            return self._pool.submit(
+                run_fire, self.store, item.session, item.name, **kwargs
+            )
+        # Skips never open a workspace. A host clock also fences them
+        # against edits, just as it does the jobs sent to the worker.
+        if self.submit is not None:
+            kwargs["expected_revision"] = item.revision
+        future = Future()
+        future.set_result(run_fire(self.store, item.session, item.name, **kwargs))
+        return future
+
     def _dispatch(self, job, now):
-        key = job.key
+        item = job.occurrence
+        key = item.key
         if key in self._pending:
             return None
-        self._retry.pop(key, None)
+        retry = self._retry.pop(key, None)
         self._pending[key] = job
         reason = job.reason
         if (
             sum(self._running.values()) >= self._max_workers
-            or self._running[job.session] >= self._per_session
+            or self._running[item.session] >= self._per_session
         ):
             reason = reason or "queue full"
-        kwargs = dict(
-            registry=self.registry,
-            open=self.open,
-            due=job.due,
-            now=now,
-            missed=job.missed,
-            skip=reason,
-            root=job.root,
-        )
-        if reason:
-            future = Future()
-            try:
-                future.set_result(run_fire(self.store, job.session, job.name, **kwargs))
-            except Exception as error:
-                future.set_exception(error)
-        else:
-            self._running[job.session] += 1
-            future = self._pool.submit(
-                run_fire, self.store, job.session, job.name, **kwargs
-            )
 
         def completed(work):
-            error = CancelledError() if work.cancelled() else work.exception()
+            try:
+                result = work.result()
+                if not isinstance(result, FireResult):
+                    raise TypeError("schedule worker must return a FireResult")
+            except BaseException as error:
+                failure = error
+            else:
+                failure = None
+            # A timed-out worker can still take the claim between our
+            # recovery check and retry. Follow that claim to completion.
+            racing = (
+                failure is None
+                and retry is not None
+                and self.submit is not None
+                and result.state == "duplicate"
+            )
             with self._lock:
-                self._pending.pop(key, None)
+                self._pending.pop(key)
                 if reason is None:
-                    self._running[job.session] -= 1
-                if error is not None and job.session in self._states:
+                    self._running[item.session] -= 1
+                if (failure is not None or racing) and item.session in self._states:
                     self._retry[key] = job
-            if error is not None:
-                _log.error("scheduled occurrence %s failed", key, exc_info=error)
+                    if racing:
+                        return
+            if failure is not None:
+                _log.error("scheduled occurrence %s failed", key, exc_info=failure)
                 return
-            result = work.result()
-            _emit(self.on_result, job.session, result)
+            _emit(self.on_result, item.session, result)
             if result.wake:
-                _emit(self.on_wake, job.session)
+                _emit(self.on_wake, item.session)
 
+        if reason is None:
+            self._running[item.session] += 1
+        try:
+            future = self._submit(item, reason, now)
+        except Exception as error:
+            future = Future()
+            future.set_exception(error)
         future.add_done_callback(completed)
         return future
 
@@ -379,7 +500,8 @@ class Scheduler:
             self._stopped.set()
         if self._thread is not None:
             self._thread.join()
-        self._pool.shutdown()
+        if self._pool is not None:
+            self._pool.shutdown()
 
 
 def _occurrences(spec, cursor, now):

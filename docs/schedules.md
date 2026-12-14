@@ -105,6 +105,67 @@ delivery, existing schedule files and the host clock are independent.
 
 The clock offers the latest due occurrence first after downtime. For each recurring schedule it retains up to 50 older missed occurrences from the preceding day. The wake callback also signals notes delivered during crash recovery. At host startup, check the shared inbox for notes that were already delivered before the last shutdown. Hosts that open workspaces in another process should reopen the session before reading a remote land. A resident handle can continue to see its earlier snapshot.
 
+### Dispatching to a host worker
+
+Pass `submit` to keep scheduled commands out of the clock process. The
+clock still computes due times, handles catch-up, records skips and checks
+its `max_workers` and `per_session` limits. It creates no worker pool and
+doesn't call `open`. Only the worker needs the workspace factory.
+
+For example, a host with a process pool can pass plain data to a worker
+that opens the same persistent store. Use the same registry settings,
+including approval requirements, and the same workspace configuration
+in both processes.
+
+```python
+from dataclasses import asdict
+
+from nontainer import Store
+from nontainer.schedule_registry import ScheduleRegistry
+from nontainer.scheduler import ScheduleOccurrence, Scheduler
+
+def worker(path, payload):
+    occurrence = ScheduleOccurrence(**payload)
+    with Store(path) as shared:
+        def open_existing(session, fire):
+            return shared.open(session, root=occurrence.root or "/workspace", create=False)
+
+        return occurrence.run(
+            shared, registry=ScheduleRegistry(shared), open=open_existing,
+        )
+
+# In the clock process, store is already open at path.
+clock = Scheduler(
+    store, ["reports"],
+    submit=lambda occurrence: pool.submit(worker, path, asdict(occurrence)),
+    on_wake=signal_session,
+)
+```
+
+The frozen occurrence carries `session`, `root`, `name`, `due`, `missed` and
+`revision`. It can round-trip through JSON. Only accept trusted queue
+messages. The worker uses its own current time for admission and the
+nominal `due` for the durable claim. It checks the committed definition
+and current controls again. A changed, paused or deleted file cannot
+substitute a different line, even if the change happens during `open`.
+A stale delivery returns `skipped` without claiming the replacement’s
+time. An eligible replacement one-shot can still run within its late
+window. A hold or session pause keeps a one-shot waiting. Once a command
+starts, normal overlap, cancellation, landing and wake rules apply.
+
+`submit` must return promptly with a `concurrent.futures.Future` that
+resolves to the worker's `FireResult`. A queue adapter must bound the wait
+for an acknowledgement and fail the future on timeout. An unresolved
+future keeps its slot. Raising from `submit`, cancelling the future or
+failing it releases the slot and keeps the clock heartbeat behind that
+occurrence. On the next tick the clock checks the shared claim before
+retrying. It waits for an existing runner or lease recovery, reports a
+settled result (or `duplicate` after compaction), and signals a still-pending
+wake. A retry uses the original due time. Cancelling a future doesn't
+stop a worker that already started. Use the registry controls to stop it.
+`clock.close()` stops dispatch. The host must drain its workers and
+callbacks before closing the store.
+
 ### Delegating from a workspace schedule
 
 A host can let a scheduled command spend model calls. To grant that
