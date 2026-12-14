@@ -71,6 +71,7 @@ from agno.tools import Toolkit
 from agno.tools.function import FunctionCall, ToolResult
 
 from ..inbox import Inbox, Note
+from ..schedule_tests import ScheduleTests
 from ..turns import RunStatus, Turn
 from ..workspace import Workspace
 from . import _agno_calls
@@ -1179,6 +1180,7 @@ class WorkspaceTools(Toolkit):
         detach: bool | float | None = None,
         wakes: bool = False,
         schedules: bool = True,
+        schedule_tests: ScheduleTests = True,
         schedule_registry: Any = None,
         schedule_timezone: str = "UTC",
         **kwargs,
@@ -1258,6 +1260,9 @@ class WorkspaceTools(Toolkit):
         ``schedules=False`` omits the workspace's ``ws-at``, ``ws-cron`` and
         ``ws-wake`` commands and terminal guidance. Inbox delivery and
         ``wakes`` are independent of this setting.
+
+        ``schedule_tests=False`` disables just ``ws-cron run``. A callback
+        routes its disposable tests as on ``Toolset``.
 
         ``schedule_registry`` supplies the clock's registry so schedule
         verbs see the same holds and history. ``schedule_timezone`` is
@@ -1344,6 +1349,7 @@ class WorkspaceTools(Toolkit):
             detach=detach,
             wakes=wakes,
             schedules=schedules,
+            schedule_tests=schedule_tests,
             schedule_registry=schedule_registry,
             schedule_timezone=schedule_timezone,
         )

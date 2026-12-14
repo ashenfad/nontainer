@@ -68,6 +68,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
 from ..inbox import WAKE_HINT
+from ..schedule_tests import ScheduleTests
 from ..workspace import Workspace
 from .render import (
     FILE_EDIT_DESCRIPTION,
@@ -674,6 +675,10 @@ class Toolset:
     ``ws-wake`` commands and terminal guidance, including on forks.
     This leaves inbox delivery and ``wakes`` unchanged.
 
+    ``schedule_tests=False`` disables just ``ws-cron run``. A synchronous
+    callback takes a :class:`~nontainer.schedule_tests.ScheduleTest` and
+    returns a TerminalResult. True (the default) tests locally.
+
     ``wakes`` is for a harness that starts a turn when a note lands while
     the agent is idle. A stand-in, a delegate sent off without a wait
     and a wait that ended early then tell the agent not to sleep or poll
@@ -699,6 +704,7 @@ class Toolset:
         wait_limit: float | None = WAIT_LIMIT,
         wakes: bool = False,
         schedules: bool = True,
+        schedule_tests: ScheduleTests = True,
         schedule_registry: Any = None,
         schedule_timezone: str = "UTC",
     ) -> None:
@@ -815,10 +821,11 @@ class Toolset:
         """The table the toolset's calls are recorded in, attached to
         the workspace."""
         self.call_table.attach(workspace)
-        from ..wscron import register_wscron
+        from ..wscron import register_wscron, unregister_wscron
         from ..wswake import register_wswake
 
         workspace._schedule_inbox = inbox
+        unregister_wscron(workspace)
         if schedules:
             store = workspace.store
             if store is not None and store.supports_schedules and not workspace.frozen:
@@ -834,20 +841,15 @@ class Toolset:
                     workspace.session
                 )
                 workspace._schedule_timezone = schedule_timezone
-            register_wscron(workspace)
+            register_wscron(workspace, schedule_tests=schedule_tests)
             register_wswake(workspace)
         else:
             # A previous toolset may have installed these. Remove its
             # fork factories too, leaving other owners' commands alone.
             runtime = workspace.runtime
-            for name, owner in (
-                ("ws-at", register_wscron),
-                ("ws-cron", register_wscron),
-                ("ws-wake", register_wswake),
-            ):
-                if runtime.framework_commands.get(name) is owner:
-                    del runtime.framework_commands[name]
-                    runtime.commands.pop(name, None)
+            if runtime.framework_commands.get("ws-wake") is register_wswake:
+                del runtime.framework_commands["ws-wake"]
+                runtime.commands.pop("ws-wake", None)
         self.lock = threading.Lock()
         # The person's notes an adapter delivered with no turn open, not
         # yet sent to the model: they count as waiting, as a turn's

@@ -55,6 +55,6 @@ wait can leave the pipe empty and fail. A preview cannot start delegates.
 ## Test and troubleshoot
 
 - Test scripts on copies or synthetic inputs with separate output paths and cache keys. Never overwrite a user upload to simulate a change. Stub external writes or use a test endpoint.
-- `ws-cron run NAME` previews the command and discards file changes, cache updates and `ws-wake` notes. **External calls still happen and may cost money.** A real run can save state and deliver notes. For authorized external writes, use `$CRON_FIRE` as an idempotency key if the service supports it.
+- If `ws-cron --help` lists `run`, `ws-cron run NAME` tests the command and discards file changes, cache updates and `ws-wake` notes. Otherwise use `ws-cron next NAME` to check times without executing the command. **External calls still happen and may cost money.** A real run can save state and deliver notes. For authorized external writes, use `$CRON_FIRE` as an idempotency key if the service supports it.
 - In a scheduled run, `python check.py | ws-wake -` fails if `check.py` fails, even when `ws-wake` succeeds. Inspect failures with `ws-cron log NAME -n 5 --failed`.
 - `ws-wake "text"` leaves a note for a later turn. Failures also leave notes unless you set `--notify none`.

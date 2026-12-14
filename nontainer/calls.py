@@ -508,6 +508,7 @@ def schedule_scratch(
     readonly: bool,
     live: LiveCall | None = None,
     working: bool = False,
+    source_session: str | None = None,
 ) -> Iterator[tuple[Workspace, Callable[[], None]]]:
     """Run a schedule at an exact base, or test with staged changes."""
     store = ws.store
@@ -521,11 +522,11 @@ def schedule_scratch(
             why = unforkable(ws, require_autocommit=not working)
             if why is not None:
                 raise WorkspaceError(f"can't run a writable schedule: {why}")
-        session = ws.session
+        session = source_session or ws.session
         if working:
             with ws.lock:
                 if ws.uncommitted:
-                    session, base = _schedule_test_base(ws, base, staging)
+                    session, base = _draft_base(ws, base, staging, tool="ws-cron test")
         settings = ws._settings.as_kwargs()
         mount = settings["mounts"].get("/commons")
         if mount is not None:
@@ -578,8 +579,8 @@ def schedule_scratch(
             _settle(ws, scratch, delete=not (readonly or keep))
 
 
-def _schedule_test_base(
-    ws: Workspace, base: str, cleanup: ExitStack
+def _draft_base(
+    ws: Workspace, base: str, cleanup: ExitStack, *, tool: str
 ) -> tuple[str, str]:
     """Snapshot the parent buffer into a disposable branch. Hold ws.lock."""
     from kvgit import BranchExistsError
@@ -590,20 +591,22 @@ def _schedule_test_base(
     worktree = ws._provider.worktree
     status = worktree.status()
     for _ in range(5):
-        name = scratch_name(ws)
+        name = f"{ws.session}.call-{secrets.token_hex(16)}"
         try:
             repo.branches.create(name, at=base)
         except BranchExistsError:
             continue
         break
     else:
-        raise WorkspaceError(f"no free schedule test branch name for {ws.session!r}")
+        raise WorkspaceError(f"no free draft branch name for {ws.session!r}")
     cleanup.callback(store.delete, name)
+    if not status.updated and not status.removed:
+        return name, base
     snapshot = repo.worktree(name)
     snapshot.update(worktree.get_many(*status.updated))
     for key in status.removed:
         del snapshot[key]
-    snapshot.commit(info={"tool": "ws-cron test"})
+    snapshot.commit(info={"tool": tool})
     return name, snapshot.head
 
 
