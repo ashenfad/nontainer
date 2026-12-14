@@ -1178,6 +1178,7 @@ class WorkspaceTools(Toolkit):
         calls: Calls = "in_place",
         detach: bool | float | None = None,
         wakes: bool = False,
+        schedules: bool = True,
         schedule_registry: Any = None,
         schedule_timezone: str = "UTC",
         **kwargs,
@@ -1253,6 +1254,10 @@ class WorkspaceTools(Toolkit):
         agent is idle (:mod:`nontainer.wake`), so a stand-in, a delegate
         sent off without a wait and a wait that ended early tell the
         agent to end its turn rather than sleep or poll for the result.
+
+        ``schedules=False`` omits the workspace's ``ws-at``, ``ws-cron`` and
+        ``ws-wake`` commands and terminal guidance. Inbox delivery and
+        ``wakes`` are independent of this setting.
 
         ``schedule_registry`` supplies the clock's registry so schedule
         verbs see the same holds and history. ``schedule_timezone`` is
@@ -1338,6 +1343,7 @@ class WorkspaceTools(Toolkit):
             calls=calls,
             detach=detach,
             wakes=wakes,
+            schedules=schedules,
             schedule_registry=schedule_registry,
             schedule_timezone=schedule_timezone,
         )
