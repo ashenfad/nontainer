@@ -245,7 +245,7 @@ def reset_environment(ws: Workspace, name: str, *, copy_live: bool = False) -> N
 
 @contextmanager
 def draft_workspace(
-    ws: Workspace, name: str, *, readonly: bool = False
+    ws: Workspace, name: str, *, readonly: bool = False, cwd: str | None = None
 ) -> Iterator[Workspace]:
     """Run a consistent snapshot of the author's tree. Reuse only test
     resources across invocations. Never change the author's head or index."""
@@ -294,6 +294,14 @@ def draft_workspace(
                 )
                 cleanup.callback(store.delete, draft.session)
         with linked_runtime(ws, draft):
+            if cwd is not None:
+                # A scratch runtime has a private /tmp and its own working
+                # directory. Set both views before collection and execution.
+                try:
+                    draft.files.fs.chdir(cwd)
+                    draft.runtime._fs.chdir(cwd)
+                except OSError as exc:
+                    raise ValueError(f"cannot enter {cwd}: {exc}") from exc
             yield draft
 
 
