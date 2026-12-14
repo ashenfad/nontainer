@@ -152,6 +152,8 @@ def discover(ws: Any) -> tuple[list[str], list[str]]:
         _rel(ws, p)
         for p in _walk(fs, root or "/")
         if not any(p.startswith(d + "/") for d in (tests_root, app_root))
+        # The read-only starter projects deliberately contain working tests.
+        and not p.startswith(f"{root}/skills/building-apps/starters/")
     ]
     if elsewhere:
         notes.append(

@@ -40,6 +40,7 @@ from .dispatch import (
 )
 from .driver import AppDriver, DriveReport, DriveSpec
 from .schedules import AppScheduleRegistry
+from .skill import AppSkill, skill_files, skill_mounts
 from .testapp import (
     ActionResult,
     Capture,
@@ -64,6 +65,9 @@ __all__ = [
     "AppScheduleRegistry",
     "app_runtime",
     "AppsConfig",
+    "AppSkill",
+    "skill_files",
+    "skill_mounts",
     "DEFAULT_SCRIPT_HOSTS",
     "enable_apps",
     "request",
