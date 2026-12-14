@@ -52,10 +52,11 @@ class BrowserLibraries:
         return name in self.imports or name in _RESERVED
 
 
-def _local(ws: Workspace, path: str) -> bool:
+def _local(ws: Workspace, path: str, *, listing: bool = False) -> bool:
     return (
         all(
-            posixpath.commonpath([path, point]) not in (path, point)
+            posixpath.commonpath([path, point]) != point
+            and (listing or not point.startswith(path + "/"))
             for point in ws._mount_points()
         )
         and ws.files.fs.realpath(path) == path
@@ -68,14 +69,14 @@ def _roots(ws: Workspace, config: BrowserLibraries) -> dict[str, str]:
     found = {}
     for directory in ("shared", "vendor"):
         root = posixpath.join(ws.root, directory)
-        if not _local(ws, root) or not fs.isdir(root):
+        if not _local(ws, root, listing=True) or not fs.isdir(root):
             continue
         for name in sorted(fs.list(root)):
             if not _NAME.fullmatch(name) or config.reserved(name):
                 continue
             dist = f"{root}/{name}/dist"
             entry = dist + "/index.js"
-            if fs.isfile(entry) and _local(ws, entry):
+            if _local(ws, dist) and _local(ws, entry) and fs.isfile(entry):
                 found.setdefault(name, dist)
     return found
 
@@ -112,7 +113,7 @@ def module_path(ws: Workspace, config: BrowserLibraries, rel: str) -> str:
         for base in ("shared", "vendor"):
             dist = posixpath.join(ws.root, base, name, "dist")
             entry = dist + "/index.js"
-            if not _local(ws, entry) or not fs.isfile(entry):
+            if not _local(ws, dist) or not _local(ws, entry) or not fs.isfile(entry):
                 continue
             path = f"{dist}/{filename}"
             if _local(ws, path) and fs.isfile(path):
@@ -162,10 +163,10 @@ def build(ws: Workspace, fs, name: str, runtime) -> str:
     dest = f"{root}/dist/index.js"
     if not _local(ws, src) or not _local(ws, dest):
         raise ValueError("Cannot build through a link or mount")
-    if fs.getsize(src) > 512_000:
+    if fs.stat(src).size > 512_000:
         raise ValueError("Source exceeds 512 KB")
     if fs.exists(dest):
-        if not fs.isfile(dest) or fs.getsize(dest) > 2_000_000:
+        if not fs.isfile(dest) or fs.stat(dest).size > 2_000_000:
             raise ValueError("Refusing to replace existing dist/index.js")
         header, _, body = fs.read(dest).partition(b"\n")
         if header != _header(body):
