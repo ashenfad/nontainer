@@ -195,8 +195,12 @@ For a first experiment, give two workers the same search skill and
 grant only one a local binding to the search handler. Verify that only
 that worker can query the index. Record the resolved publication version
 and index revision with each call so a later pass can distinguish a code
-change from fresher data. Try this with a host-supplied binding before
-settling a service catalog or a cross-session calling convention.
+change from fresher data. The [Commons service proposal](services.md)
+describes explicit bindings and a dependency map a curator could inspect
+within its audience. The first version targets session providers. A
+published index surviving its author still needs a deployment identity.
+A declared dependency is a lead for investigation, even when there is
+no evidence that a worker has called the service.
 
 ## Where this stands
 

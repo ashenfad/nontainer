@@ -29,7 +29,8 @@ from slots import find_slots
 The provider edits one implementation. Consumers keep working offline
 even after the provider vanishes. Only explicit adoption or update
 changes the consumer's code. A published app must carry a self-contained
-copy of every dependency it needs.
+copy of the libraries it needs. The [services proposal](services.md)
+describes how it could also retain selected bindings to live data.
 
 ### Decisions to preserve
 
@@ -119,8 +120,9 @@ lifecycle from offering a contribution to consuming and updating it.
 Rounds 14–16 covered authoring, advertising and adoption. Rounds 17–19
 tested maintainer communication, update authority, import conventions and
 local customizations. Round 20 found agents could use a calendar service
-directly after reading its description. Binding a service remains an
-embedder responsibility.
+directly after reading its description. The [service design and implementation
+plan](services.md) builds on that experiment with explicit local bindings,
+host-authorized reads and dependency maps for libraries and services.
 
 A follow-up should compare a client that computes common free intervals
 across calendars with direct access to the same raw data. Include recurring

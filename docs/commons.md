@@ -146,10 +146,11 @@ revision before piping a message to `ws-wake -`. A pending update can
 appear again on every poll.
 
 A client executes with the caller's grants. Installing a client grants
-no access to another session's database or service. Publication includes
-only `app/` by default. Pass explicit paths to `Store.publish` to bundle
-required packages and provide the corresponding import settings to
-`Publication.open`.
+no access to another session's database or service. The [services
+roadmap](roadmap/services.md) proposes explicit bindings for live reads.
+Publication includes only `app/` by default. Pass explicit paths to
+`Store.publish` to bundle required packages and provide the corresponding
+import settings to `Publication.open`.
 
 ## Passive updates and maintainer notes
 
