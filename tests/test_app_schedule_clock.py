@@ -313,3 +313,28 @@ def test_disable_before_worker_start_skips_post(app, registry, monkeypatch):
     assert registry.snapshot("d").history[0].state == "cancelled"
     with pytest.raises(RuntimeError, match="closed"):
         clock.tick(NINE)
+
+
+def test_elapsed_clock_restarts_and_resumes_on_original_grid(registry):
+    reg = AppScheduleRegistry(registry.store, min_interval=10)
+    reg.bind("d", "v1", now=NINE)
+    read, jobs = Runtime(), Runtime()
+    read.entries = [dict(id="pulse", every="10s", route="_post")]
+    with closing(AppScheduleClock(reg)) as clock:
+        clock.watch("d", "v1", discovery=read, jobs=jobs)
+        assert not clock.tick(NINE)
+        assert not clock.tick(NINE + 9.999)
+        assert clock.tick(NINE + 10)[0].due == NINE + 10
+        clock.drain()
+    with closing(AppScheduleClock(reg)) as clock:
+        clock.watch("d", "v1", discovery=read, jobs=jobs)
+        (run,) = clock.tick(NINE + 45)
+        assert run.due == NINE + 40 and run.coalesced == 2
+        clock.drain()
+        assert not clock.tick(NINE + 45)
+        reg.bind("d", "v1", now=NINE + 46, enabled=False)
+        reg.bind("d", "v1", now=NINE + 74)
+        assert not clock.tick(NINE + 74)
+        assert clock.tick(NINE + 80)[0].coalesced == 0
+        clock.drain()
+        assert [kw["due"].timestamp() - NINE for _, kw in jobs.calls] == [10, 40, 80]

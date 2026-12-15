@@ -32,8 +32,9 @@ Choose one timing field:
   cron "0 9 * * *"        five fields, one minute minimum, no seconds, optional IANA tz
   at "2030-01-02T02:00Z"  One-shot with offset, seconds allowed
 Minimum every: {live} live, {test} in tests. No tz on every or at.
-list validates and prints JSON. next shows future nominal UTC times (default
-3, -n 1 to 100). Neither runs a POST or checks live activation.
+list validates the draft and prints JSON. Use next ID before publishing to
+check for test-only intervals and see nominal UTC times (default 3, -n 1 to
+100). Neither runs a POST or checks live activation.
 test dispatches one POST immediately. Use --next or an exact ISO timestamp
 with offset, e.g. 2030-01-02T02:00:00Z. This sets req.cron.due without
 changing wall time. Each command starts with fresh schedule history.

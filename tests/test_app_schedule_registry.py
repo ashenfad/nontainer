@@ -373,3 +373,53 @@ def test_fast_intervals_require_host_opt_in(registry):
     assert view.candidates(NOW + 45) == {"a": NOW + 40}
     assert registry.admit(view, "a", NOW + 40, now=NOW + 45) is None
     assert fast.admit(view, "a", NOW + 40, now=NOW + 45)
+
+
+def test_interval_recovery_rollout_and_clock_reversal(tmp_path):
+    row = dict(id="a", route="_post", every="10s")
+    with Store(tmp_path) as store:
+        reg = AppScheduleRegistry(store, min_interval=10)
+        view = refresh(reg, reg.bind("app", "v1", now=NOW), [row])
+        run = reg.admit(view, "a", NOW + 10, now=NOW + 10)
+        assert run.coalesced == 0
+        assert reg.finish(run, "ok", now=NOW + 11)
+    with Store(tmp_path) as store:
+        reg = AppScheduleRegistry(store, min_interval=10)
+        view = reg.bind("app", "v2", now=NOW + 45)
+        view = refresh(reg, view, [dict(row, route="refresh")], NOW + 45)
+        assert view.candidates(NOW + 45) == {"a": NOW + 40}
+        assert reg.admit(view, "a", NOW + 40, now=NOW + 45, allow_start=False) is None
+        assert reg.snapshot("app").through == {"a": NOW + 10}
+        run = reg.admit(view, "a", NOW + 40, now=NOW + 45)
+        assert run.route == "refresh" and run.coalesced == 2
+        assert reg.finish(run, "ok", now=NOW + 46)
+        assert reg.snapshot("app").history[0].coalesced == 2
+        rolled = refresh(reg, reg.bind("app", "v1", now=NOW + 47), [row], NOW + 47)
+        assert not rolled.candidates(NOW + 35)
+        assert reg.admit(rolled, "a", NOW + 30, now=NOW + 35) is None
+        assert rolled.schedules["a"].next_after(NOW + 47) == NOW + 50
+        empty = refresh(reg, rolled, [], NOW + 48)
+        assert empty.through == {}
+        recreated = refresh(reg, empty, [row], NOW + 49)
+        assert recreated.schedules["a"].next_after(NOW + 49) == NOW + 59
+
+
+def test_concurrent_interval_admission_and_overlap(registry):
+    reg = AppScheduleRegistry(registry.store, min_interval=10)
+    row = dict(id="a", route="_post", every="10s")
+    view = refresh(reg, reg.bind("app", "v1", now=NOW), [row])
+    barrier = Barrier(2)
+
+    def attempt():
+        barrier.wait(timeout=5)
+        return reg.admit(view, "a", NOW + 10, now=NOW + 10)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(attempt) for _ in range(2)]
+        (winner,) = [f.result() for f in futures if f.result() is not None]
+    assert reg.admit(view, "a", NOW + 30, now=NOW + 35, allow_start=False) is None
+    overlap = reg.snapshot("app").history[0]
+    assert overlap.state == "overlap" and overlap.coalesced == 1
+    assert reg.finish(winner, "unknown", now=NOW + 36)
+    assert not reg.snapshot("app").candidates(NOW + 35)
+    assert reg.admit(view, "a", NOW + 40, now=NOW + 40).coalesced == 0

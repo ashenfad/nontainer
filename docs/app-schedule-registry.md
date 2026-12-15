@@ -99,3 +99,10 @@ eligible after downtime. Overlap and late rules still apply.
 A smaller `test_min_interval` permits faster draft checks and warns on
 test-only entries. A single explicit interval test treats DUE as the
 first slot of an isolated schedule. Each preview starts a fresh grid.
+
+Interval runs and history records expose `coalesced`, the number of
+older grid slots folded into that decision. If a ten-second job last
+ran at +10s and the clock returns at +45s, it selects +40s and reports
+two coalesced slots. An earlier clock cannot then start +20s or +30s.
+A worker shortage alone leaves the decision open. Elapsed slots before
+re-enabling are excluded. Calendar and one-shot records use zero.
