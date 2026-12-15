@@ -265,6 +265,10 @@ def post(req):
             closing(clock),
         ):
             discovery = AppRuntime(read, AppsConfig(request_deadline=3), frozen=True)
+            # Warm the jobs worker separately from discovery. A cold start
+            # must not consume the POST deadline before the ledger write.
+            warm = AppRuntime(jobs, AppsConfig(request_deadline=5), frozen=True)
+            assert warm.discover_schedules() == [reminder("a")]
             posts = AppRuntime(jobs, AppsConfig(request_deadline=1), frozen=True)
             with pytest.raises(ValueError, match="deadline"):
                 clock.watch(

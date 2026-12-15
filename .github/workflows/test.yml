@@ -4,14 +4,35 @@ on:
   push:
     branches: [ main ]
   pull_request:
-    branches: [ main ]
+  schedule:
+    - cron: '17 9 * * *'
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+# Supersede only earlier updates of this PR or main. Manual, nightly and
+# release validations have distinct run IDs and always finish independently.
+concurrency:
+  group: tests-${{ github.event_name }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
 
 jobs:
   test:
     strategy:
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-        python-version: ["3.11", "3.12", "3.13", "3.14", "3.15"]
+      fail-fast: false
+      # Check the Python endpoints and one Mac on each PR. Main covers
+      # the intermediate versions on Linux. All other triggers run both
+      # operating systems on every supported Python version.
+      matrix: >-
+        ${{ fromJSON(
+          github.event_name == 'pull_request' &&
+            '{"os":["ubuntu-latest"],"python-version":["3.11","3.15"],"include":[{"os":"macos-latest","python-version":"3.12"}]}' ||
+          github.event_name == 'push' &&
+            '{"os":["ubuntu-latest"],"python-version":["3.12","3.13","3.14"]}' ||
+            '{"os":["ubuntu-latest","macos-latest"],"python-version":["3.11","3.12","3.13","3.14","3.15"]}'
+        ) }}
     runs-on: ${{ matrix.os }}
 
     steps:
@@ -73,14 +94,6 @@ jobs:
       run: |
         pytest tests/ -v -n auto
 
-    - name: Run linter
-      run: |
-        ruff check nontainer/
-
-    - name: Check formatting
-      run: |
-        ruff format --check nontainer/
-
   # The matrix above installs agno unpinned, so it only ever proves the
   # LATEST release works. That is how `agno>=1.0` went two months
   # claiming support for a version the adapter cannot even import on
@@ -88,7 +101,9 @@ jobs:
   # the declared floor, and the current major — so when agno 5 ships and
   # "latest" moves on, 3.x does not silently stop being tested.
   agno-versions:
+    if: github.event_name != 'push'
     strategy:
+      fail-fast: false
       matrix:
         # 2.1.0 is the [agno] extra's floor, 2.8.5 the 2.x people run, and
         # 3.0.1 the first agno 3: each runs every agno test. 2.5.0 is the
@@ -174,6 +189,12 @@ jobs:
     - name: Install dependencies
       run: |
         uv pip install --system -e ".[dev,apps,agno,mcp,dud,postgres]"
+
+    # This single Linux job runs for every trigger.
+    - name: Check lint and formatting
+      run: |
+        ruff check nontainer/
+        ruff format --check nontainer/
 
     # The app tests publish to the store and serve from it, and they run
     # only with a browser: without one they skip, and the store's
