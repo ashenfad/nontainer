@@ -65,6 +65,7 @@ from ..errors import (
     WorkspaceError,
 )
 from ..host_objects import _made_for
+from ..managed_fs import ManagedFS
 from ..migrate import legacy_keys
 from ..protocol import (
     Capabilities,
@@ -441,19 +442,28 @@ class Workspace:
         # kill from inside itself.
         self._call_table: Any = None
         self._call_id: str | None = None
-        self._library_roots: tuple[str, ...] = ()
-        self._managed_fs = None
-        if "/commons" in normalized_mounts:
-            from ..commons import _CommonsFS
-            from ..managed_fs import ManagedFS
-
-            commons_fs = normalized_mounts["/commons"].fs
-            if isinstance(commons_fs, _CommonsFS):
-                self._library_roots = tuple(
-                    posixpath.join(self._root, name) for name in ("shared", "vendor")
-                )
-                self._managed_fs = ManagedFS(viewed, self._root)
-                viewed = self._managed_fs
+        # A view may supply several mount points. Apply its policy just
+        # once and scope installer authority to its own guard in this workspace.
+        policies = dict.fromkeys(
+            mount._policy
+            for mount in normalized_mounts.values()
+            if mount._policy is not None
+        )
+        self._library_roots = tuple(
+            posixpath.join(self._root, name)
+            for policy in policies
+            for name in policy.import_roots
+        )
+        self._mount_refresh = tuple(
+            policy.refresh for policy in policies if policy.refresh is not None
+        )
+        self._managed_fs: dict[str, ManagedFS] = {}
+        for policy in policies:
+            if policy.protected:
+                viewed = ManagedFS(viewed, self._root, policy.protected)
+                for point, mount in normalized_mounts.items():
+                    if mount._policy is policy:
+                        self._managed_fs[point] = viewed
         composed = self._build_fs(viewed, normalized_mounts)
         fresh = not _quiet_isdir(viewed, self._root)
         self._fs = AttachFS(composed, self._root)
@@ -598,7 +608,7 @@ class Workspace:
                     f"Mount points must be absolute and not '/': {point!r}"
                 )
             if mount.fs is not None:
-                out[point] = mount  # an object: nothing to resolve
+                out[point] = mount
                 continue
             real = Path(mount.path).expanduser().resolve()
             if not real.is_dir():
@@ -730,7 +740,15 @@ class Workspace:
                     "store holds a shared inbox for it. Open it from a Store, "
                     "or use an in-memory Inbox()."
                 )
-            self._inbox = self._store.inbox(self.session, root=self.root)
+            inbox = self._store.inbox(self.session, root=self.root)
+            if self._mount_refresh:
+
+                def refresh() -> None:
+                    for callback in self._mount_refresh:
+                        callback(self)
+
+                inbox._refresh_mounts = refresh
+            self._inbox = inbox
         return self._inbox
 
     @property

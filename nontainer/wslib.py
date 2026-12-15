@@ -261,7 +261,7 @@ def _remove(
     if not old or _revision(old) != pins[package]["revision"]:
         raise ValueError("Local changes. Refusing to remove.")
     del pins[package]
-    token = _installing.set(ws._managed_fs)
+    token = _installing.set(ws._managed_fs["/commons"])
     try:
         files = [f"{dest}/{path}" for path in old]
         if pins:
@@ -391,7 +391,7 @@ def _run(
     writes[lock] = _encode(pins)
     from .managed_fs import _installing
 
-    token = _installing.set(ws._managed_fs)
+    token = _installing.set(ws._managed_fs["/commons"])
     try:
         fs.write_many(writes)
         for path in old.keys() - row.files.keys():

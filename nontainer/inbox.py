@@ -738,6 +738,7 @@ class Inbox:
         self._schedule_origins = schedule_origins
         # Reconcile the current set only at a real opening. One durable
         # receipt per active change, independent of inbox retry TTL.
+        self._refresh_mounts: Callable[[], None] | None = None
         self._opening_events: Callable[[], dict[str, tuple[str, str]]] | None = None
         self._attempt = _mint("a")
         self._async_callback_warned = False
@@ -1184,6 +1185,8 @@ class Inbox:
         read_origins = schedule_origins or self._schedule_origins
         origins: set[str] | None = None
         events = None
+        if opening and ids is None and self._refresh_mounts is not None:
+            self._refresh_mounts()
         if opening and ids is None and self._opening_events is not None:
             # Read sources outside the retryable inbox transaction.
             try:

@@ -68,7 +68,7 @@ from .errors import CallLost, HeadMoved, LandConflict, NotSupportedError, Worksp
 if TYPE_CHECKING:
     from .calltable import LiveCall
     from .store import Ref
-    from .workspace import Workspace
+    from .workspace import Mount, Workspace
 
 __all__ = [
     "Landing",
@@ -457,7 +457,7 @@ def _open_scratch(
     try:
         _bind_scratch(ws, scratch, schedule=schedule)
     except BaseException:
-        _settle(ws, scratch, delete=True)
+        _settle(ws, scratch, delete=True, schedule=schedule)
         raise
     return scratch
 
@@ -504,6 +504,30 @@ def _temp_directory() -> Iterator[None]:
         _scratch_temp.reset(token)
 
 
+def _fresh_mounts(mounts: Mapping[str, Mount], stack: ExitStack) -> dict[str, Mount]:
+    """Acquire each scheduled view once. Never add an ungranted point."""
+    result = dict(mounts)
+    captures = {}
+    for point, mount in mounts.items():
+        policy = mount._policy
+        if policy is None or policy.fresh is None:
+            continue
+        if policy not in captures:
+            captures[policy] = policy.fresh(stack)
+        replacement = captures[policy][point]
+        if replacement.fs is None or not replacement.readonly:
+            raise ValueError(f"Expected a read-only filesystem object at {point}")
+        renewed = replacement._policy
+        if (
+            renewed is None
+            or renewed.import_roots != policy.import_roots
+            or renewed.protected != policy.protected
+        ):
+            raise ValueError(f"Scheduled capture changed workspace policy at {point}")
+        result[point] = replacement
+    return result
+
+
 @contextmanager
 def schedule_scratch(
     ws: Workspace,
@@ -533,14 +557,7 @@ def schedule_scratch(
                     session, base = _draft_base(ws, base, staging, tool="ws-cron test")
         settings = ws._settings.as_kwargs()
         _borrow_live(ws, settings)
-        mount = settings["mounts"].get("/commons")
-        if mount is not None:
-            from .commons import _CommonsFS
-
-            if isinstance(mount.fs, _CommonsFS):
-                view = mount.fs.view.fresh()
-                staging.callback(view.close)
-                settings["mounts"] = {**settings["mounts"], **view.mounts}
+        settings["mounts"] = _fresh_mounts(settings["mounts"], staging)
         if readonly:
             settings["mounts"] = {
                 point: replace(mount, readonly=True)
@@ -581,7 +598,7 @@ def schedule_scratch(
                 live._bind(scratch.runtime)
             yield scratch, retain
         finally:
-            _settle(ws, scratch, delete=not (readonly or keep))
+            _settle(ws, scratch, delete=not (readonly or keep), schedule=True)
 
 
 def _draft_base(
@@ -639,7 +656,9 @@ def _refuse_ws_git(ctx: Any) -> Any:
     return CommandResult(exit_code=1, stderr=_WS_GIT_REFUSAL + "\n")
 
 
-def _settle(ws: Workspace, scratch: Workspace, *, delete: bool) -> None:
+def _settle(
+    ws: Workspace, scratch: Workspace, *, delete: bool, schedule: bool = False
+) -> None:
     """Close the scratch session, and delete it when ``delete``, on a
     thread of its own. Closing parks its machine, which takes a moment
     the call's result need not wait for."""
@@ -661,6 +680,15 @@ def _settle(ws: Workspace, scratch: Workspace, *, delete: bool) -> None:
                     store.delete(name)
                 except Exception:  # noqa: BLE001 - a leftover session is harmless
                     pass
+
+    # Scoped views must outlive every scratch borrower, including nested
+    # calls still settling. Close these local workspaces before stack exit.
+    if schedule and any(
+        mount._policy is not None and mount._policy.fresh is not None
+        for mount in ws._settings.mounts.values()
+    ):
+        settle()
+        return
 
     thread = threading.Thread(target=settle, name=f"settle {name}", daemon=True)
     ws._settling.append(thread)

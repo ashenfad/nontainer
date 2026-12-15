@@ -1,12 +1,15 @@
-"""Workspace write policy for Commons managed files. Store history stays ordinary."""
+"""Workspace write policy for host-managed files. Store history stays ordinary."""
 
 from __future__ import annotations
 
 import posixpath
+from collections.abc import Mapping
 from contextvars import ContextVar
 from typing import Any
 
-_installing: ContextVar[object | None] = ContextVar("ws_lib_install", default=None)
+_installing: ContextVar[object | None] = ContextVar(
+    "managed_fs_installer", default=None
+)
 
 
 class ManagedFS:
@@ -16,19 +19,11 @@ class ManagedFS:
     views, frozen workspaces and read-only executions keep their own guards.
     """
 
-    def __init__(self, fs: Any, root: str):
-        from .services import BINDINGS_FILE
-
+    def __init__(self, fs: Any, root: str, protected: Mapping[str, str]):
         self._fs = fs
         self._protected = {
-            posixpath.join(root, p): (
-                "ws-lib and read-only. Use ws-lib update or keep custom code outside vendor/."
-            )
-            for p in ("vendor", "ws-libs.toml")
+            posixpath.join(root, path): detail for path, detail in protected.items()
         }
-        self._protected[posixpath.join(root, BINDINGS_FILE)] = (
-            "ws-service and read-only. Use ws-service use or ws-service remove."
-        )
 
     def _check(self, path: str, *, ancestor: bool = False) -> None:
         if _installing.get() is self:
