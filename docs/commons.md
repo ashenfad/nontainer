@@ -70,7 +70,19 @@ previously captured files, retire existing borrowers and their view as well.
 ### Following a file
 
 Use `ws-watch add /commons/guide/MEMORY.md` for a preview at the next
-turn opening and a unified diff on later changes. `ws-watch ls` lists
+turn opening and a unified diff on later changes. To change how updates
+appear, repeat the command with a mode. This keeps your previous read
+position. For example, use
+`ws-watch add --mode additions /commons/guide/MEMORY.md` for a curated
+brief.
+
+| Mode | When the file changes |
+| --- | --- |
+| `diff` (default) | A unified diff with nearby lines and removed text |
+| `additions` | New and replacement lines only. A deletion still gets a notice. |
+| `snapshot` | The current file from the beginning |
+
+`ws-watch ls` lists
 stable paths. Use `ws-watch rm .memory:shared/guide/MEMORY.md` to stop
 following that file even if another contribution takes the alias.
 A watch never starts a turn, polls an idle session or installs code.
@@ -82,13 +94,21 @@ the session named `.memory` and one in this workspace, write
 
 ```toml
 paths = [".memory:shared/guide/MEMORY.md", "notes/project.md"]
+
+[modes]
+".memory:shared/guide/MEMORY.md" = "additions"
 ```
 
 Commons paths use the source session and original path. Other paths are
 relative to the workspace root and exclude mounts. The command adds optional
 subscription IDs so removing and adding the same path resets its preview.
 The limit is eight UTF-8 text files of up to 64 KiB each. Each notice
-shows at most 2,048 characters. If a file becomes unavailable, one
+shows at most 2,048 characters, including the first preview in every
+mode. A clipped notice ends with a command to read the current file.
+Usually this is `cat /commons/guide/MEMORY.md`. If the mount no longer
+matches, use the supplied `ws-watch read .memory:shared/guide/MEMORY.md`
+command. It checks that you still watch the source and can see it.
+If a file becomes unavailable, one
 notice says so without quoting it. A return starts with a new preview.
 Invalid declarations stay quiet until fixed. Run `ws-watch ls` to check.
 

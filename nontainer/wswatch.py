@@ -6,13 +6,14 @@ import json
 import logging
 import posixpath
 import secrets
+import shlex
 import time
 import tomllib
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from difflib import unified_diff
+from difflib import SequenceMatcher, unified_diff
 from typing import TYPE_CHECKING, Any
 
 from termish import CommandResult
@@ -34,9 +35,12 @@ _KEY = CONVERSATION_PREFIX + "watches"
 _LIMIT = 8
 _MAX_BYTES = 64 * 1024
 _MAX_CHARS = 2048
-_HELP = """ws-watch add PATH | ws-watch ls | ws-watch rm PATH
+_MODES = ("diff", "additions", "snapshot")
+_HELP = """ws-watch add [--mode diff|additions|snapshot] PATH
+ws-watch ls | ws-watch read PATH | ws-watch rm PATH
 Watch a small UTF-8 workspace file or /commons/NAME/file. The next turn
-gets a preview, then only net changes on later turns. Never wakes you.
+gets a preview. Later changes show a diff (default), new and replacement
+lines (additions), or current contents (snapshot). Never wakes you.
 ls shows stable paths you can pass to rm, even if a Commons name moved."""
 
 
@@ -72,7 +76,13 @@ def _local(ws: Workspace, path: str) -> str:
     return absolute
 
 
-def _config(ws: Workspace) -> dict[str, str]:
+@dataclass(frozen=True)
+class _Watch:
+    token: str
+    mode: str = "diff"
+
+
+def _config(ws: Workspace) -> dict[str, _Watch]:
     fs = ws._view_fs or ws.provider.fs
     try:
         raw = fs.read(_local(ws, _CONFIG))
@@ -83,8 +93,9 @@ def _config(ws: Workspace) -> dict[str, str]:
     doc = tomllib.loads(raw.decode())
     paths = doc.get("paths")
     ids = doc.get("ids", {})
+    modes = doc.get("modes", {})
     if (
-        doc.keys() - {"paths", "ids"}
+        doc.keys() - {"paths", "ids", "modes"}
         or not isinstance(paths, list)
         or len(paths) > _LIMIT
         or not isinstance(ids, dict)
@@ -96,7 +107,11 @@ def _config(ws: Workspace) -> dict[str, str]:
         k not in paths or not isinstance(v, str) or len(v) > 32 for k, v in ids.items()
     ):
         raise ValueError("Duplicate path or invalid subscription ID")
-    return {path: ids.get(path, "") for path in paths}
+    if not isinstance(modes, dict) or any(
+        k not in paths or v not in _MODES for k, v in modes.items()
+    ):
+        raise ValueError("Expected a known path and mode diff, additions or snapshot")
+    return {path: _Watch(ids.get(path, ""), modes.get(path, "diff")) for path in paths}
 
 
 def _text(fs: Any, path: str) -> str:
@@ -108,9 +123,41 @@ def _text(fs: Any, path: str) -> str:
     return raw.decode()
 
 
-def _render(before: str | None, now: str) -> str:
+def _quote_path(path: str) -> str:
+    quoted = shlex.quote(path)
+    if len(quoted) <= 1200:
+        return quoted
+    # Single quotes can expand fivefold under shlex.quote. Bound the
+    # command to leave room for the preview even on quote-heavy paths.
+    return '"' + "".join("\\" + c if c in '\\"$`' else c for c in path) + '"'
+
+
+def _render(
+    before: str | None,
+    now: str,
+    mode: str = "diff",
+    *,
+    command: Callable[[], str] | None = None,
+) -> str:
     if before is None:
         text = "Initial contents\n" + now
+    elif mode == "snapshot":
+        text = "Current contents\n" + now
+    elif mode == "additions":
+        old = before.splitlines(keepends=True)
+        new = now.splitlines(keepends=True)
+        added = []
+        removed = False
+        for tag, _, _, start, end in SequenceMatcher(None, old, new).get_opcodes():
+            if tag != "equal":
+                added.extend(new[start:end])
+                removed |= tag in ("replace", "delete")
+        text = "New and updated lines"
+        if removed:
+            text += " (previous lines removed)"
+        text += "\n" + "".join(added)
+        if not added:
+            text = "Lines removed. No new lines."
     else:
         # Keep the end-of-file newline significant, even on single-line notes.
         def lines(value: str) -> list[str]:
@@ -122,10 +169,11 @@ def _render(before: str | None, now: str) -> str:
         text = "".join(
             unified_diff(lines(before), lines(now), "previous", "current", n=2)
         )
-    suffix = "\n[truncated, read the file for more]"
-    return (
-        text if len(text) <= _MAX_CHARS else text[: _MAX_CHARS - len(suffix)] + suffix
-    )
+    if len(text) <= _MAX_CHARS:
+        return text
+    action = command() if command else "read the file for more"
+    suffix = f"\n[truncated, run: {action}]" if command else f"\n[truncated, {action}]"
+    return text[: _MAX_CHARS - len(suffix)] + suffix
 
 
 @dataclass
@@ -184,6 +232,28 @@ class Watches:
         _validate(path)
         return path
 
+    def _read_command(self, path: str, text: str) -> str:
+        if ":" not in path:
+            return "cat " + _quote_path(_local(self.ws, path))
+        # A watch follows an owner across alias moves. A mount, however,
+        # can still be pinned to an earlier snapshot in a long-lived session.
+        owner, name, leaf = path.split("/", 2)
+        if self.view and not self.view._closed:
+            try:
+                for alias, row in self.view._contributions.items():
+                    if row.source == f"{owner}/{name}":
+                        if (
+                            leaf in row.files
+                            and _text(row.files.fs, f"{row.files.folder}/{leaf}")
+                            == text
+                        ):
+                            return "cat " + _quote_path(f"/commons/{alias}/{leaf}")
+                        break
+            except (OSError, ValueError, WorkspaceError):
+                # Never lose a valid update to a stale/unreadable mount.
+                pass
+        return "ws-watch read " + _quote_path(path)
+
     def command(self, ctx: Any) -> CommandResult | None:
         args = list(ctx.args)
         if args in ([], ["help"], ["--help"]):
@@ -192,17 +262,37 @@ class Watches:
         try:
             paths = _config(self.ws)
             if args == ["ls"]:
-                for path in paths:
-                    ctx.stdout.write(path + "\n")
+                for path, watch in paths.items():
+                    suffix = "" if watch.mode == "diff" else f"\t{watch.mode}"
+                    ctx.stdout.write(path + suffix + "\n")
                 return None
-            if len(args) != 2 or args[0] not in ("add", "rm"):
+            mode = None
+            if len(args) == 4 and args[:2] == ["add", "--mode"]:
+                mode = args[2]
+                if mode not in _MODES:
+                    return CommandResult(exit_code=2, stderr=_HELP)
+                args = ["add", args[3]]
+            if len(args) != 2 or args[0] not in ("add", "rm", "read"):
                 return CommandResult(exit_code=2, stderr=_HELP)
             path = self._path(ctx.fs.getcwd(), args[1])
+            if args[0] == "read":
+                if path not in paths:
+                    raise ValueError("Not watched. See ws-watch ls for stable paths")
+                if ":" in path:
+                    text = self._shared({path}).get(path)
+                    if text is None:
+                        raise ValueError("Watched file unavailable")
+                else:
+                    text = _text(
+                        self.ws._view_fs or self.ws.provider.fs, _local(self.ws, path)
+                    )
+                ctx.stdout.write(text)
+                return None
             if args[0] == "add":
-                if path in paths:
+                if path in paths and mode in (None, paths[path].mode):
                     ctx.stdout.write(f"Already watching {path}\n")
                     return None
-                if len(paths) >= _LIMIT:
+                if path not in paths and len(paths) >= _LIMIT:
                     raise ValueError(f"Watch up to {_LIMIT} files")
                 if ":" in path:
                     if path not in self._shared({path}):
@@ -212,16 +302,25 @@ class Watches:
                         self.ws._view_fs or self.ws.provider.fs, _local(self.ws, path)
                     )
                 # A remove and re-add between openings starts a new subscription.
-                paths[path] = secrets.token_hex(6)
+                token = paths[path].token if path in paths else secrets.token_hex(6)
+                paths[path] = _Watch(token, mode or "diff")
             elif paths.pop(path, None) is None:
                 raise ValueError("Not watched. See ws-watch ls for stable paths")
             file = _local(self.ws, _CONFIG)
             if paths:
                 quote = lambda obj: json.dumps(obj, ensure_ascii=False)
                 data = f"paths = {quote(list(paths))}\n"
-                if any(paths.values()):
+                if any(v.token for v in paths.values()):
                     data += "\n[ids]\n" + "".join(
-                        f"{quote(k)} = {quote(v)}\n" for k, v in paths.items() if v
+                        f"{quote(k)} = {quote(v.token)}\n"
+                        for k, v in paths.items()
+                        if v.token
+                    )
+                if any(v.mode != "diff" for v in paths.values()):
+                    data += "\n[modes]\n" + "".join(
+                        f"{quote(k)} = {quote(v.mode)}\n"
+                        for k, v in paths.items()
+                        if v.mode != "diff"
                     )
                 self.ws.files.write(file, data)
             else:
@@ -285,7 +384,8 @@ class Watches:
             current = self._shared({p for p in paths if ":" in p})
             notes = []
             baseline = {}
-            for path, token in paths.items():
+            for path, watch in paths.items():
+                token = watch.token
                 previous, before = old.get(path, (None, None))
                 if previous != token:
                     before = None
@@ -305,7 +405,12 @@ class Watches:
                     baseline[path] = (token, text)
                     if before == text:
                         continue
-                    body = _render(before, text)
+                    body = _render(
+                        before,
+                        text,
+                        watch.mode,
+                        command=lambda p=path, t=text: self._read_command(p, t),
+                    )
                 notes.append(
                     Note(
                         id="watch-" + secrets.token_hex(8),
