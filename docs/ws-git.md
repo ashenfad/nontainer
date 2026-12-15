@@ -465,6 +465,22 @@ merge to be outstanding, and the way back from either is
 Non-file contested state — something no merge function can resolve —
 aborts instead, changes nothing, and says so.
 
+## Listing files at a state
+
+`ws-git ls <ref> [<dir>]` prints sorted names, one per line, with a
+trailing slash on directories. `ls-tree` is an alias. Both accept
+`--name-only`, the `<ref>:<dir>` spelling, and `-r` to list all files
+relative to the selected directory. Listing uses the same refs and
+committed states as `show`. To browse another session's conversation,
+specify its virtual `.trace` directory explicitly.
+
+```sh
+ws-git ls polish
+ws-git ls polish@dd906ff helpers
+ws-git ls-tree -r --name-only polish:app
+ws-git ls polish .trace/runs
+```
+
 ## Reading a file at a state
 
 `ws-git show <ref>:<path>` prints one file as it is at one state — git's
@@ -709,12 +725,13 @@ not make that commit's history yours.
 ## Bringing a delegate's work back
 
 A delegate works on a branch of its own and touches none of your files.
-You bring the work back yourself, and there are six ways, in rising
+You bring the work back yourself, and there are seven ways, in rising
 order of commitment:
 
 | you want | type |
 |---|---|
 | to read what it changed | `ws-git diff <name>` |
+| to list its files | `ws-git ls <name>` |
 | to read one of its files | `ws-git show <name>:<path>` |
 | to read its tree with ordinary tools | `ws-git worktree add <dir> <name>` |
 | all of it | `ws-git merge <name>` |

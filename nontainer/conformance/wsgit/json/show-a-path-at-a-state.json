@@ -66,6 +66,30 @@
       "stdout": "tree HEAD:pkg\n\nmod.py\nnew.py\n"
     },
     {
+      "command": "ws-git ls HEAD",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": "a.txt\npkg/\n"
+    },
+    {
+      "command": "ws-git ls-tree -r --name-only HEAD",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": "a.txt\npkg/mod.py\npkg/new.py\n"
+    },
+    {
+      "command": "ws-git ls-tree --name-only HEAD:pkg",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": "mod.py\nnew.py\n"
+    },
+    {
       "command": "ws-git show HEAD:missing.txt",
       "exit_code": 1,
       "kind": "run",

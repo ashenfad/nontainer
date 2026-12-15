@@ -557,3 +557,9 @@ def test_stash_across_the_rungs(ws):
     r = ws.terminal("ws-git stash")
     assert r.exit_code == 1
     assert _said(r).strip().endswith("No local changes to save")
+
+
+def test_listing_after_commit(ws):
+    assert ws.terminal("mkdir -p pkg && echo x > pkg/n.txt && ws-git commit -m seed")
+    assert ws.terminal("ws-git ls HEAD").stdout == "pkg/\n"
+    assert ws.terminal("ws-git ls-tree --name-only HEAD:pkg").stdout == "n.txt\n"
