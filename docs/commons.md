@@ -5,7 +5,7 @@ committed contributions. Supply the mount at open time, register the
 Commons commands and include `view.primer` in the agent's instructions.
 The primer covers discovery, the limits of a library's data access and how
 to offer reusable work. Add any host-specific access instructions separately.
-Open turns with `ws.inbox()` to deliver passive notices for installed packages.
+Open turns with `ws.inbox()` to deliver passive notices for installed packages and watched files.
 
 ```python
 from contextlib import closing
@@ -105,9 +105,12 @@ subscription IDs so removing and adding the same path resets its preview.
 The limit is eight UTF-8 text files of up to 64 KiB each. Each notice
 shows at most 2,048 characters, including the first preview in every
 mode. A clipped notice ends with a command to read the current file.
-Usually this is `cat /commons/guide/MEMORY.md`. If the mount no longer
-matches, use the supplied `ws-watch read .memory:shared/guide/MEMORY.md`
-command. It checks that you still watch the source and can see it.
+For shared files, use the stable source, for example
+`ws-watch read .memory:shared/guide/MEMORY.md`. This checks that you still
+watch the source and can see it, even if the mount shows an older version
+or another owner has taken the alias. Avoid recycling session IDs. A new
+session with the same ID and path can take over a watch.
+Local notices use an absolute path, for example `cat /workspace/notes/project.md`.
 If a file becomes unavailable, one
 notice says so without quoting it. A return starts with a new preview.
 Invalid declarations stay quiet until fixed. Run `ws-watch ls` to check.
