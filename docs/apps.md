@@ -78,8 +78,19 @@ For scheduled apps, call `register_schedule_test(ws, factory)` from
 each phase. Use the selected test objects on `draft.runtime.python_config`,
 restrict discovery to reads and give the POST its normal test grants.
 Do not put live handles in either configuration. `ws-app-cron list`
-validates the draft. `ws-app-cron test ID DUE` also simulates a scheduled
-POST at the supplied timestamp with offset. Both use disposable history.
+validates the draft and prints its JSON. `ws-app-cron --help` describes
+the timing rules and selected environment even before the draft exists.
+
+- `ws-app-cron next ID [-n N]` prints the next three nominal times in UTC
+  by default (1 to 100). A one-shot has at most one future time.
+- `ws-app-cron test ID --next` resolves the next future time and dispatches
+  one POST immediately against the same draft. For a specific occurrence,
+  including a past one-shot, use `ws-app-cron test ID DUE` with an ISO
+  timestamp and offset.
+
+These commands use fresh schedule history. Test resources persist.
+The supplied or selected time sets `req.cron.due`. The handler's wall
+clock keeps running normally. Preview does not check deployment status.
 
 ## Scope
 

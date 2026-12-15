@@ -1,11 +1,14 @@
-"""Simulate one occurrence in a draft's selected test environment."""
+"""Inspect and test draft schedules in the selected test environment."""
 
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
+from time import time
 
 from termish import CommandResult
 
@@ -17,13 +20,58 @@ from .schedules import AppScheduleRegistry
 
 _HELP = """\
 usage: ws-app-cron list
+       ws-app-cron next ID [-n N]
+       ws-app-cron test ID --next
        ws-app-cron test ID DUE
 
-Read app/api/_cron.py in the test environment and validate the whole list.
-test also dispatches one matching POST in the test environment. Supply the exact
-nominal due time with an offset, e.g. 2030-01-02T02:00:00Z. Each run
-starts fresh, even for the same ID and time. Only test resource writes persist.
+Draft: app/api/_cron.py (test environment: {env}). Preview has no running clock.
+Recurring: five-field cron (minimum one minute, no seconds), optional IANA
+tz (default UTC). One-shot: at with explicit offset, seconds allowed.
+list validates and prints JSON. next shows future nominal UTC times (default
+3, -n 1 to 100). Neither runs a POST or checks live activation.
+test dispatches one POST immediately. Use --next or an exact ISO timestamp
+with offset, e.g. 2030-01-02T02:00:00Z. This sets req.cron.due without
+changing wall time. Each command starts with fresh schedule history.
+Only test resource writes persist.
 """
+
+
+@dataclass(frozen=True)
+class _Request:
+    name: str | None = None
+    preview_count: int | None = None
+    due: datetime | None = None
+
+
+def _arguments(args: list[str]) -> _Request:
+    if args == ["list"]:
+        return _Request()
+    if args[:1] == ["next"]:
+        if len(args) == 2:
+            return _Request(args[1], preview_count=3)
+        if len(args) == 4 and args[2] == "-n":
+            digits = args[3].lstrip("0")
+            if not re.fullmatch(r"[0-9]{1,3}", digits) or int(digits) > 100:
+                raise ValueError("-n needs a number from 1 to 100")
+            return _Request(args[1], preview_count=int(digits))
+    if len(args) == 3 and args[0] == "test":
+        if args[2] == "--next":
+            return _Request(args[1])
+        try:
+            due = datetime.fromisoformat(args[2])
+            if due.utcoffset() is None:
+                raise ValueError
+            return _Request(args[1], due=due.astimezone(UTC))
+        except (OverflowError, ValueError):
+            raise ValueError(
+                "DUE needs an ISO timestamp with offset or --next"
+            ) from None
+    raise ValueError()
+
+
+def _iso(timestamp):
+    # One-shots can have fractional seconds. Keep previews copyable.
+    return datetime.fromtimestamp(timestamp, UTC).isoformat().replace("+00:00", "Z")
 
 
 class _PostFailure(Exception):
@@ -44,13 +92,30 @@ def _phase(draft, factory, discovery, log_sink):
         yield AppRuntime(child, apps, frozen=True, log_sink=log_sink)
 
 
-def _check(draft, factory, store, stdout, log_sink, name, due, env):
+def _preview(spec, start, count, env, stdout):
+    cadence = f"{spec.cron} {spec.tz}" if spec.cron else "once"
+    stdout.write(
+        f"{spec.id} -> POST {spec.route}  {cadence}  draft ({env})  nominal UTC times\n"
+    )
+    cursor = start
+    for _ in range(count):
+        slot = spec.next_after(cursor)
+        if slot is None:
+            if cursor == start:
+                stdout.write("no future occurrence\n")
+            break
+        stdout.write(_iso(slot) + "\n")
+        cursor = slot
+
+
+def _check(draft, factory, store, stdout, log_sink, request, env):
+    name, due = request.name, request.due
     if not draft.files.exists("app/api/_cron.py"):
         raise ValueError("missing app/api/_cron.py")
     registry = AppScheduleRegistry(store)
     # Activate before the requested instant so even the first recurring
     # occurrence qualifies. Admission verifies the cadence or one-shot.
-    start = due.timestamp() - 1 if due else 0
+    start = due.timestamp() - 1 if due else time()
     view = registry.bind("simulation", draft.head, now=start)
     with _phase(draft, factory, True, log_sink) as reader:
         entries = reader.discover_schedules(max_entries=registry.max_entries)
@@ -69,9 +134,25 @@ def _check(draft, factory, store, stdout, log_sink, name, due, env):
         return
     if name not in view.schedules:
         raise ValueError(f"no schedule named {name!r}")
+    spec = view.schedules[name]
+    if request.preview_count is not None:
+        return _preview(spec, start, request.preview_count, env, stdout)
+    if due is None:
+        first = spec.next_after(start)
+        if first is None:
+            hint = (
+                f"; test explicitly with {_iso(spec.at)}" if spec.at is not None else ""
+            )
+            raise ValueError(f"{name!r} has no future occurrence{hint}")
+        due = datetime.fromtimestamp(first, UTC)
+        stdout.write(f"Nominal due: {_iso(first)}\n")
     run = registry.admit(view, name, due.timestamp(), now=due.timestamp())
     if run is None:
-        raise ValueError(f"{name!r} is not due at {due.isoformat()}")
+        suggestion = (
+            spec.at if spec.at is not None else spec.next_after(due.timestamp())
+        )
+        hint = f"; try {_iso(suggestion)}" if suggestion is not None else ""
+        raise ValueError(f"{name!r} is not due at {due.isoformat()}{hint}")
     try:
         with _phase(draft, factory, False, log_sink) as worker:
             response = worker.dispatch_scheduled(
@@ -104,25 +185,19 @@ def register_schedule_test(
         if runtime is None or not (env := runtime.config.test_environment):
             return
 
+        help_text = _HELP.format(env=env)
+
         def command(ctx):
             args = list(ctx.args)
             if args in (["-h"], ["--help"]):
-                ctx.stdout.write(_HELP)
+                ctx.stdout.write(help_text)
                 return
-            name = due = None
-            if len(args) == 3 and args[0] == "test":
-                name = args[1]
-                try:
-                    due = datetime.fromisoformat(args[2])
-                    if due.utcoffset() is None:
-                        raise ValueError
-                    due = due.astimezone(UTC)
-                except (OverflowError, ValueError):
-                    return CommandResult(
-                        exit_code=2, stderr="DUE needs an ISO timestamp with offset\n"
-                    )
-            elif args != ["list"]:
-                return CommandResult(exit_code=2, stderr=_HELP)
+            try:
+                request = _arguments(args)
+            except ValueError as exc:
+                return CommandResult(
+                    exit_code=2, stderr=str(exc) + "\n" if exc.args else help_text
+                )
             diagnostics = []
             try:
                 with (
@@ -135,8 +210,7 @@ def register_schedule_test(
                         store,
                         ctx.stdout,
                         diagnostics.append,
-                        name,
-                        due,
+                        request,
                         env,
                     )
             except _PostFailure as exc:
@@ -149,7 +223,7 @@ def register_schedule_test(
                 exit_code=1, stderr="\n".join([failure, *diagnostics]) + "\n"
             )
 
-        command.__doc__ = _HELP
+        command.__doc__ = help_text
         ws.runtime.register_command("ws-app-cron", command, rebind=register)
 
     register(home)

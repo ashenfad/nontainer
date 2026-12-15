@@ -322,6 +322,11 @@ def _cron(expression: str) -> _Cron:
     if expression.startswith("@") and expression not in _MACROS:
         raise ValueError(f"unknown cron macro {expression!r}")
     words = _MACROS.get(expression, expression).split()
+    if len(words) == 6:
+        raise ValueError(
+            f"invalid cron expression {expression!r}; use five fields without "
+            "seconds. The minimum recurring interval is one minute (* * * * *)."
+        )
     if len(words) != 5:
         raise ValueError(
             f"invalid cron expression {expression!r}; use five fields or a supported macro"
@@ -344,6 +349,11 @@ def validate_cron(expression: str, *, require_occurrence: bool = False) -> None:
     cron = _cron(expression)
     if require_occurrence:
         _calendar_gap(cron)
+
+
+def next_cron(expression: str, zone: ZoneInfo, instant: float) -> float | None:
+    """The earliest nominal occurrence strictly after a Unix timestamp."""
+    return _cron(expression).search(instant, zone, forward=True)
 
 
 def previous_cron(expression: str, zone: ZoneInfo, instant: float) -> float | None:
