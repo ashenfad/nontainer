@@ -281,6 +281,8 @@ def run_fire(
     ``nontainer.adapters.wssessions.scheduled_sessions(helper)`` to grant delegation.
     The helper must use this session's shared call table and run async
     delegates on another thread's event loop.
+    Yield ``scheduled_directory(ws, peers)`` from the same module to grant
+    just the read-only directory without a delegation helper.
 
     Pass expected_revision to reject a delayed delivery if the definition
     has changed, without consuming the replacement's occurrence key.

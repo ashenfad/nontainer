@@ -77,6 +77,7 @@ from ..workspace import Workspace
 from . import _agno_calls
 from .render import PYTHON_UI_NOTE, ToolsMode, toolkit_instructions
 from .tools import Calls, SessionsInterface, ToolOutput, Toolset
+from .wssessions import SessionDirectory
 
 _logger = logging.getLogger("nontainer.adapters.agno")
 
@@ -1169,6 +1170,7 @@ class WorkspaceTools(Toolkit):
         apps: Any = None,
         sessions: Any = None,
         sessions_interface: SessionsInterface = "tool",
+        session_directory: SessionDirectory | None = None,
         send_to: Iterable[str] | Callable[[], Iterable[str]] | None = None,
         commit: str = "call",
         session_db: Any = None,
@@ -1204,6 +1206,7 @@ class WorkspaceTools(Toolkit):
         ``tk.inbox`` unless you pass one here, which must be the one its
         call table tells.
 
+        ``session_directory`` lists host-selected peers in the terminal.
         ``send_to`` separately permits passive notes to the named sessions
         from the terminal, even without a delegation runner.
 
@@ -1340,6 +1343,7 @@ class WorkspaceTools(Toolkit):
             apps=apps,
             sessions=sessions,
             sessions_interface=sessions_interface,
+            session_directory=session_directory,
             send_to=send_to,
             terminal_primer=terminal_primer,
             python_primer=python_primer,

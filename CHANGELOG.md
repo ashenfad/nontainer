@@ -9,7 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Session IDs allow a single leading dot, as in `.memory`. Publication
+  names and versions keep their existing restrictions.
 - [Commons dependency discovery](docs/commons.md#inspecting-dependencies) combines committed pins and service bindings in `Commons.dependencies()` and `ws-commons deps`.
+- Hosts can grant [`ws-sessions directory`](docs/sessions.md#session-directory)
+  to interactive terminals and workspace schedules for read-only discovery
+  of selected peers and polling for changes to their stored run lists.
 
 ## 0.29.0 - 2026-12-14
 

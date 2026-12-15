@@ -37,6 +37,13 @@ ws-cron ls
 
 Use `ws-cron pause NAME` and `ws-cron resume NAME` to pause or resume. For a schedule marked `not enabled here`, resume enables it in this workspace. Remove a schedule with `ws-cron rm NAME` or cancel a one-shot with `ws-at -r NAME`.
 
+## Polling other sessions
+
+If the host grants scheduled peer discovery, pipe `ws-sessions directory --jsonl`
+to a script. Compare non-null `activity` per session and print `session@head`
+for review only when the run list changes. A run finishing under the same ID
+keeps its token. Interactive access and previews do not grant scheduled access.
+
 ## Checks that need judgment
 
 Use a script for a fixed rule. If scheduled delegation is enabled, use

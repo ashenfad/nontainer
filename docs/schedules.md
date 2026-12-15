@@ -212,6 +212,39 @@ stop a worker that already started. Use the registry controls to stop it.
 `clock.close()` stops dispatch. The host must drain its workers and
 callbacks before closing the store.
 
+### Polling the session directory
+
+To grant a scheduled command read-only [peer discovery](sessions.md#session-directory)
+without a runner or permission to send notes to peers, return
+`scheduled_directory(ws, peers)` from the fire opener. Here `peers` is
+the same kind of callback as for an interactive session.
+
+```python
+from contextlib import nullcontext
+from nontainer.adapters.wssessions import SessionPeer, scheduled_directory
+
+def peers():
+    return [SessionPeer("reports")]
+
+def open_for_fire(session, fire):
+    assert session == ws.session
+    if fire.name == "poll":
+        return nullcontext(scheduled_directory(ws, peers))
+    return nullcontext(ws)
+```
+
+```sh
+ws-cron add --name poll --every 5m 'ws-sessions directory --jsonl | python check.py | ws-wake -'
+```
+
+Have `check.py` compare each non-null `activity` with the last accepted
+token for that session. Print the corresponding `session@head` only when
+review is needed. Empty output stays quiet. Save tokens after review.
+The directory grant leaves the schedule's write policy unchanged. An
+ordinary toolset and a `ws-cron run` preview do not carry the grant.
+To allow delegation too, use
+`scheduled_sessions(delegates, session_directory=peers)`.
+
 ### Delegating from a workspace schedule
 
 A host can let a scheduled command spend model calls. To grant that
