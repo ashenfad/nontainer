@@ -198,13 +198,48 @@ MISSING = "LookupError unknown service or route"
 EXPIRED = "TimeoutError service deadline exceeded, outcome unknown"
 
 
+def test_inline_service_queries_match_app_requests_without_changing_routes(
+    pair, caplog
+):
+    host, _ = pair
+    caplog.set_level(logging.INFO, logger="nontainer.apps._service")
+    path = "/api/records?day=old&day=2030-01-02&note=private+%23%3F%26&empty="
+    with host.dashboard() as ws:
+        assert call(ws, path=path) == call(ws, **request("GET", path).params)
+        assert [c.route for c in host.opened] == ["GET /api/records"] * 2
+        assert "private" not in caplog.text and "2030-01-02" not in caplog.text
+        host.allowed = False
+        assert call(ws, path=path) == DENIED
+
+
+def test_inline_queries_reject_ambiguous_or_invalid_requests_before_resolution(pair):
+    host, _ = pair
+    with host.dashboard() as ws:
+        for path in (
+            "/api/_private?day=1",
+            "https://example.org/api/records?day=1",
+            "//example.org/api/records?day=1",
+            "/api/%72ecords?day=1",
+            "/api/records?day=1#next",
+        ):
+            assert call(ws, path=path) == MISSING
+        assert call(ws, path="/api/records?" + "x=1&" * 2049) == FAILED
+        assert call(ws, path="/api/records?x=" + "é" * 1500) == FAILED
+        result = ws.run_python(
+            "from host import services\n"
+            "services.get('staff', '/api/records?day=1', params={'site': 'south'})"
+        )
+        assert "ValueError: Choose either a query string or params" in result.error
+        assert not host.resolutions
+
+
 def test_denied_and_missing_are_distinct_from_json_values(pair):
     host, owner = pair
     with host.dashboard() as ws:
         assert call(ws, "unknown") == MISSING
         assert call(ws, path="/api/other") == MISSING
         assert call(ws, path="/api/_private") == MISSING
-        assert call(ws, path="/api/records?x=1") == MISSING
+        assert call(ws, path="/api/other?x=1") == MISSING
         assert call(ws, day="é" * 1500) == FAILED
         assert not host.resolutions
         host.allowed = False
@@ -644,6 +679,13 @@ def test_public_write_methods_use_only_the_declared_routes_and_json(pair):
                 f"print(services.{verb}('staff', '/api/records', {{'x': 1}}, {{'y': 'two'}}))",
             )
             assert value == f"['{verb.upper()}', {{'x': 1}}, {{'y': 'two'}}]"
+            assert (
+                run(
+                    ws,
+                    f"print(services.{verb}('staff', '/api/records?y=two', {{'x': 1}}))",
+                )
+                == value
+            )
         assert (
             run(
                 ws,
@@ -656,4 +698,4 @@ except RuntimeError as exc:
             )
             == "service request failed"
         )
-        assert len(host.opened) == len(verbs)
+        assert len(host.opened) == 2 * len(verbs)
