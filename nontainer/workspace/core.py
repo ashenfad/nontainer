@@ -1979,6 +1979,9 @@ class Workspace:
             paths, parse_seed(self._provider.kv.get(VIEW_KEY))
         )
 
+    def _attachment_point(self, at: str) -> str:
+        return posixpath.normpath(at if at.startswith("/") else f"{self._root}/{at}")
+
     def _attach(
         self,
         ref: "str | Ref",
@@ -2004,7 +2007,7 @@ class Workspace:
                 "attach(..., readonly=True), and take what you want to "
                 "change with ws.take(ref, paths=[...])."
             )
-        point = posixpath.normpath(at if at.startswith("/") else f"{self._root}/{at}")
+        point = self._attachment_point(at)
         if point == "/" or point in self._attached:
             raise ValueError(
                 f"cannot attach at {at!r}: "
@@ -2164,7 +2167,7 @@ class Workspace:
         return frozenset(out)
 
     def _detach(self, at: str) -> None:
-        point = posixpath.normpath(at if at.startswith("/") else f"{self._root}/{at}")
+        point = self._attachment_point(at)
         held = self._attached.pop(point, None)
         if held is None:
             raise ValueError(f"nothing attached at {at!r}")

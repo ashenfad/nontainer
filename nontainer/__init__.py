@@ -112,6 +112,7 @@ from .store import (
     store,
 )
 from .workspace import (
+    AttachmentInfo,
     HostObject,
     ModuleGrant,
     Mount,
@@ -153,6 +154,7 @@ __all__ = [
     "ModuleGrant",
     "TerminalResult",
     "PythonResult",
+    "AttachmentInfo",
     "WriteOutcome",
     "RemoveOutcome",
     "EditOutcome",

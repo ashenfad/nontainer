@@ -7,10 +7,12 @@ store's trace source reads. What the verb prints is pinned by the ws-git
 corpus (``a-worktree-with-its-trace``); this checks the host side, the
 laziness, and an agno session read back through it."""
 
+from dataclasses import FrozenInstanceError
+
 import pytest
 
-from nontainer import conversation
-from nontainer.errors import NotSupportedError
+from nontainer import AttachmentInfo, conversation
+from nontainer.errors import NotSupportedError, WorkspaceError
 from nontainer.store import Store
 from nontainer.traces import NeutralTraces, Trace, TraceEvent, TraceRun
 from nontainer.views import TraceFS
@@ -76,6 +78,29 @@ def ws(store):
 
 
 class TestAttach:
+    def test_inspect_exact_mount_without_reading_a_trace(self, ws, worker, source):
+        worker.files.write(".trace/index.md", "ordinary file")
+        ref = ws.files.attach("worker", "review/w")
+        assert ws.files.attachment_info("review/w") == AttachmentInfo(ref, False)
+        assert ws.files.attachment_info("review/w/.trace") is None
+        ws.files.detach("review/w")
+        assert ws.files.attach("worker", "/workspace/review/w", trace=True) == ref
+        info = ws.files.attachment_info("./review/w/")
+        assert info == ws.files.attachment_info("/workspace/review/w")
+        assert info == AttachmentInfo(ref, True)
+        assert ws.files.attachments() == {"/workspace/review/w": ref}
+        assert source.reads == []
+        with pytest.raises(FrozenInstanceError):
+            info.ref = "other"
+        ws.files.detach("review/w")
+        assert ws.files.attachment_info("review/w") is None
+        assert info.ref == ref
+
+    def test_inspect_closed_workspace(self, ws):
+        ws.close()
+        with pytest.raises(WorkspaceError, match="closed"):
+            ws.files.attachment_info("review/w")
+
     def test_the_files_and_the_conversation_land_together(self, ws, worker):
         ref = ws.files.attach("worker", "w", trace=True)
         assert ref == str(worker.ref)

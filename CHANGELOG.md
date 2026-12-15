@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- Inspect a pinned workspace with `ws.files.attachment_info(at)`. Hosts can
+  verify a conversation mount without loading its contents.
+
 - Hosts can expose read-only `ws-app-cron status ID` with a workspace-scoped `live_status` callback on `register_schedule_test`.
 
 - Keep per-ID schedule health across history eviction and report discovery retries, claim bytes and observed wait time.

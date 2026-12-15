@@ -25,7 +25,13 @@ from .config import (
 from .core import Workspace, _state_identity, workspace
 from .facades import WorkspaceFiles, WorkspaceIndex, WorkspaceIndexTags, WorkspaceTags
 from .fs import _frozen_fs
-from .results import PythonResult, RemoveOutcome, TerminalResult, WriteOutcome
+from .results import (
+    AttachmentInfo,
+    PythonResult,
+    RemoveOutcome,
+    TerminalResult,
+    WriteOutcome,
+)
 from .tracebacks import _render_error, _trim_rendered_traceback
 
 # Annotations in these modules name Workspace and PythonConfig, which
@@ -37,6 +43,7 @@ environments.Workspace = Workspace
 environments.PythonConfig = host_objects.PythonConfig = PythonConfig
 
 __all__ = [
+    "AttachmentInfo",
     "HostObject",
     "Isolation",
     "ModuleGrant",
