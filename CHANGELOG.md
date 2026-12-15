@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- Hosts can expose read-only `ws-app-cron status ID` with a workspace-scoped `live_status` callback on `register_schedule_test`.
+
 - Keep per-ID schedule health across history eviction and report discovery retries, claim bytes and observed wait time.
 
 - Opt into a shared start budget for one-shots and sub-minute intervals on an app clock. Inspect deferred IDs and optionally cap fast interval definitions per deployment.

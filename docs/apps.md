@@ -92,6 +92,19 @@ These commands use fresh schedule history. Test resources persist.
 The supplied or selected time sets `req.cron.due`. The handler's wall
 clock keeps running normally. Preview does not check deployment status.
 
+### Reading published schedules
+
+Pass `live_status=lookup` to `register_schedule_test` to offer
+`ws-app-cron status ID`. The SDK validates the schedule ID and prints
+the JSON object returned by `lookup(caller, id)`. Bind the publication
+to the authoring workspace when registering the callback. Use `caller`
+for draft reads, including edits in a temporary tool workspace. Return
+only fields the caller can read, including an explicit state for
+unpublished work. The command
+never opens the test draft, dispatches a job or accepts a target app.
+Separate session forks inherit only draft commands. Without the hook
+the verb is absent from help and usage.
+
 ## Scope
 
 Supported: the dispatch core, the handler contract, a `ws-curl` terminal

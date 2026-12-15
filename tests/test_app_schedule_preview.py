@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 import pytest
 
 from nontainer import PythonConfig, Store
+from nontainer.adapters.tools import Toolset
 from nontainer.apps import (
     AppScheduleRegistry,
     AppsConfig,
@@ -224,3 +225,61 @@ def test_short_report_keeps_totals(draft):
     result = ws.terminal("ws-app-cron simulate meter --for 22m")
     assert result and "22 succeeded" in result.stdout
     assert "omitted" in result.stdout and result.stdout.count("POST _job") == 20
+
+
+def test_live_status_is_opt_in(draft):
+    ws, phases = draft
+    assert "status ID" not in ws.terminal("ws-app-cron --help").stdout
+    assert ws.terminal("ws-app-cron status night").exit_code == 2
+    assert not phases
+
+
+def test_live_status_skips_draft_and_does_not_follow_forks():
+    calls = []
+
+    def status(caller, name):
+        calls.append((caller.session, name))
+        if name == "broken":
+            raise RuntimeError("private host credentials")
+        return {"id": name, "enabled": False}
+
+    with (
+        Store(memory=True) as store,
+        store.open(
+            "demo",
+            python=PythonConfig(
+                environments={"live": lambda ctx: {}, "trial": lambda ctx: {}}
+            ),
+        ) as ws,
+    ):
+        enable_apps(ws, AppsConfig(test_environment="trial"))
+        register_schedule_test(
+            ws, lambda *_: pytest.fail("draft opened"), live_status=status
+        )
+        assert "status ID" in ws.terminal("ws-app-cron --help").stdout
+        for bad in (
+            "status",
+            "status ../night",
+            "status night enable",
+            "status --token abc",
+        ):
+            assert ws.terminal("ws-app-cron " + bad).exit_code == 2
+        assert not calls
+        result = ws.terminal("ws-app-cron status night")
+        assert result and json.loads(result.stdout) == {"id": "night", "enabled": False}
+        failed = ws.terminal("ws-app-cron status broken")
+        assert (
+            failed.exit_code == 1
+            and not failed.stdout
+            and "private" not in failed.stderr
+        )
+        out = Toolset(ws, calls="fork").terminal("ws-app-cron status night")
+        assert not out.is_error and calls[-1][0].startswith("demo.call-")
+        with ws.fork("child") as child:
+            assert not child.terminal("ws-app-cron status night")
+            assert (
+                Toolset(child, calls="fork")
+                .terminal("ws-app-cron status night")
+                .is_error
+            )
+        assert [name for _, name in calls] == ["night", "broken", "night"]
