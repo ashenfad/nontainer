@@ -127,3 +127,42 @@ def test_sparse_and_malformed(network):
         assert not result and "Incomplete" in result.stderr
         assert len(json.loads(result.stdout)) == 3
         assert not view.dependencies(consumer="dash").incomplete
+
+
+def test_query_uses_one_audience_for_both_endpoints(network):
+    # The directory switches between disjoint audiences. No single snapshot
+    # ever permits this observer to see an edge between dash and owner.
+    changes = iter([["owner"], ["dash"], ["owner", "dash"]])
+    with closing(
+        Commons(network, viewer="observer", sessions=lambda: next(changes))
+    ) as view:
+        assert not view.dependencies().edges
+        assert not view.dependencies(consumer="dash", provider="owner").edges
+        assert len(view.dependencies().edges) == 3
+
+
+def test_combined_query_warns_even_when_legacy_pin_lookup_skips_bad_rows(network):
+    with network.open("broken") as ws:
+        ws.files.write("ws-libs.toml", "not toml")
+    with project(network, "owner", ["broken", "dash"]) as (view, ws):
+        result = ws.terminal("ws-lib consumers kit --json")
+        assert result.exit_code == 0
+        assert [row["session"] for row in json.loads(result.stdout)] == ["dash"]
+        combined = ws.terminal("ws-commons deps --consumers --json")
+        assert combined.exit_code == 1 and "Incomplete" in combined.stderr
+        assert len(json.loads(combined.stdout)) == 3
+        # A library error should leave the service-specific lookup unaffected.
+        assert ws.terminal("ws-service consumers kit --json")
+        assert view.dependencies(consumer="broken").incomplete
+
+
+def test_dependency_filters_preserve_separate_audiences(network, monkeypatch):
+    with closing(Commons(network, viewer="observer", sessions=[])) as view:
+        policy = {"contributions": {"owner"}, "consumers": {"dash"}}
+        monkeypatch.setattr(view, "_audiences", lambda: policy)
+        assert len(view.dependencies().edges) == 3
+        policy["consumers"].clear()
+        assert not view.dependencies(provider="owner").edges
+        policy["consumers"].add("dash")
+        policy["contributions"].clear()
+        assert not view.dependencies(consumer="dash").edges

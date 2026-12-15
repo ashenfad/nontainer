@@ -357,7 +357,10 @@ vendor/ and ws-libs.toml are read-only. To customize behavior, wrap the installe
         self._fs.invalidate()
 
     def _eligible(self, purpose: Literal["contributions", "consumers"]) -> set[str]:
-        """Resolve one audience per operation, before reading peers.
+        return self._audiences()[purpose]
+
+    def _audiences(self) -> dict[str, set[str]]:
+        """Resolve both audiences from one host snapshot per operation.
 
         Both audiences use the host's session list today. Contribution
         aliases account for the viewer before hiding its own listings.
@@ -367,9 +370,7 @@ vendor/ and ws-libs.toml are read-only. To customize behavior, wrap the installe
         if isinstance(sessions, str):
             raise TypeError("Pass an iterable of session IDs")
         eligible = {validate_session_id(s) for s in sessions}
-        if purpose == "consumers":
-            eligible.discard(self._viewer)
-        return eligible
+        return {"contributions": eligible, "consumers": eligible - {self._viewer}}
 
     def _opening(self, ws: Workspace) -> dict[str, tuple[str, str]]:
         from .wslib import _pins, notices

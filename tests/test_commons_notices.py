@@ -109,7 +109,7 @@ def test_consumer_visibility_can_differ_from_discovery_and_notices(monkeypatch):
             store.open("owner", mounts=view.mounts) as owner,
         ):
             audiences = {"consumers": {"game"}, "contributions": {"upstream"}}
-            monkeypatch.setattr(view, "_eligible", audiences.__getitem__)
+            monkeypatch.setattr(view, "_audiences", lambda: audiences)
             view.register(owner)
             listings = json.loads(owner.terminal("ws-commons ls --json").stdout)
             assert [listing["id"] for listing in listings] == ["upstream"]
