@@ -85,3 +85,29 @@ These are synthetic regular histories. Irregular decisions, gaps and
 out-of-order completions can require more runs or single timestamps.
 In the worst case, storage still scales with retained decisions. The
 benchmark excludes contention, app discovery, handlers and worker queues.
+
+
+## Recovery under contention
+
+Run from the checkout with the test dependencies installed.
+
+```sh
+PYTHONPATH=. python benchmarks/app_schedules.py --race --repeats 100
+PYTHONPATH=. python benchmarks/app_schedules.py --disk --repeats 5
+```
+
+The race seeds a day of ten-second decisions, closes with the last POST
+in flight, then opens two SQLite owners a simulated day later. It checks
+the hold across a version change and rollback, retires the orphan as
+unknown, reverses time and races two readers for each successive slot.
+It fails on replay, an unexpected backlog or any round without one winner.
+
+[One run](app_schedules_race.jsonl) had 100 winners in 100 rounds,
+8,639 skipped slots coalesced on recovery and 100 CAS conflicts. The
+barrier synchronizes attempts, so the conflict count can vary. CPU and
+committed payload bytes cover the race loop. The traced Python peak
+includes setup and excludes native allocations and SQLite buffers.
+[The separate retention run](app_schedules_recovery.jsonl) used the
+same synthetic history protocol as above. For ten ten-second jobs the
+state measured 16,624 bytes at 24 hours and 16,658 at 48 hours, retaining
+86,400 slots. Neither command runs application code or sleeps for days.

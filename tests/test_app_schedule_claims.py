@@ -177,3 +177,11 @@ def test_lookup_and_pruning_do_not_expand_runs(monkeypatch):
     assert len(times) == 8639
     assert times[0] == START + 10 and times[-1] == START + DAY - 10
     assert START not in times and START + 30 in times and START + 31 not in times
+
+
+def test_disk_race_after_day_offline(tmp_path):
+    bench = run_path(str(Path(__file__).parents[1] / "benchmarks/app_schedules.py"))
+    result = bench["race"](tmp_path, 4)
+    assert result["coalesced"] == DAY // 10 - 1
+    assert result["writes"] >= 8
+    assert 0 < result["claim_bytes"] < 512

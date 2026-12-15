@@ -8,8 +8,10 @@ import argparse
 import json
 import platform
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from statistics import median
+from threading import Barrier
 from time import perf_counter, process_time
 from unittest.mock import patch
 
@@ -153,13 +155,96 @@ def measure(store, jobs, step, repeats):
         }
 
 
+def race(path, rounds):
+    """Two independent owners after a crash, a day offline and a rollback."""
+    entries = [dict(id="counter", every="10s", route="_tick")]
+
+    def refresh(reg, version, now):
+        view = reg.bind(DEPLOYMENT, version, now=now)
+        return reg.reconcile(view, entries, validate_route=validate, now=now)
+
+    with Store(path) as store:
+        reg = AppScheduleRegistry(store, min_interval=10)
+        refresh(reg, "v1", START)
+        seed(reg, entries, 10, DAY, 10)
+        due = START + DAY
+        view = refresh(reg, "v1", due)
+        if not reg.admit(view, "counter", due, now=due):
+            raise RuntimeError("missing in-flight occurrence")
+        reg.set_hold(DEPLOYMENT, "counter", "maintenance")
+
+    with Store(path) as first, Store(path) as second:
+        owners = [AppScheduleRegistry(s, min_interval=10) for s in (first, second)]
+        reg, peer = owners
+        now = due + DAY
+        view = refresh(reg, "v2", now)
+        interrupted = view.running["counter"]
+        if not peer.finish(interrupted, "unknown", now=now):
+            raise RuntimeError("could not retire orphaned claim")
+        view = refresh(peer, "v1", now)
+        if view.history[0].state != "unknown" or view.candidates(now):
+            raise RuntimeError("lost hold or outcome on rollback")
+        reg.set_hold(DEPLOYMENT, "counter", None)
+        if reg.admit(view, "counter", due, now=due):
+            raise RuntimeError("replayed unknown occurrence")
+        key = reg._doc(DEPLOYMENT)._state_key
+        gate = Barrier(2)
+
+        def contend(owner):
+            gate.wait(timeout=10)
+            return owner.admit(view, "counter", now, now=now)
+
+        with (
+            ThreadPoolExecutor(max_workers=2) as pool,
+            count_writes(first, key) as left,
+            count_writes(second, key) as right,
+        ):
+            cpu = process_time()
+            for index in range(rounds):
+                view = refresh(reg, "v1", now)
+                winners = [run for run in pool.map(contend, owners) if run]
+                if len(winners) != 1:
+                    raise RuntimeError("expected exactly one winner")
+                run = winners[0]
+                if run.coalesced != (DAY // 10 - 1 if index == 0 else 0):
+                    raise RuntimeError("unexpected backlog")
+                if not peer.finish(run, "ok", now=now):
+                    raise RuntimeError("could not settle winner")
+                settled = reg.snapshot(DEPLOYMENT)
+                if settled.candidates(now) or settled.candidates(now - 10):
+                    raise RuntimeError("settled or skipped slot still eligible")
+                now += 10
+            return dict(
+                rounds=rounds,
+                coalesced=settled.stats["counter"].coalesced,
+                claim_bytes=settled.claim_bytes,
+                cpu_ms=round(1000 * (process_time() - cpu), 3),
+                **{key: left[key] + right[key] for key in left},
+            )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--disk", action="store_true")
     parser.add_argument("--repeats", type=int, default=5)
+    parser.add_argument(
+        "--race",
+        action="store_true",
+        help="race two SQLite owners after restart, using --repeats rounds",
+    )
     args = parser.parse_args()
     if not 1 <= args.repeats <= 100:
         parser.error("use 1 to 100 repeats")
+    if args.race:
+        import tracemalloc
+
+        with tempfile.TemporaryDirectory() as path:
+            tracemalloc.start()
+            result = race(path, args.repeats)
+            result["peak_python_bytes"] = tracemalloc.get_traced_memory()[1]
+            tracemalloc.stop()
+            print(json.dumps(result, sort_keys=True))
+        return
     for jobs in (1, 10):
         for step in (60, 10):
             with (
