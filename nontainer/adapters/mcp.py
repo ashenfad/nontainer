@@ -33,6 +33,7 @@ from ..schedule_tests import ScheduleTests
 from ..workspace import Workspace
 from .render import ToolsMode
 from .tools import Calls, SessionsInterface, ToolOutput, Toolset
+from .wssessions import SessionDirectory
 
 
 async def _off_loop(work: "Callable[[], Any]") -> Any:
@@ -138,6 +139,7 @@ def build_server(
     apps: Any = None,
     sessions: Any = None,
     sessions_interface: SessionsInterface = "tool",
+    session_directory: SessionDirectory | None = None,
     name: str = "nontainer",
     terminal_primer: str | None = None,
     python_primer: str | None = None,
@@ -162,6 +164,9 @@ def build_server(
     no turn to deliver one: the helper built here puts them in an
     in-memory inbox of the server's own, and the agent reads an answer
     with ``sessions result`` (or an ask that waits).
+
+    ``session_directory`` lists host-selected peers in the terminal
+    independently of delegation.
 
     ``terminal_primer``/``python_primer`` append host guidance to the
     respective tool descriptions.
@@ -193,6 +198,7 @@ def build_server(
         apps=apps,
         sessions=sessions,
         sessions_interface=sessions_interface,
+        session_directory=session_directory,
         inbox=_answers_inbox(sessions, workspace.call_table),
         terminal_primer=terminal_primer,
         python_primer=python_primer,

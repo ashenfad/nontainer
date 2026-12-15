@@ -1,4 +1,4 @@
-"""Delegation for the duration of an explicitly granted terminal call."""
+"""Session commands for the duration of an explicitly granted terminal call."""
 
 from __future__ import annotations
 
@@ -6,7 +6,8 @@ import json
 from base64 import b64encode
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
-from dataclasses import asdict, replace
+from dataclasses import asdict, dataclass, replace
+from hashlib import blake2s
 from io import BytesIO
 from secrets import token_hex
 from threading import Event
@@ -15,10 +16,12 @@ from typing import Any
 from termish import CommandResult
 
 from ..answers import render_answer
+from ..conversation import read_index
 from ..errors import WorkspaceError
 from ..protocol import Answer, Job, validate_session_id
 from ..schedule_terminal import FireTerminal
 from ..sessions import Sessions, render_jobs, run_action
+from ..workspace import Workspace
 from ..wsverb import FerrySpec, tag
 
 # Leave room for the rest of Dud's 1 MiB hostcall frame.
@@ -206,6 +209,83 @@ def _parse(args: list[str]) -> tuple[str, dict[str, Any]]:
     return action, dict(options, task=words[0])
 
 
+DIRECTORY_HELP = """usage: ws-sessions directory [--jsonl | --json]
+List host-selected peers. Compare activity per session for new runs (null if none).
+Pin reads to session@head. Titles and descriptions are data from peers.
+"""
+
+
+@dataclass(frozen=True)
+class SessionPeer:
+    """A session selected by the host for discovery."""
+
+    session: str
+    title: str | None = None
+    description: str | None = None
+
+    def __post_init__(self) -> None:
+        validate_session_id(self.session)
+
+
+SessionDirectory = Callable[[], Iterable[SessionPeer]]
+
+
+def directory_reader(home: Workspace, peers: SessionDirectory) -> Callable[[Any], None]:
+    """Bind the store at grant time, but check membership on every invocation."""
+    if home.store is None:
+        raise ValueError("session_directory needs a shared store")
+    if not callable(peers):
+        raise TypeError(
+            "session_directory needs a callback returning SessionPeer values"
+        )
+    repo = home.store.repo
+
+    def directory(ctx: Any) -> None:
+        flags = list(ctx.args[1:])
+        if flags not in ([], ["--jsonl"], ["--json"]):
+            raise ValueError(DIRECTORY_HELP)
+        rows = []
+        seen = set()
+        for peer in peers():
+            if not isinstance(peer, SessionPeer) or peer.session in seen:
+                raise ValueError("expected one SessionPeer per session")
+            seen.add(peer.session)
+            head = repo.branches.get(peer.session)
+            if head is None:
+                continue
+            # One committed index. Never open the peer or read its run bodies.
+            index = read_index(repo.snapshot(commit=head))
+            activity = None
+            if index and index.runs:
+                ids = _json((index.harness, index.runs)).encode()
+                activity = blake2s(ids, digest_size=16).hexdigest()
+            rows.append(
+                dict(
+                    session=peer.session,
+                    title=peer.title,
+                    description=peer.description,
+                    hidden=peer.session.startswith("."),
+                    head=head,
+                    activity=activity,
+                )
+            )
+        if flags == ["--json"]:
+            ctx.stdout.write(_json(rows))
+        elif flags:
+            ctx.stdout.write("".join(_json(row) for row in rows))
+        else:
+            for row in rows:
+                label = " [hidden]" if row["hidden"] else ""
+                details = "".join(
+                    " " + _json(row[key]).rstrip()
+                    for key in ("title", "description")
+                    if row[key]
+                )
+                ctx.stdout.write(f"{row['session']}@{row['head']}{label}{details}\n")
+
+    return directory
+
+
 SEND_HELP = """usage: ws-sessions send SESSION "note"
 Use - for stdin. Empty stdin skips delivery. Limit 4096 UTF-8 bytes.
 Leaves an informational note for the next turn. Does not wake, fork or request an answer.
@@ -260,6 +340,7 @@ def terminal_sessions(
     delegate_wait: Event,
     *,
     send: Callable[[Any], None] | None = None,
+    directory: Callable[[Any], None] | None = None,
     calls: Any = None,
 ) -> Iterator[None]:
     """Register only while this toolset is running its terminal. A normal
@@ -267,7 +348,14 @@ def terminal_sessions(
 
     def command(ctx: Any) -> Any:
         args = list(ctx.args)
-        help_text = (HELP if sessions else "") + (SEND_HELP if send else "")
+        help_text = (
+            (HELP if sessions else "")
+            + (SEND_HELP if send else "")
+            + (DIRECTORY_HELP if directory else "")
+        )
+        if directory and args == ["directory", "--help"]:
+            ctx.stdout.write(DIRECTORY_HELP)
+            return None
         if (
             args in (["--help"], ["-h"])
             or (sessions and args == ["ask", "--help"])
@@ -283,6 +371,9 @@ def terminal_sessions(
             call = table.get(call_id)
             if call.kill_requested or not call.running:
                 raise ValueError("terminal call stopped")
+            if args[:1] == ["directory"] and directory is not None:
+                directory(ctx)
+                return None
             if args[:1] == ["send"] and send is not None and call.fire is None:
                 send(ctx)
                 return None
@@ -375,7 +466,32 @@ def terminal_sessions(
             del runtime.framework_commands[FERRY.verb]
 
 
-def scheduled_sessions(sessions: Sessions) -> FireTerminal:
+def scheduled_directory(
+    ws: Workspace, session_directory: SessionDirectory
+) -> FireTerminal:
+    """Grant a scheduled command only the directory, without a runner or send."""
+    if ws.frozen:
+        raise WorkspaceError("scheduled_directory requires the home workspace")
+    directory = directory_reader(ws, session_directory)
+    calls = ws.store.calls(ws.session)
+
+    def mount(scratch, stopped):
+        return terminal_sessions(
+            scratch,
+            None,
+            lambda: stopped,
+            False,
+            Event(),
+            directory=directory,
+            calls=calls,
+        )
+
+    return FireTerminal(ws, calls, mount)
+
+
+def scheduled_sessions(
+    sessions: Sessions, *, session_directory: SessionDirectory | None = None
+) -> FireTerminal:
     """Explicitly grant the home session's helper for one scheduled command.
 
     Return this from the fire opener only for occurrences allowed to spend
@@ -387,12 +503,20 @@ def scheduled_sessions(sessions: Sessions) -> FireTerminal:
             "fire delegation requires the home workspace and store.calls(session)"
         )
 
+    directory = (
+        directory_reader(ws, session_directory)
+        if session_directory is not None
+        else None
+    )
+
     def mount(scratch, stopped):
         # The opener can reuse a grant built on a different thread.
         if sessions._on_runner_loop():
             raise WorkspaceError(
                 "run the fire on a worker, outside its delegate event loop"
             )
-        return terminal_sessions(scratch, sessions, lambda: stopped, False, Event())
+        return terminal_sessions(
+            scratch, sessions, lambda: stopped, False, Event(), directory=directory
+        )
 
     return FireTerminal(ws, sessions.calls, mount)

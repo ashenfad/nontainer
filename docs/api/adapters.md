@@ -14,6 +14,7 @@ Toolset(
     apps: AppRuntime | None = None,     # adds test_app
     sessions: SessionRunner | Sessions | None = None,
     sessions_interface: "tool" | "terminal" = "tool",
+    session_directory: SessionDirectory | None = None,
     terminal_primer: str | None = None,
     python_primer: str | None = None,
     vision: bool = True,                # False: no view_image (test_app's output
@@ -424,6 +425,10 @@ and an ask in a turn already stopped returns `NOT_RUN`. `ws-ps kill`
 stops it too. A stopped run's answer is discarded, and the agent is
 told it was stopped in a note, unless the stop was quiet.
 
+**Peer discovery.** Pass [`session_directory`](../sessions.md#session-directory)
+to enable `ws-sessions directory` independently of delegation. The callback
+returns an iterable of `SessionPeer` values from `nontainer.adapters.wssessions`.
+
 **Terminal delegation.** Choose [`sessions_interface="terminal"`](../sessions.md#terminal-delegation)
 to expose `ws-sessions` during terminal calls. The harness may pass
 `cancelled` to `toolset.terminal` to end a delegate wait.
@@ -564,6 +569,7 @@ WorkspaceTools(
     apps: AppRuntime | None = None,     # adds the test_app tool
     sessions: SessionRunner | Sessions | None = None,  # helper on tk.sessions
     sessions_interface: "tool" | "terminal" = "tool",
+    session_directory: SessionDirectory | None = None,
     commit: "call" | "turn" = "call",
     session_db: KvgitSessionDb | KvgitStoreDb | None = None,  # conversation in the branch
     inbox: Inbox | None = None,         # mid-run notes; tk.inbox otherwise
@@ -1051,7 +1057,7 @@ fails) are in [compaction.md](../compaction.md).
 
 ```python
 build_server(workspace, *, tools="auto", apps=None, sessions=None,
-             sessions_interface="tool",
+             sessions_interface="tool", session_directory=None,
              name="nontainer", terminal_primer=None,
              python_primer=None, calls="in_place", schedule_registry=None,
              schedule_timezone="UTC") -> FastMCP

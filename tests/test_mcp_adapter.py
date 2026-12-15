@@ -29,6 +29,21 @@ async def test_mcp_server_tools_and_call():
 
 
 @pytest.mark.asyncio
+async def test_mcp_can_offer_a_session_directory_without_a_runner():
+    from nontainer.adapters.wssessions import SessionPeer
+
+    with Store(memory=True) as store, store.open("agent") as ws, store.open(".memory"):
+        server = build_server(ws, session_directory=lambda: [SessionPeer(".memory")])
+        tools = {tool.name: tool for tool in await server.list_tools()}
+        assert "sessions" not in tools
+        assert "ws-sessions directory" in tools["terminal"].description
+        result = await server.call_tool(
+            "terminal", {"command": "ws-sessions directory"}
+        )
+        assert ".memory@" in result.content[0].text
+
+
+@pytest.mark.asyncio
 async def test_mcp_schedule_verbs_use_the_hosts_registry_and_timezone():
     from nontainer.schedule_registry import ScheduleRegistry
 

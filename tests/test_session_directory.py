@@ -1,0 +1,203 @@
+"""Host-selected peers and cheap polling, independently of delegation."""
+
+import json
+from contextlib import nullcontext
+
+import pytest
+
+from nontainer import SessionIdError, Store, conversation
+from nontainer.adapters.tools import Toolset
+from nontainer.adapters.wssessions import (
+    SessionPeer,
+    scheduled_directory,
+    scheduled_sessions,
+)
+from nontainer.planes import CONVERSATION_INDEX_KEY, LEGACY_SESSION_KEY
+from nontainer.schedule_fires import run_fire
+from nontainer.schedule_registry import ScheduleRegistry
+from nontainer.sessions import Sessions
+
+
+def record(ws, *ids, harness="agex"):
+    conversation.write(
+        ws.provider.kv,
+        conversation.Index(harness, ws.session, ids),
+        runs={rid: {"text": "private"} for rid in ids},
+    )
+    ws.commit({"tool": "turn"})
+
+
+@pytest.mark.parametrize("calls", ["fork", "in_place"])
+def test_directory_scope_and_formats(calls):
+    with (
+        Store(memory=True) as store,
+        store.open("home") as ws,
+        store.open(".memory") as memory,
+        store.open("worker") as worker,
+        store.open("worker.child"),
+    ):
+        peers = [
+            SessionPeer("worker", "Étage", "line 1\nline 2"),
+            SessionPeer("gone"),
+            SessionPeer(".memory"),
+        ]
+        tools = Toolset(ws, calls=calls, session_directory=lambda: peers)
+        assert "ws-sessions directory" in tools.description("terminal")
+        assert "ask" not in tools.terminal("ws-sessions --help").text
+        result = tools.terminal("ws-sessions directory --jsonl")
+        assert not result.is_error
+        rows = [json.loads(line) for line in result.text.splitlines()]
+        assert rows == [
+            dict(
+                session="worker",
+                title="Étage",
+                description="line 1\nline 2",
+                head=worker.head,
+                activity=None,
+                hidden=False,
+            ),
+            dict(
+                session=".memory",
+                title=None,
+                description=None,
+                head=memory.head,
+                activity=None,
+                hidden=True,
+            ),
+        ]
+        assert json.loads(tools.terminal("ws-sessions directory --json").text) == rows
+        human = tools.terminal("ws-sessions directory").text
+        assert f"worker@{worker.head}" in human and "Étage" in human
+        assert f".memory@{memory.head} [hidden]" in human
+        for args in (
+            "ask task",
+            "send worker hi",
+            "list -a",
+            "directory --json --jsonl",
+            "directory worker.child",
+        ):
+            assert tools.terminal(f"ws-sessions {args}").is_error
+        peers.clear()
+        assert tools.terminal("ws-sessions directory --json").text == "[]"
+        assert not store.exists("gone")
+        assert "ws-sessions" not in ws.runtime.commands
+        with pytest.raises(SessionIdError):
+            SessionPeer("@store/anchor")
+
+
+@pytest.mark.parametrize("harness", ["agno", "agex"])
+def test_directory_reads_only_the_index_at_the_returned_commit(monkeypatch, harness):
+    with (
+        Store(memory=True) as store,
+        store.open("home") as ws,
+        store.open("worker") as worker,
+    ):
+        record(worker, "first", harness=harness)
+        tools = Toolset(ws, session_directory=lambda: [SessionPeer("worker")])
+        snapshot = store.repo.snapshot
+        head = worker.head
+
+        def pinned(*, commit):
+            assert commit == head
+            record(worker, "first", "new", harness=harness)
+            state = snapshot(commit=commit)
+
+            class IndexOnly:
+                def get(self, key):
+                    assert key in (CONVERSATION_INDEX_KEY, LEGACY_SESSION_KEY)
+                    return state.get(key)
+
+            return IndexOnly()
+
+        def read():
+            return json.loads(tools.terminal("ws-sessions directory --jsonl").text)
+
+        with monkeypatch.context() as m:
+            m.setattr(store.repo, "snapshot", pinned)
+            before = read()
+        after = read()
+        assert before["head"] == head and after["head"] == worker.head
+        assert before["activity"] and before["activity"] != after["activity"]
+        worker.files.write("scratch.txt", "work in progress")
+        assert read() == dict(after, head=worker.head)
+        assert worker.head != after["head"]
+        conversation.write(
+            worker.provider.kv,
+            conversation.index_of(worker),
+            runs={"new": {"status": "COMPLETED"}},
+        )
+        worker.commit({"tool": "turn"})
+        assert read() == dict(after, head=worker.head)
+
+
+def fire(ws, grant):
+    return run_fire(
+        ws.store,
+        ws.session,
+        "poll",
+        registry=ScheduleRegistry(ws.store),
+        open=lambda *_: nullcontext(grant),
+        manual=True,
+    )
+
+
+def define(ws, command):
+    ws.files.write(
+        "cron/poll.cron",
+        f"# home={ws.session} since=2020-01-01T00:00:00Z\n* * * * * {command}\n",
+    )
+
+
+def test_scheduled_poll_with_no_runner_or_sender(tmp_path):
+    with (
+        Store(tmp_path / "db") as store,
+        store.open(".memory") as ws,
+        store.open("worker") as worker,
+    ):
+        peers = lambda: [SessionPeer("worker")]
+        tools = Toolset(ws, session_directory=peers, send_to=["worker"])
+        grant = scheduled_directory(ws, peers)
+        record(worker, "first")
+        seen = json.loads(tools.terminal("ws-sessions directory --jsonl").text)
+        ws.files.write("seen", seen["activity"])
+        ws.files.write(
+            "check.py",
+            """import json, sys
+for line in sys.stdin:
+    row = json.loads(line)
+    if row["activity"] and row["activity"] != open("seen").read():
+        print(row["session"] + "@" + row["head"])
+""",
+        )
+        define(ws, "ws-sessions directory --jsonl | python check.py | ws-wake -")
+        assert fire(ws, tools).state == "failed"
+        assert tools.terminal("ws-cron run poll").is_error
+        worker.files.write("scratch", "file change")
+        quiet = fire(ws, grant)
+        assert quiet.state == "ok" and not quiet.wake
+        record(worker, "first", "second")
+        changed = fire(ws, grant)
+        assert changed.state == "ok" and changed.wake
+        assert any(str(worker.ref) in note.text for note in ws.inbox().pending())
+        for action in ("ask task", "send worker hello", "list -a"):
+            define(ws, "ws-sessions " + action)
+            assert fire(ws, grant).state == "failed"
+        define(ws, "ws-sessions directory --json > seen")
+        assert fire(ws, grant).state == "failed"
+        assert ws.files.read("seen").decode() == seen["activity"]
+        assert not worker.inbox().pending()
+        assert "ws-sessions" not in ws.runtime.commands
+
+
+def test_directory_and_delegation_are_independent():
+    with Store(memory=True) as store, store.open("home") as ws, store.open("worker"):
+        calls = store.calls("home")
+        with Sessions(ws, lambda *_: "ok", calls=calls, inbox=calls.inbox) as helper:
+            peers = lambda: [SessionPeer("worker")]
+            define(ws, "ws-sessions directory --jsonl && ws-sessions list -a --json")
+            assert fire(ws, scheduled_sessions(helper)).state == "failed"
+            outcome = fire(ws, scheduled_sessions(helper, session_directory=peers))
+            assert outcome.state == "ok"
+            peer, jobs = outcome.output_tail.splitlines()
+            assert json.loads(peer)["session"] == "worker"
+            assert json.loads(jobs) == []

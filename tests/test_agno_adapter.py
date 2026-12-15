@@ -33,6 +33,17 @@ def test_agno_defaults_to_the_live_sessions_shared_inbox():
             ws.close()
 
 
+def test_agno_can_offer_a_session_directory_without_a_runner():
+    from nontainer.adapters.wssessions import SessionPeer
+
+    with Store(memory=True) as store, store.open("agent") as ws, store.open(".memory"):
+        toolkit = WorkspaceTools(ws, session_directory=lambda: [SessionPeer(".memory")])
+        assert "sessions" not in toolkit.functions
+        terminal = toolkit.functions["terminal"].entrypoint
+        assert "ws-sessions directory" in terminal.__doc__
+        assert ".memory@" in terminal("ws-sessions directory")
+
+
 def test_agno_can_offer_send_without_a_runner():
     with (
         Store(memory=True) as store,

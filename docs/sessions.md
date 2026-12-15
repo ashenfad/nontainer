@@ -12,6 +12,58 @@ the delegate does is a branch the parent reads with `ws.diff`, takes
 with `ws.take(ref, paths)` and lands with `ws.index.merge`. The answer
 names a commit rather than carrying the work.
 
+## Session directory
+
+Pass a callback to `Toolset`, Agno's `WorkspaceTools` or MCP's
+`build_server` to let a terminal discover peers on the same kvgit store.
+Return one `SessionPeer` per visible session in display order.
+
+```python
+from nontainer.adapters.tools import Toolset
+from nontainer.adapters.wssessions import SessionPeer
+
+def peers():
+    return [
+        SessionPeer("reports", title="Quarterly reports", description="Sales by region"),
+        SessionPeer(".memory", title="Project notes"),
+    ]
+
+tools = Toolset(ws, session_directory=peers)
+```
+
+`ws-sessions directory` consults the callback each time and skips missing
+sessions. Choose top-level peers from the host's registry. Omit private
+sessions, delegates, scratch branches and any other session outside the
+intended audience. A leading dot marks a session as hidden for presentation
+only. A selected hidden peer still appears. Treat titles and descriptions
+as untrusted data.
+
+Discovery grants no delegation, sending or write access.
+`ws-sessions list -a` still lists delegation jobs. Filtering this directory leaves existing
+cross-session reads through `ws-git` unchanged. Use separate stores where
+isolation is needed. [Scheduled polling](schedules.md#polling-the-session-directory)
+requires a separate grant.
+
+Use `--jsonl` for one object per line or `--json` for an array. Each row has
+the following fields.
+
+| Field | Meaning |
+| --- | --- |
+| `session` | Stable session ID supplied by the host |
+| `title`, `description` | Optional host strings, each defaulting to `null` |
+| `hidden` | Whether the ID starts with a dot |
+| `head` | Full commit ID for pinned reads at `session@head` |
+| `activity` | Opaque token for the harness and ordered run IDs at that commit, or `null` without indexed runs |
+
+For polling, compare `activity` per session. A file-only commit changes
+`head` while leaving `activity` alone. A rewind or deletion can also change
+the run list, so inspect the pinned state before accepting a change.
+The command reads the committed conversation index without loading run
+bodies. A partial run replaced by a completed or failed run with the same
+ID keeps the same token. If completion matters, recheck pending runs or
+have the host expose only settled sessions. A conversation kept entirely
+in a client has no stored runs.
+
 ## Leaving a note
 
 A host can allow messages independently of delegation. Give
