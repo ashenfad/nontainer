@@ -116,7 +116,8 @@ per handler. Checks parse and compile Python without running it. Use
 `ws-curl` to test behavior. One invalid route blocks the whole service.
 Other capabilities, including any installable library, remain available.
 
-In `planner`, inspect the offer before binding it.
+In `planner`, run `ws-service ls` first and reuse the local name of a matching
+source. If it is missing, inspect the offer before binding it.
 
 ```sh
 ws-commons search calendar
@@ -201,9 +202,17 @@ After binding `meetings`, the consumer can call the provider.
 ```python
 from host import services
 
-events = services.get("meetings", "/api/events", {"day": "2030-01-02"})
+events = services.get("meetings", "/api/events", params={"day": "2030-01-02"})
+# Equivalent for a literal date
+events = services.get("meetings", "/api/events?day=2030-01-02")
 services.post("meetings", "/api/events", {"title": "Lunch"})
 ```
+
+Use one query form per call. Prefer `params` for variables. An inline query
+uses the same decoding as an app URL, with the last nonempty value for
+each key. Only the method and exact path select the offered route. Full
+URLs and fragments are invalid. Both raw and re-encoded queries are
+limited to 8 KiB.
 
 The provider runs its current committed app in a fresh frozen process
 workspace. The default uses the same environment factories with a fresh

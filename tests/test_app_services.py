@@ -184,9 +184,12 @@ def post(req):
 
 
 def test_services_and_guidance_require_explicit_environment_configuration():
-    assert b"--env test" not in skill_files()["SKILL.md"]
     for name in ["SKILL.md", "references/testing.md"]:
-        assert b"--env trial" in skill_files(AppsConfig(test_environment="trial"))[name]
+        plain = skill_files()[name]
+        assert b"--env test" not in plain and b"--copy-live" not in plain
+        guide = skill_files(AppsConfig(test_environment="trial"))[name]
+        assert b"--env trial" in guide
+        assert b"ws-env reset trial --copy-live" in guide
     with (
         Store(memory=True) as store,
         closing(Commons(store, sessions=[], viewer="a")) as view,

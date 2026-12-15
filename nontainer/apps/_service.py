@@ -12,7 +12,7 @@ from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, replace
 from threading import BoundedSemaphore, Event, Lock, Thread
 from typing import Any, Protocol
-from urllib.parse import urlencode
+from urllib.parse import parse_qsl, urlencode
 
 from ..host_objects import HostObject
 from ..runtime import Runtime
@@ -86,6 +86,8 @@ class ServiceStub:
         )
         if status == "ok":
             return value
+        if status == "mixed_query":
+            raise ValueError("Choose either a query string or params")
         if status == "missing":
             raise LookupError("unknown service or route")
         if status == "denied":
@@ -232,9 +234,16 @@ class _Calls:
         self, method: str, local: str, path: str, body: Any, params: dict[str, str]
     ) -> tuple[str, Any]:
         start = time.monotonic()
-        route = f"{method} {path}"
-        if not _ROUTE.fullmatch(route):
+        # Split only the query. Never normalize a URL into a permitted path,
+        # or include the query in the route, provider lookup or service log.
+        if not isinstance(path, str):
             return "missing", None
+        path, _, query = path.partition("?")
+        route = f"{method} {path}"
+        if not _ROUTE.fullmatch(route) or "#" in query:
+            return "missing", None
+        if query and params:
+            return "mixed_query", None
         chain = self._chain or _Chain(
             start + self._timeout, self._count, self._interrupted
         )
@@ -257,6 +266,12 @@ class _Calls:
                 if binding is None or route not in binding.routes:
                     raise _Refused("missing")
                 source = binding.source
+                if query:
+                    # Bound the raw input before parsing, including repeated keys.
+                    # Match the app request parser's last nonblank value per key.
+                    if len(query) > _QUERY_BYTES or len(query.encode()) > _QUERY_BYTES:
+                        raise _Refused("failed")
+                    params = dict(parse_qsl(query))
                 request = _request(method, path, params, body)
                 with self._resolve(self._path[-1], binding, route) as target:
                     commit = target.commit
