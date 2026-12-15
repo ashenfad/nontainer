@@ -316,7 +316,8 @@ spelled, so a new name may hold neither `@` nor `:` — the two
 delimiters that grammar owns — and `add` refuses one that does, since
 such a name could be stored and never addressed. Slashes are fine,
 which is what makes a publication's `<name>/<version>` one of these,
-and a publication name and version are session-id shaped, so `publish`
+and publication names and versions follow session ID rules with no
+leading dot allowed, so `publish`
 can mint nothing that breaks the rule. It is asked of a name being
 created: a tag already on a store stays listable and openable by name
 whatever it is called. Session-scoped tags (`ws.tags`) are reached by
@@ -517,7 +518,7 @@ naming the keys, rather than being silently overridden — a false
 provenance in an immutable commit outlives every chance to notice it.
 
 The publication verbs split their refusals by whose mistake it is. A
-**`ValueError`** is the call's: a name that is not session-id shaped, an
+**`ValueError`** is the call's: a malformed publication name, an
 `info` key publish writes itself, a version name the lineage already
 holds, a publication name that already holds a version under
 `create_only`, `paths` matching no file, a version name `set_current`,

@@ -32,7 +32,9 @@ resolution: `kvgit` → branch per session in one shared store;
 overrides `backend`/`store` entirely, the same substitution
 `Store(provider_factory=...)` makes, for one session. Session ids are
 validated (`SESSION_ID_RE`) on every path — they often flow from
-untrusted input.
+untrusted input. One leading dot is allowed, as in `.memory`. A host can
+hide these sessions in a default listing. They remain ordinary sessions
+for store operations, sharing and access. The names `.` and `..` are invalid.
 
 `root` is the **workspace root**: the absolute path agent-visible
 files live under, and the one path contract shared across executors.

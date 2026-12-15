@@ -17,9 +17,6 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from ..errors import CommitNotFoundError, NotSupportedError, WorkspaceError
-from ..protocol import (
-    SESSION_ID_RE,
-)
 from .layout import (
     _FROZEN_SETTINGS,
     _IGNORE_INFO_KEY,
@@ -511,18 +508,19 @@ def _validate_meta(meta: Any) -> dict[str, Any]:
         ) from e
 
 
-def _validate_publication_name(name: str) -> str:
-    """A publication name is session-id shaped.
+_PUBLICATION_COMPONENT = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9_.-]*\Z")
 
-    It becomes a tag prefix (``<name>/<version>``) and a branch segment
+
+def _validate_publication_name(name: str) -> str:
+    """A publication name becomes a tag prefix (``<name>/<version>``) and a branch segment
     (``@store/pub/<name>/<version>``), so the characters that would make
-    either ambiguous — a slash, a ``%``, a leading dot — are the ones a
-    session id already forbids.
+    either ambiguous — a slash, a ``%``, a leading dot — remain forbidden
+    even when the publishing session itself starts with a dot.
     """
-    if not isinstance(name, str) or not SESSION_ID_RE.match(name):
+    if not isinstance(name, str) or not _PUBLICATION_COMPONENT.match(name):
         raise ValueError(
             f"Invalid publication name {name!r}: must match "
-            f"{SESSION_ID_RE.pattern} (no slashes, no leading dot)"
+            f"{_PUBLICATION_COMPONENT.pattern} (no slashes, no leading dot)"
         )
     return name
 
@@ -530,10 +528,10 @@ def _validate_publication_name(name: str) -> str:
 def _validate_version_name(version: str) -> str:
     """Same rules as a publication name: it is the other half of the
     tag and the branch."""
-    if not isinstance(version, str) or not SESSION_ID_RE.match(version):
+    if not isinstance(version, str) or not _PUBLICATION_COMPONENT.match(version):
         raise ValueError(
             f"Invalid version name {version!r}: must match "
-            f"{SESSION_ID_RE.pattern} (no slashes, no leading dot)"
+            f"{_PUBLICATION_COMPONENT.pattern} (no slashes, no leading dot)"
         )
     return version
 
