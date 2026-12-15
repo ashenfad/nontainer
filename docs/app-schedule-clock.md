@@ -48,7 +48,7 @@ with (
 
 Use `submit=` to keep the built-in clock's due-time checks, capacity limit
 and registry settlement while dispatching work through your own executor.
-The clock creates no local thread pool in this mode. Pass a dedicated
+The clock creates no local POST pool in this mode. Pass a dedicated
 discovery runtime to `watch` and omit `jobs`, or use callbacks for both
 discovery and validation. For a host-owned clock, use the
 [registry directly](app-schedule-registry.md#admit-one-occurrence).
@@ -84,7 +84,7 @@ def serve(registry, deployment, version, catalog, executor, execute, stop):
 ```
 
 - `discovery()` returns the complete list for the watched deployment and
-  version. Keep it read-only and time-bounded. Discovery runs synchronously.
+  version. Keep it read-only and time-bounded. Discovery runs inside the tick.
   A thrown exception suspends admission. A new `watch` replaces the catalog
   on rollout. Hints, rechecks and registry limits apply in either mode.
 - `validate_route(route)` returns normally for a valid POST. Raise
@@ -99,10 +99,11 @@ def serve(registry, deployment, version, catalog, executor, execute, stop):
   `id`, `fire` and Unix `due` (converted to an aware UTC datetime for
   `dispatch_scheduled`). Deduplicate deliveries using `fire`. The clock
   owns admission and settlement. Do not claim the run again on the worker.
-- Hooks run inside the clock's dispatch lock. Avoid reentering
-  `watch`, `tick`, `drain`, `unwatch` or `close` from a hook. Completion
-  may run inline or on a worker thread. Keep the store open through
-  `close()`. The host owns its executor, transport and deadlines.
+- The clock holds its dispatch lock during hooks, including parallel
+  discovery. Avoid reentering `watch`, `tick`, `drain`, `unwatch` or
+  `close` from a hook. Completion may run inline or on a worker thread.
+  Keep the store open through `close()`. The host owns its executor,
+  transport and deadlines.
 
 ### Outcomes and cancellation
 
@@ -133,24 +134,60 @@ preserves the original run.
 
 ## Refresh and dispatch
 
-- `tick()` reads deployments serially and returns admitted runs, including
-  any that the host immediately rejects. Check the registry for outcomes. Inspect `registry.snapshot(deployment)` for
-  running jobs, errors and history. For tests, `tick(now)` fixes the Unix
-  time of discovery, admission and settlement. Use `clock.drain()` before
-  checking outcomes. Real execution deadlines still apply.
+Use the same tick policy with local POST workers or `submit=`. The
+registry has no polling policy of its own. For example, to run up to two
+independent discovery calls alongside two POST workers, configure the clock
+as follows.
+
+```python
+clock = AppScheduleClock(
+    registry, max_workers=2, max_discoveries=2, discovery_workers=2,
+)
+```
+
+| Option | Default | Meaning |
+|---|---:|---|
+| `max_workers` | 2 | Concurrent POSTs, including host submissions awaiting settlement |
+| `max_discoveries` | 8 | Maximum discovery calls in one tick |
+| `max_admissions` | 32 | Maximum registry admission attempts in one tick, including misses, overlaps and lost races |
+| `discovery_workers` | 1 | With one, call discovery on the polling thread. Higher values use a separate pool across deployments |
+
+Each tick checks cancellation for running jobs first. It gives the least
+recently served deployments the next discovery turns, reserving at least
+one potential admission per read. A deployment gets one attempt before
+any gets a second. Within each deployment, attempted IDs move to the back.
+Only the order survives locally between ticks. Deferred work stays unclaimed.
+When a worker becomes available, the clock reevaluates the latest eligible
+slot and reads the definition again. No queue accumulates during downtime.
+
+The limits count calls per clock. Elapsed time varies. Finding work
+can still require inspecting every deployment snapshot. A tick waits for
+all its reads. With parallel discovery and a free slot for each deployment,
+a ready peer can start while another read is still running. When workers
+are scarce, turn order decides who goes first. Use thread-safe readers and
+enforce deadlines even with parallel discovery.
+
+- `tick()` returns admitted runs, including any that the host immediately
+  rejects. Inspect `registry.snapshot(deployment)` for running jobs, errors
+  and history. For tests, `tick(now)` fixes the Unix time of discovery,
+  admission and settlement. Use `clock.drain()` before checking outcomes.
+  Real execution deadlines still apply.
 - Watch each deployment on startup and again with new runtimes on a version
   switch or rollback. The host must open both workspaces at the bound
-  version. The first tick reads immediately. Later ticks read at least every
-  `refresh` seconds (default 300) plus polling and read time. Failed reads
-  suspend admission and retry on the next tick. For data-driven discovery,
-  grant the reader a suitably restricted database handle. Keep reads free
-  of writes and paid calls.
+  version. A new watch is immediately eligible. Large sets of watches can
+  take multiple ticks to initialize. Periodic reads become eligible after
+  `refresh` seconds (default 300).
+- Failed discovery suspends admission. Retry delays double from one second
+  up to the smaller of 60 seconds and `refresh`. Hints coalesce during
+  backoff. A successful read or a new watch resets the delay. Invalid
+  individual rows do not delay healthy IDs. Grant the reader a restricted
+  database handle and keep reads free of writes and paid calls.
 - To request an earlier read, give visitor or job code the same deployment's
   `clock.hint(deployment)` as `host.cron`. Call `cron.changed()` after committing
   a change. Discovery cannot have this grant. Hints are local and coalesce.
   A change during discovery discards the batch and requests another read
-  next tick. Avoid signaling unrelated changes since continuous invalidation
-  can delay dispatch. A lost hint can cause a short late window to expire.
+  on a later tick. Continuous invalidation can delay dispatch. A lost hint
+  can cause a short late window to expire.
 - Each due batch gets one fresh read. A moved or removed occurrence drops
   out. Unchanged nominal times use the latest route and body. The registry
   rechecks the generation, holds and claims atomically. Check external
