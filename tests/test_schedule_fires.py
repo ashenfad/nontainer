@@ -698,3 +698,114 @@ def test_writable_fork_drops_temporary_files_and_permits_read_only_git(tmp_path)
         )
         assert result.state == "failed"
         assert "only use ws-git log, diff, and show" in result.output_tail
+
+
+def test_repeated_failure_is_logged_but_does_not_keep_waking(tmp_path):
+    start = _due()
+
+    def run(minute, manual=False):
+        result = fires.run_fire(
+            store,
+            "home",
+            "build",
+            registry=registry,
+            open=lambda *_: nullcontext(ws),
+            now=start + minute * 60,
+            manual=manual,
+        )
+        if result.wake:
+            (note,) = ws.inbox().drain_opening()
+            assert "failed" in note.text
+            ws.inbox().settle()
+        return result
+
+    with Store(tmp_path) as store, store.open("home") as ws:
+        registry = ScheduleRegistry(store)
+        _define(ws, "cat input", when="@every 1m")
+        assert run(0).wake
+        assert not run(1).wake
+        assert not fires.recover_fires(store, "home", registry=registry, now=start + 61)
+    with Store(tmp_path) as store, store.open("home") as ws:
+        registry = ScheduleRegistry(store)
+        assert not run(2).wake
+        assert run(3, manual=True).wake
+        assert not run(4).wake
+        assert run(1440).wake
+        ws.files.write("input", "ok")
+        assert run(1441).state == "ok"
+        assert ws.terminal("rm input")
+        assert run(1442).wake
+        assert not run(1443).wake
+        _define(ws, "cat missing", when="@every 1m")
+        assert run(1444).wake
+        assert len(registry.fires("home", "build", None)) == 10
+        assert len(store.calls("home").records.rows().failure_notices) == 1
+
+
+def test_changed_failure_and_explicit_wake_are_never_muted():
+    with Store(memory=True) as store, store.open("home") as ws:
+        registry = ScheduleRegistry(store)
+
+        def run(minute):
+            result = fires.run_fire(
+                store,
+                "home",
+                "build",
+                registry=registry,
+                open=lambda *_: nullcontext(ws),
+                now=_due() + minute * 60,
+            )
+            assert result.state == "failed"
+            if result.wake:
+                ws.inbox().drain_opening()
+                ws.inbox().settle()
+            return result.wake
+
+        _define(ws, "cat input && false", when="@every 1m")
+        ws.files.write("input", "first")
+        assert run(0)
+        assert not run(1)
+        ws.files.write("input", "second")
+        assert run(2)
+        _define(ws, "ws-wake 'explicit' && false", when="@every 1m")
+        assert run(3)
+        assert run(4)
+
+
+def test_failure_notice_recovers_after_settlement_before_inbox(tmp_path, monkeypatch):
+    due = _due()
+    with Store(tmp_path) as store, store.open("home") as ws:
+        _define(ws, "false", when="@every 1m")
+        registry = ScheduleRegistry(store)
+
+        def interrupt(*args):
+            raise _Crash
+
+        with monkeypatch.context() as mock:
+            mock.setattr(fires, "_publish", interrupt)
+            with pytest.raises(_Crash):
+                fires.run_fire(
+                    store,
+                    "home",
+                    "build",
+                    registry=registry,
+                    open=lambda *_: nullcontext(ws),
+                    now=due,
+                )
+        assert not ws.inbox().pending()
+    with Store(tmp_path) as store, store.open("home") as ws:
+        registry = ScheduleRegistry(store, auto_pause=2)
+        assert fires.recover_fires(store, "home", registry=registry, now=due + 10)
+        assert not fires.recover_fires(store, "home", registry=registry, now=due + 11)
+        assert len(ws.inbox().drain_opening()) == 1
+        ws.inbox().settle()
+        repeat = fires.run_fire(
+            store,
+            "home",
+            "build",
+            registry=registry,
+            open=lambda *_: nullcontext(ws),
+            now=due + 60,
+        )
+        assert repeat.state == "failed" and not repeat.wake
+        assert "auto-paused" in registry.hold("home", "build", None).reason

@@ -48,6 +48,8 @@ like @hourly or @daily. Use --every 7m for elapsed intervals from creation
 single quotes so variables like $CRON_DUE expand at fire time.
 Options: --name NAME --tz ZONE --notify fail|none --overlap skip
          --timeout DURATION --writes --until TIME
+The same recurring failure sends one automatic note per 24h until a
+success or definition change. Use ws-cron log NAME --failed for repeats.
 Use --until +2h or --until 2026-12-24T17:00 to stop automatic starts
 at that time, including catch-up. Running commands can finish.
 Schedules can write files by default. Those less than an hour apart

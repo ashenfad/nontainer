@@ -1,0 +1,4 @@
+{"case": "read", "commits": 0, "compact_claims": 59, "cpu_ms_per_fire": 4.05, "full_rows": 1, "median_ms": 2.719, "p95_ms": 4.59, "python": "3.12.3", "rounds": 60, "system": "macOS-26.5-arm64-arm-64bit", "wakes": 0}
+{"case": "write", "commits": 60, "compact_claims": 59, "cpu_ms_per_fire": 5.402, "full_rows": 1, "median_ms": 5.586, "p95_ms": 7.582, "python": "3.12.3", "rounds": 60, "system": "macOS-26.5-arm64-arm-64bit", "wakes": 0}
+{"case": "note", "commits": 0, "compact_claims": 59, "cpu_ms_per_fire": 3.947, "full_rows": 1, "median_ms": 2.799, "p95_ms": 4.573, "python": "3.12.3", "rounds": 60, "system": "macOS-26.5-arm64-arm-64bit", "wakes": 60}
+{"case": "failure", "commits": 0, "compact_claims": 59, "cpu_ms_per_fire": 2.845, "full_rows": 1, "median_ms": 2.654, "p95_ms": 4.311, "python": "3.12.3", "rounds": 60, "system": "macOS-26.5-arm64-arm-64bit", "wakes": 1}
