@@ -423,3 +423,37 @@ def test_concurrent_interval_admission_and_overlap(registry):
     assert reg.finish(winner, "unknown", now=NOW + 36)
     assert not reg.snapshot("app").candidates(NOW + 35)
     assert reg.admit(view, "a", NOW + 40, now=NOW + 40).coalesced == 0
+
+
+@pytest.mark.parametrize("running", [False, True])
+def test_restore_interval_progress_from_decisions_without_marker(registry, running):
+    reg = AppScheduleRegistry(registry.store, min_interval=10, history=1)
+    start = NOW + 0.125
+    row = dict(id="a", route="_post", every="10s")
+    view = refresh(reg, reg.bind("app", "v1", now=start), [row], start)
+    for step in (10, 20, 30):
+        run = reg.admit(view, "a", start + step, now=start + step)
+        if step != 30 or not running:
+            assert reg.finish(run, "ok", now=start + step + 1)
+
+    def omit_progress(state, read):
+        del state["through"]
+        # Claims retained across schedule edits need not belong to this grid.
+        state["claims"]["a"].append(start + 35)
+        return None, {}, set()
+
+    reg._doc("app").change(omit_progress)
+    restored = reg.snapshot("app")
+    assert restored.through == {"a": start + 30}
+    if not running:
+        restored = refresh(reg, restored, [row], start + 40)
+    tick = reg.admit(restored, "a", start + 40, now=start + 40)
+    if running:
+        assert tick is None
+        overlap = reg.snapshot("app").history[0]
+        assert overlap.state == "overlap" and overlap.coalesced == 0
+    else:
+        assert tick.coalesced == 0
+
+    changed = refresh(reg, restored, [dict(row, every="20s")], start + 41)
+    assert changed.through == {}

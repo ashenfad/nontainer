@@ -138,6 +138,34 @@ class AppScheduleSnapshot:
         return due
 
 
+def _decode_state(raw: bytes) -> dict:
+    state = json.loads(raw)
+    if "through" in state:
+        return state
+
+    # Older registries store decisions but no interval progress. Claims
+    # survive cadence changes and a running POST has no settled claim yet.
+    progress = {}
+    for name, (cron, period, anchor) in state.get("cadences", {}).items():
+        if cron is not None:
+            continue
+        decisions = list(state.get("claims", {}).get(name, ()))
+        if run := state.get("running", {}).get(name):
+            decisions.append(run["due"])
+        latest = max(
+            (
+                due
+                for due in decisions
+                if interval_slot(anchor, period, due, forward=False) == due
+            ),
+            default=None,
+        )
+        if latest is not None:
+            progress[name] = latest
+    state["through"] = progress
+    return state
+
+
 def _snapshot(deployment, state):
     return AppScheduleSnapshot(
         deployment,
@@ -274,7 +302,7 @@ class AppScheduleRegistry:
             body_dir="bodies/",
             empty=dict,
             encode=compact_json,
-            decode=json.loads,
+            decode=_decode_state,
             dump=compact_json,
             load=json.loads,
             what="app schedule registry",
