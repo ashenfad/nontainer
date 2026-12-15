@@ -10,7 +10,9 @@ from typing import TYPE_CHECKING, Any
 
 from termish import CommandResult
 
-from .commons import _NAME, Commons, _Contribution
+from ._collection import Entry
+from .commons import Commons
+from .commons_metadata import CONTRIBUTION_NAME as _NAME
 from .dependencies import collect
 from .managed_fs import _installing
 from .protocol import read_files
@@ -39,7 +41,7 @@ def _current(
     view: Commons,
     caller: str,
     sources: set[str],
-    captured: _Contribution | None = None,
+    captured: Entry | None = None,
 ) -> dict[str, Offer]:
     """Never silently bind changed terms from a retained discovery alias."""
     offers = {}
@@ -207,7 +209,7 @@ def command(
                 raise ValueError(_HELP)
         if not _NAME.fullmatch(local):
             raise ValueError("Use a valid Commons name for the local binding")
-        row = view._contributions.get(name)
+        row = view._collection.rows.get(name)
         if row is None or "service.toml" not in row.files:
             raise ValueError("Unknown Commons service. Try ws-commons search.")
         current = _current(view, caller, {row.source}, row)

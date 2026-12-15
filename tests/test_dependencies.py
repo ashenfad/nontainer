@@ -100,7 +100,7 @@ def test_visibility_refresh_filters_both_ends_and_reads_only_manifests(
     with closing(Commons(network, viewer="observer", sessions=lambda: peers)) as view:
         assert len(view.dependencies(consumer="dash").edges) == 3
         assert seen == ["/workspace/ws-libs.toml", "/workspace/ws-services.toml"]
-        assert view._captured_listings is None
+        assert view._collection._captured is None
         peers.remove("owner")
         seen.clear()
         assert not view.dependencies(source=SOURCE).edges and not seen

@@ -198,7 +198,7 @@ def test_remove_one_alias_without_a_source_and_rewind():
             assert not ws.files.exists("ws-libs.toml")
             assert not ws.files.exists("vendor/local_score")
             assert ws.terminal("ws-lib ls").stdout == ""
-            assert v._captured_listings is None
+            assert v._collection._captured is None
             ws.checkout(old)
             assert (
                 ws.run_python("from local_score import score; print(score())").stdout

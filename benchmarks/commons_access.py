@@ -20,7 +20,7 @@ from unittest.mock import patch
 from kvgit import Snapshot
 from monkeyfs import VirtualFS
 
-from nontainer import Store, commons
+from nontainer import Store, _collection
 from nontainer.commons import Commons
 
 FIELDS = (
@@ -66,7 +66,7 @@ def instrument(heads, counts):
         Snapshot.__init__,
         Snapshot.__iter__,
         Snapshot._raw_many,
-        commons._revision,
+        _collection.revision,
     )
     seen = set()
 
@@ -104,7 +104,7 @@ def instrument(heads, counts):
         patch.object(Snapshot, "__init__", opened),
         patch.object(Snapshot, "__iter__", keys),
         patch.object(Snapshot, "_raw_many", reads),
-        patch.object(commons, "_revision", hashes),
+        patch.object(_collection, "revision", hashes),
     ):
         yield
 
