@@ -2405,3 +2405,33 @@ def test_names_only_listing(peer_ws, author, verb):
         assert result.exit_code == 1 and not result.stdout
     for args in ["", "--no-such-option author", ":helpers", "author:helpers x"]:
         assert peer_ws.terminal(f"ws-git {verb} {args}").exit_code == 2
+
+
+def test_listing_store_tags(peer_ws, tagged):
+    for ref in ("myapp/v1", f"@store/tag/myapp/v1@{tagged[:7]}"):
+        assert peer_ws.terminal(f"ws-git ls {ref}:/").stdout == "app.py\n"
+    assert not peer_ws.terminal("ws-git ls @store/tag/myapp/v1@0000000")
+
+
+def test_listing_empty_committed_root(ws):
+    assert "unborn" in ws.terminal("ws-git ls HEAD").stderr
+    assert ws.terminal("echo x > a && ws-git commit -m seed")
+    assert ws.terminal("rm a && ws-git commit -m empty")
+    for args in ("ls HEAD", "ls-tree -r --name-only HEAD:", "ls HEAD /workspace"):
+        result = ws.terminal(f"ws-git {args}")
+        assert result.exit_code == 0 and not result.stdout
+    assert not ws.terminal("ws-git ls HEAD missing")
+
+
+def test_listing_reads_only_names(peer_ws, author, monkeypatch):
+    from nontainer.providers.kvgit import _FileView
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("listing should not read file bodies or attach a worktree")
+
+    monkeypatch.setattr(_FileView, "__getitem__", unexpected)
+    monkeypatch.setattr(_FileView, "get_many", unexpected)
+    monkeypatch.setattr(type(peer_ws.files), "attach", unexpected)
+    result = peer_ws.terminal("ws-git ls-tree -r --name-only author")
+    assert result.stdout == "blob.bin\nhelpers/x.py\nnote.md\n"
+    assert "is a file" in peer_ws.terminal("ws-git ls author:blob.bin").stderr

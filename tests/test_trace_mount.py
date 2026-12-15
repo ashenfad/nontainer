@@ -336,13 +336,27 @@ class TestShow:
         register_wsgit(ws)
         return ws
 
-    def test_list_another_sessions_trace(self, git, worker):
+    def test_list_another_sessions_trace(self, git, worker, monkeypatch):
+        from nontainer.workspace import core
+
+        def unexpected(*args, **kwargs):
+            pytest.fail(
+                "listing should not render files, diff history or attach a tree"
+            )
+
+        monkeypatch.setattr(Trace, "read", unexpected)
+        monkeypatch.setattr(core, "_oldest_first", unexpected)
+        monkeypatch.setattr(type(git.files), "attach", unexpected)
         ref = f"worker@{worker.head[:7]}"
         assert "runs/" in git.terminal(f"ws-git ls {ref} .trace").stdout
         listing = git.terminal(f"ws-git ls-tree --name-only {ref}:.trace/runs")
         assert "001-r-one/" in listing.stdout and "tree " not in listing.stdout
         nested = git.terminal(f"ws-git ls-tree -r {ref}:.trace/runs")
-        assert "001-r-one/run.md" in nested.stdout.splitlines()
+        paths = nested.stdout.splitlines()
+        assert "001-r-one/run.md" in paths
+        assert "001-r-one/events/001-user.md" in paths
+        assert paths == sorted(paths) and all(not p.endswith("/") for p in paths)
+        assert not git.terminal(f"ws-git ls {ref}:.trace/runs/missing")
         assert not git.terminal(f"ws-git ls {ref}:.trace/index.md")
         assert git.files.attachments() == {}
 

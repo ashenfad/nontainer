@@ -1721,7 +1721,7 @@ def _show_trace(
     try:
         if conversation.read_index(snapshot._provider.kv) is None:
             return False
-        load, _, _ = ws._trace_of(read, snapshot)
+        load, _, _ = ws._trace_of(read, snapshot, names_only=listing)
         trace = TraceFS(load)
         if trace.isfile(inside):
             if listing:
@@ -1735,18 +1735,14 @@ def _show_trace(
                 f"({spelled.partition(':')[0]}:.trace/index.md lists its runs)"
             )
 
-        def names(folder: str) -> Iterable[str]:
-            for name in trace.list(folder or "/"):
-                path = posixpath.join(folder, name)
-                if not trace.isdir(path):
+        def names() -> Iterable[str]:
+            for name in trace.list(inside or "/", recursive=recursive):
+                if trace.isfile(posixpath.join(inside, name)):
                     yield name
-                elif recursive:
-                    for child in names(path):
-                        yield f"{name}/{child}"
-                else:
+                elif not recursive:
                     yield name + "/"
 
-        _tree(ctx, spelled, names(inside), listing)
+        _tree(ctx, spelled, names(), listing)
         return True
     finally:
         snapshot.close()

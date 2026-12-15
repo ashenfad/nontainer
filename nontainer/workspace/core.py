@@ -2022,7 +2022,12 @@ class Workspace:
         return str(wanted)
 
     def _trace_of(
-        self, ref: "Ref", snapshot: Workspace, *, since: "Ref | None" = None
+        self,
+        ref: "Ref",
+        snapshot: Workspace,
+        *,
+        since: "Ref | None" = None,
+        names_only: bool = False,
     ) -> tuple[Any, int, int | None]:
         """What ``attach(..., trace=True)`` mounts at ``.trace``: a
         loader for the conversation stored at ``ref``, rendered; how
@@ -2034,7 +2039,9 @@ class Workspace:
         ``since`` asks which runs are new: that walks both histories
         when the trace is attached, to name them in ``worktree list``.
         The loader reads every run at that commit, which the source
-        parses, and the branch's history, to find what each run changed.
+        parses. A names-only listing needs those runs to identify events
+        and skip unreadable runs, but can omit the branch history and
+        file diffs used to render changes.
         """
         from ..traces import Trace, run_ranges
 
@@ -2062,7 +2069,9 @@ class Workspace:
             new = self._new_since(index, walked, since, snapshot.root)
 
         def load() -> tuple[Trace, float | None]:
-            commits = walked if walked is not None else _oldest_first(provider)
+            commits = [] if names_only else walked
+            if commits is None:
+                commits = _oldest_first(provider)
             bodies = conversation.read_runs(kv, index.runs, index)
             runs = []
             for rid in index.runs:
