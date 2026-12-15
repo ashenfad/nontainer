@@ -64,7 +64,7 @@ def test_watch_retries_and_capacity_wait_have_separate_lifetimes(workers):
 
         def read():
             attempts.append(True)
-            if len(attempts) < 3:
+            if len(attempts) in (1, 2, 5, 6):
                 raise RuntimeError("offline")
             return ROWS
 
@@ -90,6 +90,11 @@ def test_watch_retries_and_capacity_wait_have_separate_lifetimes(workers):
             assert stats.consecutive_failures == 0 and stats.retry_at is None
             clock.tick(START + 63)
             assert clock.deferred(reg.snapshot("app"))["busy"].since == START + 63
+            # Two failed reads must not reset the pending occurrence's wait.
+            for offset in (64, 65):
+                assert not clock.tick(START + offset)
+                view = reg.snapshot("app")
+                assert view.discovery_error and not clock.deferred(view)
             (run,) = clock.tick(START + 67)
             assert run.waited == 4 and reg.snapshot("app").stats["busy"].last_wait == 4
             clock.drain()
