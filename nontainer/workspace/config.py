@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, ExitStack
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import MappingProxyType, ModuleType
@@ -27,6 +27,43 @@ Isolation = Literal["none", "process", "kernel"]
 #: when the object has no method of its own, and it answers the working
 #: directory itself, so a mounted object needs no cwd.
 MOUNT_FS_METHODS = frozenset({"exists", "isdir", "isfile", "list", "read", "stat"})
+
+
+@dataclass(frozen=True, eq=False)
+class _MountPolicy:
+    """Private host policy, shared by identity across one view's mounts.
+
+    Roots and guards are workspace-relative. Refresh runs at inbox opening.
+    A schedule borrows only the configured points from a new capture and
+    owns its cleanup, including on failure during workspace construction.
+    """
+
+    import_roots: tuple[str, ...] = ()
+    protected: Mapping[str, str] = field(default_factory=dict)
+    refresh: Callable[[Workspace], None] | None = None
+    fresh: Callable[[ExitStack], Mapping[str, Mount]] | None = None
+
+    def __post_init__(self) -> None:
+        for path in (*self.import_roots, *self.protected):
+            if not path or normalize_root("/" + path) != "/" + path:
+                raise ValueError(f"Expected a relative policy path: {path!r}")
+        object.__setattr__(self, "protected", MappingProxyType(dict(self.protected)))
+
+
+def _combine_mounts(*groups: Mapping[str, Mount]) -> dict[str, Mount]:
+    """Combine independent mount sets without hiding any of their paths."""
+    result: dict[str, Mount] = {}
+    for group in groups:
+        for point, mount in group.items():
+            if point == "/" or normalize_root(point) != point:
+                raise ValueError(f"Invalid mount point: {point!r}")
+            for existing in result:
+                if (point + "/").startswith(existing + "/") or (
+                    existing + "/"
+                ).startswith(point + "/"):
+                    raise ValueError(f"Overlapping mounts: {existing} and {point}")
+            result[point] = mount
+    return result
 
 
 @dataclass(frozen=True)
@@ -74,7 +111,11 @@ class Mount:
     fs: Any = None
     """A filesystem object to mount in place of a directory."""
 
+    _policy: _MountPolicy | None = field(default=None, kw_only=True, repr=False)
+
     def __post_init__(self) -> None:
+        if self._policy is not None and self.fs is None:
+            raise ValueError("Mount policies require a filesystem object")
         if (self.path is None) == (self.fs is None):
             raise ValueError(
                 "A Mount takes one source: a directory path or an fs object"

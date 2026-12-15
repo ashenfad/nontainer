@@ -24,9 +24,9 @@ from .commons_metadata import read_metadata
 from .dependencies import Dependencies, collect, show
 from .migrate import current_layout
 from .protocol import validate_session_id
-from .services import Offer, check_offer
+from .services import BINDINGS_FILE, Offer, check_offer
 from .views import VIEW_KEY, ViewFS, parse_view
-from .workspace.config import Mount, normalize_root
+from .workspace.config import Mount, _MountPolicy, normalize_root
 
 if TYPE_CHECKING:
     from .store import Store
@@ -326,6 +326,22 @@ vendor/ and ws-libs.toml are read-only. To customize behavior, wrap the installe
         self._holds = ExitStack()
         self._closed = False
         self._fs = _CommonsFS(self)
+        library = "ws-lib and read-only. Use ws-lib update or keep custom code outside vendor/."
+        self._policy = _MountPolicy(
+            import_roots=("shared", "vendor"),
+            protected={
+                "vendor": library,
+                "ws-libs.toml": library,
+                BINDINGS_FILE: "ws-service and read-only. Use ws-service use or ws-service remove.",
+            },
+            fresh=self._fresh_mounts,
+            refresh=self._refresh,
+        )
+
+    def _fresh_mounts(self, stack: ExitStack) -> dict[str, Mount]:
+        view = self.fresh()
+        stack.callback(view.close)
+        return view.mounts
 
     def fresh(self) -> Commons:
         """An independent capture with the same host-supplied visibility rule."""
@@ -373,16 +389,20 @@ vendor/ and ws-libs.toml are read-only. To customize behavior, wrap the installe
         eligible = {validate_session_id(s) for s in sessions}
         return {"contributions": eligible, "consumers": eligible - {self._viewer}}
 
+    def _refresh(self, ws: Workspace) -> None:
+        # Ordinary forks borrow the parent's capture. Only the owner moves it.
+        if ws.frozen or ws.store is not self._store or ws.session != self._viewer:
+            return
+        with self._lock:
+            if self._captured_listings is not None:
+                self._release()
+
     def _opening(self, ws: Workspace) -> dict[str, tuple[str, str]]:
         from .wslib import _pins, notices
 
-        # Start a new capture at each turn boundary.
+        if self._closed:
+            raise ValueError("Closed commons view")
         # Keep the general mount lazy. The preflight only needs pinned sources.
-        with self._lock:
-            if self._closed:
-                raise ValueError("Closed commons view")
-            if self._captured_listings is not None:
-                self._release()
         try:
             raw = (ws._view_fs or ws.provider.fs).read(
                 posixpath.join(ws.root, "ws-libs.toml")
@@ -489,7 +509,7 @@ vendor/ and ws-libs.toml are read-only. To customize behavior, wrap the installe
 
     @property
     def mounts(self) -> dict[str, Mount]:
-        return {"/commons": Mount(fs=self._fs, readonly=True)}
+        return {"/commons": Mount(fs=self._fs, readonly=True, _policy=self._policy)}
 
     def register(self, ws: Workspace) -> None:
         """Share the mount's capture for discovery. Resolve consumers on demand."""
@@ -501,6 +521,7 @@ vendor/ and ws-libs.toml are read-only. To customize behavior, wrap the installe
         if (
             mount is None
             or mount.fs is not self._fs
+            or mount._policy is not self._policy
             or any(p.startswith("/commons/") for p in ws._mount_points())
         ):
             raise ValueError("Open the workspace with this view's /commons mount")

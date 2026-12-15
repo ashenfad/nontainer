@@ -293,3 +293,61 @@ def test_deleted_head_before_hold_is_absent(tmp_path):
             with reader.lookup(sources, heads=heads) as found:
                 assert not found
             assert not holds(store)
+
+
+def test_two_collections_refresh_without_displacing_notices(store):
+    from nontainer.workspace.config import _combine_mounts, _MountPolicy
+
+    def update(text):
+        with store.open("author") as ws:
+            ws.files.write("shared/kit/ABOUT.md", "Kit")
+            ws.files.write("shared/kit/__init__.py", "")
+            ws.files.write("shared/kit/notes", text)
+            ws.files.write("shared-skills/count/SKILL.md", "Count")
+            ws.files.write("shared-skills/count/example", text)
+
+    update("first")
+    with (
+        closing(Commons(store, viewer="home", sessions=["author"])) as commons,
+        closing(
+            Collection(
+                store,
+                viewer="home",
+                sessions=["author"],
+                root="shared-skills",
+                marker="SKILL.md",
+                describe=about,
+            )
+        ) as skills,
+    ):
+        refreshes = []
+
+        def refresh(ws):
+            refreshes.append(ws.session)
+            skills.refresh()
+
+        mounts = _combine_mounts(
+            commons.mounts,
+            {"/procedures": Mount(fs=skills.fs, _policy=_MountPolicy(refresh=refresh))},
+        )
+        with store.open("home", mounts=mounts) as ws:
+            commons.register(ws)
+            assert ws.terminal("ws-lib install kit")
+            assert ws.terminal("ws-watch add /commons/kit/notes")
+            assert ws.terminal("cat /procedures/count/example").stdout == "first"
+            with ws.turn(inbox=ws.inbox()) as turn:
+                assert "first" in turn.opening(woken=False)
+            update("second")
+            with ws.turn(inbox=ws.inbox()) as turn:
+                notes = turn.opening(woken=False)
+                assert "event from ws-lib" in notes and "event from ws-watch" in notes
+                assert "second" in notes
+                assert ws.terminal("cat /commons/kit/notes").stdout == "second"
+                assert ws.terminal("cat /procedures/count/example").stdout == "second"
+                assert ws.run_python(
+                    "assert open('/procedures/count/example').read() == 'second'"
+                )
+                assert not ws.terminal("echo changed > /procedures/count/example")
+                assert not ws.terminal("echo changed > vendor/kit/notes")
+                assert ws.terminal("mkdir skills && echo local > skills/example")
+            assert refreshes == ["home", "home"]

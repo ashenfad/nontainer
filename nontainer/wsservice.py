@@ -154,7 +154,7 @@ def _consumers(view: Commons, args: list[str]) -> tuple[str, bool]:
 def _save(
     ws: Workspace, fs: Any, path: str, bindings: dict[str, ServiceBinding]
 ) -> None:
-    token = _installing.set(ws._managed_fs)
+    token = _installing.set(ws._managed_fs["/commons"])
     try:
         if bindings:
             fs.write_many({path: encode_bindings(bindings)})
