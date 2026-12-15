@@ -13,6 +13,7 @@ from secrets import token_hex
 from threading import Event
 from typing import Any
 
+from kvgit import UnknownCommitError
 from termish import CommandResult
 
 from ..answers import render_answer
@@ -254,7 +255,13 @@ def directory_reader(home: Workspace, peers: SessionDirectory) -> Callable[[Any]
             if head is None:
                 continue
             # One committed index. Never open the peer or read its run bodies.
-            index = read_index(repo.snapshot(commit=head))
+            try:
+                index = read_index(repo.snapshot(commit=head))
+            except UnknownCommitError:
+                # Deletion and GC may race the branch lookup.
+                continue
+            if repo.branches.get(peer.session) is None:
+                continue
             activity = None
             if index and index.runs:
                 ids = _json((index.harness, index.runs)).encode()
