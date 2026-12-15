@@ -13,7 +13,12 @@ from time import monotonic, time
 from termish import CommandResult
 
 from ..environments import draft_workspace, linked_runtime
-from ..schedule_specs import format_duration, parse_duration, parse_interval
+from ..schedule_specs import (
+    format_duration,
+    parse_duration,
+    parse_interval,
+    schedule_path,
+)
 from ..store import Store
 from ..workspace import Profile, PythonConfig, Workspace
 from .dispatch import AppRuntime, AppsConfig, app_runtime
@@ -24,7 +29,7 @@ usage: ws-app-cron list
        ws-app-cron next ID [-n N]
        ws-app-cron test ID --next
        ws-app-cron test ID DUE
-       ws-app-cron simulate [ID] --for DURATION [--from ISO_TIME]
+       ws-app-cron simulate [ID] --for DURATION [--from ISO_TIME]{status}
 
 Draft: app/api/_cron.py (test environment: {env}). Preview has no running clock.
 Choose one timing field:
@@ -362,11 +367,17 @@ def register_schedule_test(
     *,
     min_interval: int = 60,
     test_min_interval: int | None = None,
+    live_status: Callable[[Workspace, str], dict] | None = None,
 ) -> None:
     """Install ws-app-cron after enable_apps. The host supplies a factory
     (frozen test draft, discovering) returning the grants and budgets for
     that phase. Use the draft's selected test resources for both phases.
     No command is installed without a test environment or local commands.
+
+    live_status(caller, id) optionally returns a read-only JSON object.
+    Bind authorization to home in the host closure. The caller can be
+    home's temporary tool workspace, so it sees same-call draft edits.
+    A separate session fork gets only the draft commands.
     """
 
     policy = _Policy(
@@ -385,7 +396,20 @@ def register_schedule_test(
         if runtime is None or not (env := runtime.config.test_environment):
             return
 
+        # Use the same owner binding as ws-cron. Ordinary forks do not
+        # have the originating session's scratch-call marker.
+        own_call = (
+            home.store is not None
+            and ws.store is home.store
+            and getattr(ws, "_schedule_home", None) == home.session
+        )
+        status = live_status if ws is home or own_call else None
         help_text = _HELP.format(
+            status=(
+                "\n       ws-app-cron status ID\n\nRead this workspace's published schedule as JSON. No draft execution or live changes."
+                if status is not None
+                else ""
+            ),
             env=env,
             live=format_duration(policy.live),
             test=format_duration(policy.test),
@@ -395,6 +419,28 @@ def register_schedule_test(
             args = list(ctx.args)
             if args in (["-h"], ["--help"]):
                 ctx.stdout.write(help_text)
+                return
+            if args[:1] == ["status"] and status is not None:
+                if len(args) != 2:
+                    return CommandResult(
+                        exit_code=2, stderr="usage: ws-app-cron status ID\n"
+                    )
+                try:
+                    schedule_path(args[1])
+                except ValueError as exc:
+                    return CommandResult(exit_code=2, stderr=f"{exc}\n")
+                try:
+                    result = status(ws, args[1])
+                    if not isinstance(result, dict):
+                        raise TypeError
+                    output = json.dumps(result, allow_nan=False)
+                except Exception:
+                    # A host exception can contain publication credentials.
+                    return CommandResult(
+                        exit_code=1,
+                        stderr="Live schedule status unavailable. Try again.\n",
+                    )
+                ctx.stdout.write(output + "\n")
                 return
             try:
                 request = _arguments(args)
