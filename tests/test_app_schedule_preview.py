@@ -151,3 +151,76 @@ def test_interval_preview_and_explicit_test(draft):
         "04:00:00+00:00"
         in ws.terminal("ws-app-cron test poll 2025-02-01T04:00Z").stdout
     )
+
+
+def test_simulate_calendar_interval_and_one_shot_share_history(draft):
+    ws, phases = draft
+    write_jobs(
+        ws,
+        [
+            dict(id="poll", every="7m", route="_job"),
+            dict(id="wall", cron="*/5 * * * *", route="_job"),
+            dict(id="once", at="2026-01-01T00:10:00Z", route="_job"),
+        ],
+    )
+    command = "ws-app-cron simulate --from 2026-01-01T01:03+01:00 --for 14m"
+    report = ws.terminal(command)
+    assert report, report
+    rows = report.stdout.splitlines()
+    assert [line.split()[:2] for line in rows[1:-1]] == [
+        ["2026-01-01T00:05:00Z", "wall"],
+        ["2026-01-01T00:10:00Z", "once"],
+        ["2026-01-01T00:10:00Z", "poll"],
+        ["2026-01-01T00:10:00Z", "wall"],
+        ["2026-01-01T00:15:00Z", "wall"],
+        ["2026-01-01T00:17:00Z", "poll"],
+    ]
+    assert rows[-1] == "6 succeeded, 0 missed"
+    assert len(phases) == 2 and phases[0][0] == phases[1][0]
+    assert ws.terminal(command).stdout == report.stdout
+    assert (
+        "2 succeeded"
+        in ws.terminal(command.replace("simulate", "simulate poll")).stdout
+    )
+
+
+def test_simulate_limits_and_missed_one_shot(draft, monkeypatch):
+    ws, phases = draft
+    for args in (
+        "",
+        "--for 0s",
+        "--for 367d",
+        "--from 2026-01-01 --for 1m",
+        "--for 1s --for 2s",
+        "--for 2m --oops 1m",
+    ):
+        assert ws.terminal("ws-app-cron simulate " + args).exit_code == 2
+    assert not phases
+    write_jobs(ws, ROWS)
+    assert (
+        "0 succeeded, 1 missed"
+        in ws.terminal("ws-app-cron simulate past --for 1s").stdout
+    )
+    assert not ws.terminal("ws-app-cron simulate missing --for 10s")
+    monkeypatch.setattr("nontainer.apps.simulation._MAX_DECISIONS", 1)
+    result = ws.terminal("ws-app-cron simulate --for 3h")
+    assert not result and "stopped after 1" in result.stderr
+    monkeypatch.setattr("nontainer.apps.simulation._MAX_SECONDS", 0)
+    assert "time budget" in ws.terminal("ws-app-cron simulate --for 1h").stderr
+
+
+def test_simulated_failure_identifies_slot_and_stops(draft):
+    ws, _ = draft
+    write_jobs(ws, [dict(id="fail", every="1m", route="_job")])
+    ws.files.write("app/api/_job.py", "def post(req): raise HttpError(409, 'conflict')")
+    result = ws.terminal("ws-app-cron simulate --for 5m")
+    assert not result and "2026-01-01T00:01:00Z fail" in result.stderr
+    assert "409" in result.stderr and "conflict" in result.stderr
+
+
+def test_short_report_keeps_totals(draft):
+    ws, _ = draft
+    write_jobs(ws, [dict(id="meter", every="1m", route="_job")])
+    result = ws.terminal("ws-app-cron simulate meter --for 22m")
+    assert result and "22 succeeded" in result.stdout
+    assert "omitted" in result.stdout and result.stdout.count("POST _job") == 20

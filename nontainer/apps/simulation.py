@@ -8,12 +8,12 @@ from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from time import time
+from time import monotonic, time
 
 from termish import CommandResult
 
 from ..environments import draft_workspace, linked_runtime
-from ..schedule_specs import format_duration, parse_interval
+from ..schedule_specs import format_duration, parse_duration, parse_interval
 from ..store import Store
 from ..workspace import Profile, PythonConfig, Workspace
 from .dispatch import AppRuntime, AppsConfig, app_runtime
@@ -24,6 +24,7 @@ usage: ws-app-cron list
        ws-app-cron next ID [-n N]
        ws-app-cron test ID --next
        ws-app-cron test ID DUE
+       ws-app-cron simulate [ID] --for DURATION [--from ISO_TIME]
 
 Draft: app/api/_cron.py (test environment: {env}). Preview has no running clock.
 Choose one timing field:
@@ -36,7 +37,9 @@ list validates and prints JSON. next shows future nominal UTC times (default
 test dispatches one POST immediately. Use --next or an exact ISO timestamp
 with offset, e.g. 2030-01-02T02:00:00Z. This sets req.cron.due without
 changing wall time. Each command starts with fresh schedule history.
-Only test resource writes persist.
+simulate advances scheduler time without sleeping. Default: all jobs, starting
+now. Example: simulate --from 2030-01-02T00:00Z --for 35s. Up to 366d and
+100 decisions, with a 30s budget between calls. Only test resource writes persist.
 """
 
 
@@ -45,9 +48,43 @@ class _Request:
     name: str | None = None
     preview_count: int | None = None
     due: datetime | None = None
+    duration: int | None = None
+    start: float | None = None
+
+
+def _window(args):
+    name = args.pop(0) if args and not args[0].startswith("--") else None
+    flags = args[::2]
+    if (
+        len(args) not in (2, 4)
+        or "--for" not in flags
+        or len(set(flags)) != len(flags)
+        or set(flags) - {"--from", "--for"}
+    ):
+        raise ValueError("expected simulate [ID] --for DURATION [--from ISO_TIME]")
+    options = dict(zip(flags, args[1::2]))
+    duration = parse_duration(options["--for"])
+    if not 1 <= duration <= 366 * 86400:
+        raise ValueError("--for needs a duration from 1s to 366d")
+    start = None
+    if "--from" in options:
+        try:
+            instant = datetime.fromisoformat(options["--from"])
+            if instant.utcoffset() is None:
+                raise ValueError
+            start = instant.timestamp()
+            _iso(start)
+            _iso(start + duration)
+        except (ValueError, OverflowError, OSError):
+            raise ValueError(
+                "--from needs an ISO timestamp with offset and a representable end"
+            ) from None
+    return _Request(name=name, duration=duration, start=start)
 
 
 def _arguments(args: list[str]) -> _Request:
+    if args[:1] == ["simulate"]:
+        return _window(args[1:])
     if args == ["list"]:
         return _Request()
     if args[:1] == ["next"]:
@@ -120,11 +157,123 @@ def _preview(spec, start, count, env, stdout):
         cursor = slot
 
 
+_MAX_DECISIONS = 100
+_MAX_SECONDS = 30
+
+
+def _simulate(registry, version, reader, worker, request, env, policy, stdout):
+    """Advance a single draft deterministically, sharing test resources.
+
+    One admission at a time, ordered by due time and ID. Discover again
+    after each POST so a job can move or remove another job at the same
+    instant. No background workers, live registry or real-time waiting.
+    """
+    now = request.start if request.start is not None else round(time(), 6)
+    end = now + request.duration
+    deadline = monotonic() + _MAX_SECONDS
+    view = registry.bind("simulation", version, now=now)
+    stdout.write(
+        f"Draft ({env}) {_iso(now)} to {_iso(end)} · {request.name or 'all jobs'}\n"
+    )
+    succeeded = missed = 0
+    warned = False
+    # Two reads per decision (plan, then recheck at due), plus a final
+    # read. A moving target must not consume unlimited discovery calls.
+    for attempt in range(2 * _MAX_DECISIONS + 3):
+        if monotonic() >= deadline:
+            raise _PostFailure(
+                "simulation stopped at time budget. Inspect partial test writes."
+            )
+        entries = reader.discover_schedules(max_entries=registry.max_entries)
+        view = registry.reconcile(
+            view, entries, validate_route=worker.validate_scheduled_route, now=now
+        )
+        _validate_view(view, request.name)
+        if (
+            attempt == 0
+            and request.name is not None
+            and request.name not in view.schedules
+        ):
+            raise ValueError(f"no schedule named {request.name!r}")
+        selected = [
+            spec for spec in view.schedules.values() if request.name in (None, spec.id)
+        ]
+        if not warned and any(
+            s.every is not None and s.every < policy.live for s in selected
+        ):
+            stdout.write(
+                f"Includes intervals for test only. Live minimum is {format_duration(policy.live)}.\n"
+            )
+            warned = True
+        candidates = view.candidates(now)
+        ready = [(candidates[s.id], s.id) for s in selected if s.id in candidates]
+        if not ready:
+            future = [
+                t for s in selected if (t := s.next_after(now)) is not None and t <= end
+            ]
+            if not future:
+                break
+            now = min(future)
+            continue
+        if monotonic() >= deadline:
+            raise _PostFailure(
+                "simulation stopped at time budget. Inspect partial test writes."
+            )
+        if succeeded + missed >= _MAX_DECISIONS:
+            raise _PostFailure(
+                f"simulation stopped after {succeeded + missed} decisions. Shorten --for or select an ID. Test writes persist."
+            )
+        nominal, name = min(ready)
+        run = registry.admit(view, name, nominal, now=now)
+        if run is None:
+            # No competing claims or running jobs in this private registry.
+            missed += 1
+            outcome = "missed"
+        else:
+            try:
+                response = _dispatch(worker, run, env)
+            except _PostFailure as exc:
+                registry.finish(run, "failed", now=now, error=str(exc)[:1000])
+                raise _PostFailure(
+                    f"{_iso(nominal)} {name[:120]} failed after {succeeded} successful POSTs: {str(exc)[:1000]}"
+                ) from exc
+            registry.finish(run, "ok", now=now)
+            succeeded += 1
+            outcome = f"POST {run.route[:80]} {response.status}"
+        if succeeded + missed <= 20:
+            stdout.write(f"{_iso(nominal)} {name[:80]} {outcome}\n")
+        elif succeeded + missed == 21:
+            stdout.write("Further rows omitted. Totals include all decisions.\n")
+        view = registry.snapshot("simulation")
+    else:
+        raise _PostFailure(
+            "simulation discovery limit reached. Check for a moving due time."
+        )
+    stdout.write(f"{succeeded} succeeded, {missed} missed\n")
+
+
+def _validate_view(view, name):
+    if view.discovery_error:
+        raise ValueError(view.discovery_error)
+    if (view.errors or view.ignored) and name not in view.schedules:
+        errors = [f"{key}: {error}" for key, error in view.errors.items()]
+        errors.extend(f"index {i}: {error}" for i, error in view.ignored.items())
+        raise ValueError("\n".join(errors))
+
+
 def _check(draft, factory, store, stdout, log_sink, request, env, policy):
     name, due = request.name, request.due
     if not draft.files.exists("app/api/_cron.py"):
         raise ValueError("missing app/api/_cron.py")
     registry = AppScheduleRegistry(store, min_interval=policy.test)
+    if request.duration is not None:
+        with (
+            _phase(draft, factory, True, log_sink) as reader,
+            _phase(draft, factory, False, log_sink) as worker,
+        ):
+            return _simulate(
+                registry, draft.head, reader, worker, request, env, policy, stdout
+            )
     # Activate before the requested instant so even the first recurring
     # occurrence qualifies. Admission verifies the cadence or one-shot.
     start = due.timestamp() - 1 if due else round(time(), 6)
@@ -150,14 +299,9 @@ def _check(draft, factory, store, stdout, log_sink, request, env, policy):
         view = registry.reconcile(
             view, entries, validate_route=reader.validate_scheduled_route, now=start
         )
-    if view.discovery_error:
-        raise ValueError(view.discovery_error)
     if name is None:
         stdout.write(json.dumps(entries, indent=2) + "\n")
-    if (view.errors or view.ignored) and name not in view.schedules:
-        errors = [f"{key}: {error}" for key, error in view.errors.items()]
-        errors.extend(f"index {i}: {error}" for i, error in view.ignored.items())
-        raise ValueError("\n".join(errors))
+    _validate_view(view, name)
     if name is None:
         return
     if name not in view.schedules:
@@ -188,17 +332,27 @@ def _check(draft, factory, store, stdout, log_sink, request, env, policy):
         )
         hint = f"; try {_iso(suggestion)}" if suggestion is not None else ""
         raise ValueError(f"{name!r} is not due at {due.isoformat()}{hint}")
+    with _phase(draft, factory, False, log_sink) as worker:
+        response = _dispatch(worker, run, env)
+    stdout.write(f"POST {run.route} ({env}) {response.status} {response.text}\n")
+
+
+def _dispatch(worker, run, env):
     try:
-        with _phase(draft, factory, False, log_sink) as worker:
-            response = worker.dispatch_scheduled(
-                run.route, id=name, due=due, fire=run.fire, body=run.body
-            )
+        response = worker.dispatch_scheduled(
+            run.route,
+            id=run.id,
+            due=datetime.fromtimestamp(run.due, UTC),
+            fire=run.fire,
+            body=run.body,
+        )
     except Exception as exc:
         raise _PostFailure(f"POST {run.route} ({env}) failed: {exc}") from exc
-    report = f"POST {run.route} ({env}) {response.status} {response.text}\n"
     if not 200 <= response.status < 300:
-        raise _PostFailure(report.rstrip())
-    stdout.write(report)
+        raise _PostFailure(
+            f"POST {run.route} ({env}) {response.status} {response.text}".rstrip()
+        )
+    return response
 
 
 def register_schedule_test(
@@ -248,6 +402,15 @@ def register_schedule_test(
                     exit_code=2, stderr=str(exc) + "\n" if exc.args else help_text
                 )
             diagnostics = []
+
+            def log_sink(message):
+                if request.duration is None:
+                    diagnostics.append(message)
+                else:
+                    # Keep only the latest bounded diagnostics during a long run.
+                    diagnostics.append(message[:2000])
+                    del diagnostics[:-3]
+
             try:
                 with (
                     draft_workspace(ws, env, readonly=True) as draft,
@@ -258,7 +421,7 @@ def register_schedule_test(
                         factory,
                         store,
                         ctx.stdout,
-                        diagnostics.append,
+                        log_sink,
                         request,
                         env,
                         policy,
@@ -268,6 +431,8 @@ def register_schedule_test(
                 failure = str(exc)
             except Exception as exc:
                 failure = f"discovery ({env}): {exc}"
+            if request.duration is not None:
+                failure = failure[:2000]
             # Frozen runtimes redact HTTP 500s. Give the author the actual
             # traceback from this simulation, never a live request log.
             return CommandResult(
