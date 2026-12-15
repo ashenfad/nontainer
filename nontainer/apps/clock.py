@@ -10,7 +10,7 @@ from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from concurrent.futures import wait as wait_all
 from contextlib import closing
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from functools import partial
 from threading import Event, Lock
@@ -61,6 +61,19 @@ class AppScheduleDeferral:
 
     due: float
     reason: Literal["rate_limit", "reserved_worker", "capacity", "admission_limit"]
+    since: float
+
+
+@dataclass(frozen=True)
+class AppDiscoveryStats:
+    """One clock watch, with elapsed times in seconds and Unix retry time."""
+
+    reads: int = 0
+    failures: int = 0
+    retries: int = 0
+    consecutive_failures: int = 0
+    last_duration: float | None = None
+    retry_at: float | None = None
 
 
 def _metered(spec):
@@ -119,6 +132,25 @@ class _Target:
         default_factory=lambda: (-1, {})
     )
     order: dict[str, None] = field(default_factory=dict)
+    discovery: AppDiscoveryStats = field(default_factory=AppDiscoveryStats)
+
+    def read(self):
+        # Measure the call itself, excluding executor queueing and time
+        # spent waiting for other deployments to have their turns.
+        start = time.perf_counter()
+        try:
+            return self.discover()
+        finally:
+            self.discovery = replace(
+                self.discovery,
+                reads=self.discovery.reads + 1,
+                retries=self.discovery.retries + int(bool(self.failures)),
+                last_duration=time.perf_counter() - start,
+            )
+
+    def since(self, name, due, now):
+        previous = self.waits[1].get(name)
+        return min(previous.since, now) if previous and previous.due == due else now
 
 
 @dataclass
@@ -136,6 +168,7 @@ class _Job:
     runtime: AppRuntime | None
     resumed: float | None
     metered: bool = False
+    duration: float | None = None
     cancelled: Event = field(default_factory=Event)
     # A Future can report done before its completion callback has run.
     settled: Future[None] = field(default_factory=Future)
@@ -314,6 +347,11 @@ class AppScheduleClock:
             with self._hint_lock:
                 self._hints.pop(deployment, None)
 
+    def discovery_stats(self, deployment: str) -> AppDiscoveryStats | None:
+        """Get a nonblocking snapshot of the current watch, if any."""
+        target = self._targets.get(deployment)
+        return target.discovery if target else None
+
     def deferred(self, view: AppScheduleSnapshot) -> dict[str, AppScheduleDeferral]:
         """Local reasons for waiting, scoped to the current registry snapshot.
 
@@ -390,7 +428,9 @@ class AppScheduleClock:
                 for name in batch.names:
                     if name not in batch.view.running:
                         batch.waits[name] = AppScheduleDeferral(
-                            batch.candidates[name], "admission_limit"
+                            batch.candidates[name],
+                            "admission_limit",
+                            batch.target.since(name, batch.candidates[name], clock()),
                         )
                 batch.target.waits = (batch.view.generation, batch.waits)
             return started
@@ -404,6 +444,7 @@ class AppScheduleClock:
             due = batch.candidates[name]
             available = len(self._running) < self._limit
             instant = clock()
+            since = batch.target.since(name, due, instant)
             metered = self._bucket is not None and _metered(view.schedules[name])
             # Misses and overlaps are decisions, never starts. Keep recording
             # them even with an empty bucket or a reserved worker.
@@ -423,13 +464,18 @@ class AppScheduleClock:
                         reason = "reserved_worker"
                 if reason:
                     if name not in view.running:
-                        batch.waits[name] = AppScheduleDeferral(due, reason)
+                        batch.waits[name] = AppScheduleDeferral(due, reason, since)
                         continue
                     # A running job may settle between snapshot and admission.
                     # The atomic check can record an overlap but must not start.
                     available = False
             run = self.registry.admit(
-                view, name, due, now=instant, allow_start=available
+                view,
+                name,
+                due,
+                now=instant,
+                allow_start=available,
+                waited=instant - since,
             )
             # Rotate every attempted decision, including overlaps and misses.
             # A deferred runnable ID above keeps its place.
@@ -491,6 +537,8 @@ class AppScheduleClock:
                 continue
             if target.failures and now < target.refresh_at and view.discovery_error:
                 continue
+            if target.waits[0] != view.generation:
+                target.waits = (view.generation, {})
             prior = view.candidates(now)
             if not (
                 target.hint._refresh_requested.is_set()
@@ -506,7 +554,9 @@ class AppScheduleClock:
                     target.waits = (
                         view.generation,
                         {
-                            name: AppScheduleDeferral(due, "capacity")
+                            name: AppScheduleDeferral(
+                                due, "capacity", target.since(name, due, now)
+                            )
                             for name, due in prior.items()
                         },
                     )
@@ -535,13 +585,13 @@ class AppScheduleClock:
     def _reads(self, selected, free):
         if self._read_pool is None:
             for view, target, prior in selected:
-                yield view, target, prior, target.discover
+                yield view, target, prior, target.read
             return
         reads = {}
         try:
             for view, target, prior in selected:
                 target.hint._refresh_requested.clear()
-                future = self._read_pool.submit(target.discover)
+                future = self._read_pool.submit(target.read)
                 reads[future] = (view, target, prior)
             # Never let a fast reader win the last worker by racing a peer.
             # With a slot for everyone a slow read needn't delay healthy jobs.
@@ -577,8 +627,17 @@ class AppScheduleClock:
             target.refresh_at = clock() + min(
                 self.refresh, 60, 2 ** (target.failures - 1)
             )
+            target.discovery = replace(
+                target.discovery,
+                failures=target.discovery.failures + 1,
+                consecutive_failures=target.discovery.consecutive_failures + 1,
+                retry_at=target.refresh_at,
+            )
             return None
         target.failures = 0
+        target.discovery = replace(
+            target.discovery, consecutive_failures=0, retry_at=None
+        )
         target.refresh_at = clock() + self.refresh
 
         # Keep only ID order across ticks. Recompute eligibility and the
@@ -641,6 +700,7 @@ class AppScheduleClock:
         if not self._current(job):
             return AppScheduleResult("cancelled")
         run = job.run
+        start = time.perf_counter()
         try:
             response = job.runtime.dispatch_scheduled(
                 run.route,
@@ -654,6 +714,9 @@ class AppScheduleClock:
             return AppScheduleResult("failed", f"HTTP {response.status}")
         except Exception as exc:
             return AppScheduleResult("failed", str(exc)[:1000])
+
+        finally:
+            job.duration = time.perf_counter() - start
 
     def _complete(self, job, clock, future):
         # May run inline under the clock lock or on a worker. Only the
@@ -691,6 +754,7 @@ class AppScheduleClock:
             result.state,
             now=clock(),
             error=None if result.error is None else result.error[:1000],
+            duration=job.duration,
         )
 
     def _request_cancel(self, future, job):

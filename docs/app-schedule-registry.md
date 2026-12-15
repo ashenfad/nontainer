@@ -140,3 +140,21 @@ document that earlier SDKs cannot read. Rolling an app back to an older
 publication is safe on the new SDK. To downgrade the SDK, restore a
 compatible backup offline and reconcile any effects since that backup
 before enabling jobs again. Deleting registry state loses deduplication.
+
+## Inspecting schedule health
+
+`view.stats[id]` gives an `AppScheduleStats` summary even after another
+job fills the shared history. Counts start with the first decision
+recorded by this SDK. A removal drops the summary on reconciliation.
+Claims follow independent retention rules. `view.claim_bytes` measures the
+encoded claims map alone, excluding database overhead.
+
+`last` is the latest decision. `runs` counts settled admissions, including
+cancelled and unknown outcomes. Misses and overlaps have separate counts.
+`consecutive_failures` counts failed runs since the last success. Skipped
+interval slots contribute to `coalesced`. An overrun takes longer than
+the interval at admission. `last_lag`, `last_wait` and `last_duration`
+are seconds for the last settled admission. Lag starts at nominal due time.
+Wait counts observed deferral of that occurrence. Duration measures local
+dispatch or, for a host executor, admission through settlement. Independent
+clocks may supply `waited=` on admission and `duration=` on settlement.
