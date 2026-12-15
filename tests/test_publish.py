@@ -820,8 +820,9 @@ def test_a_bad_publication_name_is_refused(tmp_path):
     for bad in ("with/slash", "", ".dotted", "per%cent"):
         with pytest.raises(ValueError, match="publication name"):
             store.publish(ws, bad)
-    with pytest.raises(ValueError, match="version name"):
-        store.publish(ws, "scoreboard", version="a/b")
+    for version in ("a/b", ".dotted"):
+        with pytest.raises(ValueError, match="version name"):
+            store.publish(ws, "scoreboard", version=version)
     ws.close()
 
 

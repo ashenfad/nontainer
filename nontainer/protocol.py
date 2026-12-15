@@ -54,8 +54,9 @@ if TYPE_CHECKING:
     from .workspace import PythonConfig, PythonResult, TerminalResult
 
 # Session ids become branch names / storage paths / db filenames.
-# Same rule as agex's Local host: no leading dot, no separators.
-SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9_.-]*$")
+# A single dot can prefix an ordinary ID. Never allow path components
+# "." or "..", separators, or a final newline (even with re.match).
+SESSION_ID_RE = re.compile(r"^\.?[A-Za-z0-9_-][A-Za-z0-9_.-]*\Z")
 
 
 #: A commit id typed SHORT: hex, at least seven characters, and less
@@ -169,7 +170,7 @@ def validate_session_id(session: str) -> str:
     if not isinstance(session, str) or not SESSION_ID_RE.match(session):
         raise SessionIdError(
             f"Invalid session id {session!r}: must match "
-            f"{SESSION_ID_RE.pattern} (no leading dot, no path separators)"
+            f"{SESSION_ID_RE.pattern} (one optional leading dot, no path separators)"
         )
     return session
 

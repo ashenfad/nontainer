@@ -134,7 +134,7 @@ def test_two_callers_racing_for_one_name_get_one_session(store, tmp_path):
 
 def test_a_name_that_is_not_a_session_id_is_refused(store):
     ref = _source(store)
-    for name in ("@store/mine", "a/b", ".hidden"):
+    for name in ("@store/mine", "a/b", "..hidden"):
         with pytest.raises(SessionIdError):
             store.scratch(ref, name)
     assert store.sessions() == ["source"]

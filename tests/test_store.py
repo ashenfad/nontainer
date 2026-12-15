@@ -39,6 +39,23 @@ def test_ref_rejects_what_is_not_a_ref(bad):
         Ref.parse(bad)
 
 
+def test_dot_session_is_an_ordinary_branch(tmp_path):
+    from nontainer.wsgit import register_wsgit
+
+    with Store(tmp_path) as store:
+        with store.open(".memory") as owner:
+            owner.files.write("note.md", "hello")
+            owner.commit()
+        with store.open("reader") as reader:
+            register_wsgit(reader)
+            assert ".memory" in reader.terminal("ws-git branch").stdout.split()
+            result = reader.terminal("ws-git show .memory:note.md")
+            assert result.stdout.strip() == "hello", result.stderr
+        assert ".memory" in store.sessions()
+        store.delete(".memory", min_age=0)
+        assert store.sessions() == ["reader"]
+
+
 # -- the sugar ---------------------------------------------------------------
 
 
