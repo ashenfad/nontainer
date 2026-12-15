@@ -19,7 +19,13 @@ Usage::
 """
 
 from .browser import configure_browser, shutdown_browser
-from .clock import AppScheduleClock, AppScheduleRejected, AppScheduleResult
+from .clock import (
+    AppScheduleBudget,
+    AppScheduleClock,
+    AppScheduleDeferral,
+    AppScheduleRejected,
+    AppScheduleResult,
+)
 from .contract import (
     Cron,
     HttpError,
@@ -71,7 +77,9 @@ def __getattr__(name):
 
 __all__ = [
     "AppRuntime",
+    "AppScheduleBudget",
     "AppScheduleClock",
+    "AppScheduleDeferral",
     "AppScheduleRegistry",
     "AppScheduleRejected",
     "AppScheduleResult",

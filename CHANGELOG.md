@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- Opt into a shared start budget for one-shots and sub-minute intervals on an app clock. Inspect deferred IDs and optionally cap fast interval definitions per deployment.
+
 - Give published deployments and schedule IDs fair turns. Bound discovery and admission attempts per tick, back off failed reads and optionally discover independent deployments in parallel.
 
 - Compact regular app schedule claims while preserving exact membership. Snapshot claims are read-only sequences. Upgrade all registry clients together before writing the new format.
