@@ -1,6 +1,7 @@
 """Watched text is opening context, never a trigger or a tool result."""
 
 import asyncio
+import shlex
 import tomllib
 from contextlib import closing, contextmanager
 
@@ -226,6 +227,13 @@ def test_no_polling_no_catalog_read_and_malformed_config_is_inert(monkeypatch):
         assert not opening(ws)
         for bad in [
             "bad",
+            'paths = ["a", "a"]',
+            "paths = [1]",
+            'paths = ["a"]\n[ids]\nb = "unknown"',
+            'paths = ["a"]\n[ids]\na = 2',
+            'paths = ["a"]\n[modes]\nb = "snapshot"',
+            'paths = ["a"]\n[modes]\na = "diff"\na = "snapshot"',
+            'paths = ["a", "b", "c", "d", "e", "f", "g", "h", "i"]',
             'paths = ["../secret"]',
             'paths = [".memory:shared/guide/../private"]',
             'paths = ["/commons/guide/MEMORY.md"]',
@@ -233,7 +241,7 @@ def test_no_polling_no_catalog_read_and_malformed_config_is_inert(monkeypatch):
             ws.files.write("ws-watch.toml", bad)
             assert not opening(ws)
             assert not ws.terminal("ws-watch ls")
-        publish(store, "watched")
+        publish(store, "watched" * 400)
         unrelated = publish(store, "irrelevant", "unrelated")
         ws.files.write("ws-watch.toml", f'paths = ["{SOURCE}"]')
         assert isinstance(Wake().next(ws.inbox()), Idle)
@@ -250,8 +258,10 @@ def test_no_polling_no_catalog_read_and_malformed_config_is_inert(monkeypatch):
             return original(snapshot, keys)
 
         monkeypatch.setattr(Snapshot, "_raw_many", record)
-        assert "watched" in opening(ws)
-        assert "workspace/shared/guide/MEMORY.md" in reads
+        command = f"ws-watch read {SOURCE}"
+        assert f"[truncated, run: {command}]" in opening(ws)
+        assert ws.terminal(command).stdout == "watched" * 400
+        assert reads.count("workspace/shared/guide/MEMORY.md") == 1
         assert not any("__init__.py" in path for path in reads)
         reads.clear()
         assert not opening(ws)
@@ -279,25 +289,32 @@ def test_change_mode_preserves_receipt_and_removal(mode):
         assert ws.terminal(f"ws-watch rm {SOURCE}")
 
 
-def test_clipped_watch_command_tracks_current_alias_and_visibility():
+@pytest.mark.parametrize("mount", ["cold", "warm", "stale", "renamed"])
+def test_clipped_shared_watch_uses_stable_source(mount):
     peers = [".memory"]
     with Store(memory=True) as store, project(store, lambda: peers) as ws:
-        publish(store, "first")
-        assert ws.terminal(f"ws-watch add --mode snapshot {SOURCE}")
-        assert "first" in opening(ws)
-        publish(store, "other", ".another")
-        peers.append(".another")
         current = "updated\n" * 300
         publish(store, current)
-        text = opening(ws)
-        assert "[truncated, run: cat /commons/guide-1/MEMORY.md]" in text
-        assert ws.terminal("cat /commons/guide-1/MEMORY.md").stdout == current
-        publish(store, "z" * 3000)
+        ws.files.write("ws-watch.toml", f'paths = ["{SOURCE}"]')
+        if mount == "renamed":
+            publish(store, "other", ".another")
+            peers.append(".another")
+            assert ws.terminal("cat /commons/guide/MEMORY.md").stdout == "other"
+        elif mount != "cold":
+            assert ws.terminal("cat /commons/guide/MEMORY.md").stdout == current
+        if mount == "stale":
+            current = "z" * 3000
+            publish(store, current)
+        command = f"ws-watch read {SOURCE}"
         with watch_opening(ws) as notes:
-            assert notes[0].text.endswith(f"[truncated, run: ws-watch read {SOURCE}]")
-        assert ws.terminal(f"ws-watch read {SOURCE}").stdout == "z" * 3000
+            assert len(notes[0].text) == 2048
+            assert notes[0].text.endswith(f"[truncated, run: {command}]")
+        assert ws.terminal(command).stdout == current
         peers.remove(".memory")
-        assert not ws.terminal(f"ws-watch read {SOURCE}")
+        assert not ws.terminal(command)
+        peers.append(".memory")
+        assert ws.terminal(f"ws-watch rm {SOURCE}")
+        assert not ws.terminal(command)
 
 
 def test_mode_config_and_shell_quoting():
@@ -328,3 +345,82 @@ def test_long_quoted_path_fits_in_notice():
             assert len(body) == 2048
             command = body.split("[truncated, run: ")[1][:-1]
             assert ws.terminal(command).stdout == "a" * 3000
+
+
+def test_mixed_declaration_round_trip_and_failed_edit():
+    with Store(memory=True) as store, project(store) as ws:
+        publish(store, "a")
+        ws.files.write("notes/α b", "b")
+        ws.files.write("ws-watch.toml", 'paths = ["notes/α b"]')
+        assert ws.terminal(f"ws-watch add --mode additions {SOURCE}")
+        first = tomllib.loads(ws.files.read("ws-watch.toml").decode())
+        assert first["paths"] == ["notes/α b", SOURCE]
+        assert first["modes"] == {SOURCE: "additions"}
+        assert first["ids"][SOURCE]
+        assert opening(ws).count("Initial contents") == 2
+        assert ws.terminal("ws-watch add --mode snapshot 'notes/α b'")
+        second = tomllib.loads(ws.files.read("ws-watch.toml").decode())
+        assert second["ids"] == first["ids"]
+        assert second["modes"] == {SOURCE: "additions", "notes/α b": "snapshot"}
+        assert not opening(ws)
+        bad = b'paths = ["a", "a"]'
+        ws.files.write("ws-watch.toml", bad)
+        assert not ws.terminal(f"ws-watch add {SOURCE}")
+        assert ws.files.read("ws-watch.toml") == bad
+        assert not opening(ws)
+        ws.files.write("ws-watch.toml", f'paths = ["notes/α b", "{SOURCE}"]')
+        assert opening(ws).count("Initial contents") == 1
+
+
+@pytest.mark.parametrize("mode", ["diff", "snapshot", "additions"])
+@pytest.mark.parametrize("extra", [0, 1])
+def test_preview_bound_includes_recovery_command(mode, extra):
+    with Store(memory=True) as store, store.open("game", root="/home") as ws:
+        register_wswatch(ws)
+        value = "α" * (2048 - len("Initial contents\n") + extra)
+        ws.files.write("a b", value)
+        assert ws.terminal(f"ws-watch add --mode {mode} 'a b'")
+        with watch_opening(ws) as notes:
+            body = notes[0].text
+            assert len(body) == 2048
+            if extra:
+                assert body.endswith("[truncated, run: cat '/home/a b']")
+            else:
+                assert body == "Initial contents\n" + value
+
+
+def test_shared_recovery_quotes_long_filename():
+    with Store(memory=True) as store, project(store) as ws:
+        publish(store, "other")
+        leaf = "/".join(["'" * 155] * 3) + ' "$HOME"; echo bad'
+        source = ".memory:shared/guide/" + leaf
+        with store.open(".memory") as owner:
+            owner.files.write("shared/guide/" + leaf, "long" * 1000)
+        assert ws.terminal("ws-watch add " + shlex.quote(source))
+        with watch_opening(ws) as notes:
+            body = notes[0].text
+            assert len(body) == 2048
+            command = body.split("[truncated, run: ")[1][:-1]
+            assert command.startswith("ws-watch read ")
+            assert ws.terminal(command).stdout == "long" * 1000
+
+
+async def test_edit_during_delivery_and_multiple_opening_consumers():
+    with Store(memory=True) as store, project(store) as ws:
+        publish(store, "shown\n")
+        assert ws.terminal(f"ws-watch add {SOURCE}")
+        with watch_opening(ws) as notes:
+            assert "shown" in notes[0].text
+            with watch_opening(ws) as nested:
+                assert not nested
+                async with ws.turn(inbox=ws.inbox()) as turn:
+                    await asyncio.to_thread(publish, store, "later\n")
+                    assert not await turn.aopening(woken=False)
+                    assert not turn.opening(woken=False)
+        with ws.turn(inbox=ws.inbox()) as turn:
+            assert "-shown\n+later" in turn.opening(woken=False)
+            assert not await turn.aopening(woken=False)
+        assert not opening(ws)
+        store.delete(".memory")
+        assert "unavailable" in opening(ws)
+        assert not opening(ws)

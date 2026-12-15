@@ -41,7 +41,9 @@ ws-watch ls | ws-watch read PATH | ws-watch rm PATH
 Watch a small UTF-8 workspace file or /commons/NAME/file. The next turn
 gets a preview. Later changes show a diff (default), new and replacement
 lines (additions), or current contents (snapshot). Never wakes you.
-ls shows stable paths you can pass to rm, even if a Commons name moved."""
+ls shows stable paths for read and rm, even if a Commons name moved.
+read checks current visibility. Repeat add with a mode to change future
+updates without resetting the preview. Limit: eight files, 64 KiB each."""
 
 
 def _validate(path: str) -> None:
@@ -232,27 +234,11 @@ class Watches:
         _validate(path)
         return path
 
-    def _read_command(self, path: str, text: str) -> str:
-        if ":" not in path:
-            return "cat " + _quote_path(_local(self.ws, path))
-        # A watch follows an owner across alias moves. A mount, however,
-        # can still be pinned to an earlier snapshot in a long-lived session.
-        owner, name, leaf = path.split("/", 2)
-        if self.view and not self.view._closed:
-            try:
-                for alias, row in self.view._contributions.items():
-                    if row.source == f"{owner}/{name}":
-                        if (
-                            leaf in row.files
-                            and _text(row.files.fs, f"{row.files.folder}/{leaf}")
-                            == text
-                        ):
-                            return "cat " + _quote_path(f"/commons/{alias}/{leaf}")
-                        break
-            except (OSError, ValueError, WorkspaceError):
-                # Never lose a valid update to a stale/unreadable mount.
-                pass
-        return "ws-watch read " + _quote_path(path)
+    def _read_command(self, path: str) -> str:
+        # Never consult a potentially stale mount to format a notice.
+        if ":" in path:
+            return "ws-watch read " + _quote_path(path)
+        return "cat " + _quote_path(_local(self.ws, path))
 
     def command(self, ctx: Any) -> CommandResult | None:
         args = list(ctx.args)
@@ -350,8 +336,9 @@ class Watches:
             if repo is None:
                 return {}
             heads = {sid: repo.branches.get(sid) for sid in owners}
-        if self._last and self._last[:2] == (paths, heads):
-            return self._last[2]
+        last = self._last
+        if last and last[:2] == (paths, heads):
+            return last[2]
         sources = {f"{prefix}/{name}" for prefix, name, _ in targets.values()}
         found = {}
         with ExitStack() as holds:
@@ -409,7 +396,7 @@ class Watches:
                         before,
                         text,
                         watch.mode,
-                        command=lambda p=path, t=text: self._read_command(p, t),
+                        command=lambda p=path: self._read_command(p),
                     )
                 notes.append(
                     Note(
@@ -451,7 +438,7 @@ def watch_opening(ws: Workspace) -> Iterator[list[Note]]:
     only a completed turn will record the baseline. Decide to start first.
     """
     watches = getattr(ws, "_watches", None)
-    if watches is None:
+    if watches is None or watches.presented.get() is not None:
         yield []
         return
     update = watches.opening()
