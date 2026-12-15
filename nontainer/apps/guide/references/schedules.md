@@ -3,7 +3,12 @@
 Use `app/api/_cron.py` for a published app's jobs. Workspace reminders
 stay in the workspace. A scheduled app can be headless.
 
-Choose exactly one time per entry.
+Choose exactly one timing field per entry.
+
+- `every` runs after each elapsed period, for example `"every": "7m"`
+  or `"every": "1h30m"`. Omit `tz`. The first run is one period after
+  discovery on the enabled deployment. Check `ws-app-cron --help` for
+  the live and test minimums.
 
 - `cron` uses five fields starting with minutes, or a macro like `@daily`.
   The fastest recurrence is once per minute (`* * * * *`). Use an IANA
@@ -11,7 +16,7 @@ Choose exactly one time per entry.
 - `at` runs once at an absolute time with an offset, such as
   `2030-01-02T09:00:15Z`. Seconds are allowed. Omit `tz`.
 
-If the user needs a database write every ten seconds, explain the limit.
+If the live minimum exceeds the requested cadence, explain the limit.
 Computing elapsed steps on a read changes when the writes happen.
 
 ```python

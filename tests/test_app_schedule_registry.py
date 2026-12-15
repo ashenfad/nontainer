@@ -327,3 +327,49 @@ def test_deployments_of_one_version_have_independent_holds_claims_and_runs(regis
     assert registry.snapshot(first.deployment).history == ()
     assert registry.snapshot(second.deployment).running == {}
     assert registry.admit(second, "a", NOW, now=NOW) is None
+
+
+def test_interval_anchor_and_normalization(registry):
+    start = NOW + 0.125
+    row = dict(id="a", route="_post", every="7m")
+    view = refresh(registry, registry.bind("app", "v1", now=NOW), [row], start)
+    spec = view.schedules["a"]
+    assert spec.previous_at(start + 419.99) is None
+    assert spec.next_after(start - 1) == start + 420
+    assert spec.previous_at(start + 420) == start + 420
+    assert spec.next_after(start + 420) == start + 840
+    view = refresh(registry, view, [dict(row, every="420s", body={"x": 1})], start + 30)
+    assert view.schedules["a"].cutoff == start
+    view = refresh(registry, view, [dict(row, every="1h30m")], start + 45)
+    assert view.schedules["a"].next_after(start) == start + 45 + 5400
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        dict(every="10s"),
+        dict(every="0s"),
+        dict(every=5),
+        dict(every="1.5m"),
+        dict(every="7m", tz="UTC"),
+        dict(every="1m", cron="@daily"),
+        dict(every="1m", at=ONCE["at"]),
+        dict(cron="@every 5m"),
+    ],
+)
+def test_interval_validation_is_per_job(registry, bad):
+    row = dict(id="bad", route="_post", **bad)
+    view = refresh(registry, registry.bind("app", "v1", now=NOW), [row, REPEAT])
+    assert view.errors.keys() == {"bad"} and view.schedules.keys() == {"a"}
+
+
+def test_fast_intervals_require_host_opt_in(registry):
+    fast = AppScheduleRegistry(registry.store, min_interval=10)
+    view = refresh(
+        fast,
+        fast.bind("app", "v1", now=NOW),
+        [dict(id="a", route="_post", every="10s")],
+    )
+    assert view.candidates(NOW + 45) == {"a": NOW + 40}
+    assert registry.admit(view, "a", NOW + 40, now=NOW + 45) is None
+    assert fast.admit(view, "a", NOW + 40, now=NOW + 45)

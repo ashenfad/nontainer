@@ -123,11 +123,11 @@ def test_invalid_definition(expression, options, reason):
 
 
 def test_interval_sugar_and_one_shot_defaults():
-    assert every_expression("5m") == "*/5 * * * *"
-    assert every_expression("2h") == "0 */2 * * *"
-    assert every_expression("1w") == "@weekly"
-    with pytest.raises(ValueError, match="cannot express"):
-        every_expression("7m")
+    assert every_expression("5m") == "@every 5m"
+    assert every_expression("90m") == "@every 1h30m"
+    assert every_expression("7m") == "@every 7m"
+    with pytest.raises(ValueError, match="minimum interval"):
+        every_expression("10s")
     spec = _schedule("@at 2026-12-11T09:00:17", tz="Europe/Berlin")
     assert spec.at == _utc("2026-12-11T08:00:17Z")
     assert spec.next_after(spec.at - 1) == spec.at

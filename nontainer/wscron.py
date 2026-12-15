@@ -43,7 +43,8 @@ usage: ws-cron add [options] 'WHEN' 'COMMAND'
 {run_usage}       ws-cron pause NAME | resume NAME | rm NAME
 
 Each schedule is one file in cron/. WHEN is five cron fields or a macro
-like @hourly or @daily. Quote WHEN and the command separately, using
+like @hourly or @daily. Use --every 7m for elapsed intervals from creation
+(minimum 1m, stored as @every 7m). Quote WHEN and the command separately, using
 single quotes so variables like $CRON_DUE expand at fire time.
 Options: --name NAME --tz ZONE --notify fail|none --overlap skip
          --timeout DURATION --writes --until TIME
@@ -321,7 +322,10 @@ class _ScheduleCommand:
             )
             if when.startswith("@at"):
                 raise ValueError("use ws-at for a one-shot")
-            validate_cron(when)
+            if when.startswith("@every "):
+                when = every_expression(when[7:])
+            else:
+                validate_cron(when)
             if "until" in options:
                 end = future(options["until"], "--until")
                 try:
@@ -416,6 +420,9 @@ class _ScheduleCommand:
                 "home": self.home,
                 "since": format_time(self.now),
             }
+            if spec.every is not None and spec.since is not None:
+                # Keep the original grid, excluding paused or pre-adoption slots.
+                changes["resumed"] = changes.pop("since")
             label = "adopted" if spec.home != self.home else "resumed"
         contents = rewrite_options(
             self.ws.files.read(absolute).decode("utf-8"), **changes

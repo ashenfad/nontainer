@@ -56,8 +56,8 @@ handler, so use a business key or `fire` to deduplicate them.
   Its prior definitions remain inspectable. A successful empty list removes
   every definition. A stale `reconcile` or `suspend` returns `None` when
   another discovery or binding change has won. Discard that batch.
-- Each entry requires a workspace-style schedule `id`, a `route` and either
-  `at` (ISO timestamp with explicit offset) or `cron` (workspace grammar,
+- Each entry requires a workspace-style schedule `id`, a `route` and exactly one of
+  `every` (elapsed duration), `at` (ISO timestamp with explicit offset) or `cron` (workspace grammar,
   optional IANA `tz`, default UTC). Optional fields are a JSON `body` and
   `late` duration, default `1h`, maximum `1d`. Unknown fields, bad entries
   and all occurrences of duplicate IDs appear in `errors` by ID.
@@ -83,3 +83,19 @@ handler, so use a business key or `fire` to deduplicate them.
   default. Compact claims survive through due plus one day. Reconciliation
   drops older claims, keeping the latest for each present ID so a completed
   reminder can stay in discovery without generating repeated misses.
+
+## Elapsed intervals
+
+Use `{"id":"poll","every":"7m","route":"_poll"}` for fixed elapsed
+time. Combine whole units in descending order (w, d, h, m, s). A day
+is 24 hours. Only calendar cron accepts a time zone. The interval grid
+starts at first valid discovery while enabled. Equivalent durations,
+handler changes and restarts keep the anchor. Changing the duration or
+removing and reintroducing the ID resets it. Only the latest slot is
+eligible after downtime. Overlap and late rules still apply.
+
+`AppScheduleRegistry(min_interval=60)` sets the floor in seconds for
+`every`. Set the same value on all replicas and on `register_schedule_test`.
+A smaller `test_min_interval` permits faster draft checks and warns on
+test-only entries. A single explicit interval test treats DUE as the
+first slot of an isolated schedule. Each preview starts a fresh grid.

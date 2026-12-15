@@ -13,6 +13,7 @@ from time import time
 from termish import CommandResult
 
 from ..environments import draft_workspace, linked_runtime
+from ..schedule_specs import format_duration, parse_interval
 from ..store import Store
 from ..workspace import Profile, PythonConfig, Workspace
 from .dispatch import AppRuntime, AppsConfig, app_runtime
@@ -25,8 +26,11 @@ usage: ws-app-cron list
        ws-app-cron test ID DUE
 
 Draft: app/api/_cron.py (test environment: {env}). Preview has no running clock.
-Recurring: five-field cron (minimum one minute, no seconds), optional IANA
-tz (default UTC). One-shot: at with explicit offset, seconds allowed.
+Choose one timing field:
+  every "7m" or "1h30m"   elapsed from activation, first due after one period
+  cron "0 9 * * *"        five fields, one minute minimum, no seconds, optional IANA tz
+  at "2030-01-02T02:00Z"  One-shot with offset, seconds allowed
+Minimum every: {live} live, {test} in tests. No tz on every or at.
 list validates and prints JSON. next shows future nominal UTC times (default
 3, -n 1 to 100). Neither runs a POST or checks live activation.
 test dispatches one POST immediately. Use --next or an exact ISO timestamp
@@ -92,8 +96,16 @@ def _phase(draft, factory, discovery, log_sink):
         yield AppRuntime(child, apps, frozen=True, log_sink=log_sink)
 
 
+@dataclass(frozen=True)
+class _Policy:
+    live: int
+    test: int
+
+
 def _preview(spec, start, count, env, stdout):
     cadence = f"{spec.cron} {spec.tz}" if spec.cron else "once"
+    if spec.every is not None:
+        cadence = f"every {format_duration(spec.every)} from {_iso(start)}"
     stdout.write(
         f"{spec.id} -> POST {spec.route}  {cadence}  draft ({env})  nominal UTC times\n"
     )
@@ -108,17 +120,33 @@ def _preview(spec, start, count, env, stdout):
         cursor = slot
 
 
-def _check(draft, factory, store, stdout, log_sink, request, env):
+def _check(draft, factory, store, stdout, log_sink, request, env, policy):
     name, due = request.name, request.due
     if not draft.files.exists("app/api/_cron.py"):
         raise ValueError("missing app/api/_cron.py")
-    registry = AppScheduleRegistry(store)
+    registry = AppScheduleRegistry(store, min_interval=policy.test)
     # Activate before the requested instant so even the first recurring
     # occurrence qualifies. Admission verifies the cadence or one-shot.
-    start = due.timestamp() - 1 if due else time()
-    view = registry.bind("simulation", draft.head, now=start)
+    start = due.timestamp() - 1 if due else round(time(), 6)
     with _phase(draft, factory, True, log_sink) as reader:
         entries = reader.discover_schedules(max_entries=registry.max_entries)
+        # A standalone interval test has no live anchor. Make DUE its
+        # first slot. Invalid entries still go through normal validation.
+        if due and isinstance(entries, list):
+            for row in entries:
+                if (
+                    isinstance(row, dict)
+                    and row.get("id") == name
+                    and isinstance(row.get("every"), str)
+                ):
+                    try:
+                        start = due.timestamp() - parse_interval(
+                            row["every"], policy.test
+                        )
+                    except ValueError:
+                        pass
+                    break
+        view = registry.bind("simulation", draft.head, now=start)
         view = registry.reconcile(
             view, entries, validate_route=reader.validate_scheduled_route, now=start
         )
@@ -135,6 +163,10 @@ def _check(draft, factory, store, stdout, log_sink, request, env):
     if name not in view.schedules:
         raise ValueError(f"no schedule named {name!r}")
     spec = view.schedules[name]
+    if spec.every is not None and spec.every < policy.live:
+        stdout.write(
+            f"{name}: test only. Live minimum is {format_duration(policy.live)}.\n"
+        )
     if request.preview_count is not None:
         return _preview(spec, start, request.preview_count, env, stdout)
     if due is None:
@@ -146,7 +178,10 @@ def _check(draft, factory, store, stdout, log_sink, request, env):
             raise ValueError(f"{name!r} has no future occurrence{hint}")
         due = datetime.fromtimestamp(first, UTC)
         stdout.write(f"Nominal due: {_iso(first)}\n")
-    run = registry.admit(view, name, due.timestamp(), now=due.timestamp())
+    # Keep the exact selected slot for admission, even where conversion to
+    # datetime rounds the request timestamp to microseconds.
+    nominal = due.timestamp() if request.due is not None else first
+    run = registry.admit(view, name, nominal, now=nominal)
     if run is None:
         suggestion = (
             spec.at if spec.at is not None else spec.next_after(due.timestamp())
@@ -169,12 +204,22 @@ def _check(draft, factory, store, stdout, log_sink, request, env):
 def register_schedule_test(
     home: Workspace,
     factory: Callable[[Workspace, bool], tuple[PythonConfig, AppsConfig]],
+    *,
+    min_interval: int = 60,
+    test_min_interval: int | None = None,
 ) -> None:
     """Install ws-app-cron after enable_apps. The host supplies a factory
     (frozen test draft, discovering) returning the grants and budgets for
     that phase. Use the draft's selected test resources for both phases.
     No command is installed without a test environment or local commands.
     """
+
+    policy = _Policy(
+        min_interval,
+        test_min_interval if test_min_interval is not None else min_interval,
+    )
+    if any(type(n) is not int or n < 1 for n in (policy.live, policy.test)):
+        raise ValueError("interval limits must be positive whole seconds")
 
     def register(ws):
         if not ws.runtime.supports_commands or ws.frozen:
@@ -185,7 +230,11 @@ def register_schedule_test(
         if runtime is None or not (env := runtime.config.test_environment):
             return
 
-        help_text = _HELP.format(env=env)
+        help_text = _HELP.format(
+            env=env,
+            live=format_duration(policy.live),
+            test=format_duration(policy.test),
+        )
 
         def command(ctx):
             args = list(ctx.args)
@@ -204,7 +253,7 @@ def register_schedule_test(
                     draft_workspace(ws, env, readonly=True) as draft,
                     Store(memory=True) as store,
                 ):
-                    return _check(
+                    _check(
                         draft,
                         factory,
                         store,
@@ -212,7 +261,9 @@ def register_schedule_test(
                         diagnostics.append,
                         request,
                         env,
+                        policy,
                     )
+                return
             except _PostFailure as exc:
                 failure = str(exc)
             except Exception as exc:

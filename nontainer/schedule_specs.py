@@ -36,6 +36,7 @@ _ISO = re.compile(
 _OPTIONS = {
     "home",
     "since",
+    "resumed",
     "until",
     "tz",
     "notify",
@@ -98,6 +99,8 @@ class ScheduleSpec:
     _cron: _Cron | None = field(repr=False, compare=False)
     _zone: ZoneInfo = field(repr=False, compare=False)
     until: float | None = None
+    every: int | None = None
+    resumed: float | None = None
 
     def expired(self, now: float) -> bool:
         """The exclusive upper bound applies to automatic starts only."""
@@ -109,6 +112,12 @@ class ScheduleSpec:
 
     def next_after(self, instant: float) -> float | None:
         """The first nominal due time strictly after a UTC timestamp."""
+        if self.every is not None:
+            if self.since is None:
+                return None
+            if self.resumed is not None:
+                instant = max(instant, self.resumed)
+            return interval_slot(self.since, self.every, instant, forward=True)
         if self._cron is None:
             return self.at if self.at is not None and instant < self.at else None
         return self._cron.search(instant, self._zone, forward=True)
@@ -122,6 +131,13 @@ class ScheduleSpec:
 
     def previous_at(self, instant: float) -> float | None:
         """The last nominal due time at or before a UTC timestamp."""
+        if self.every is not None:
+            if self.since is None:
+                return None
+            due = interval_slot(self.since, self.every, instant, forward=False)
+            if self.resumed is not None and due is not None and due <= self.resumed:
+                return None
+            return due
         if self._cron is None:
             return self.at if self.at is not None and instant >= self.at else None
         return self._cron.search(instant, self._zone, forward=False)
@@ -161,17 +177,35 @@ def format_duration(seconds: float) -> str:
     return "".join(parts) or "0s"
 
 
-def every_expression(value: str) -> str:
+def parse_interval(value: str, minimum: int) -> int:
     seconds = parse_duration(value)
-    if seconds == 7 * _DAY:
-        return "@weekly"
-    if seconds == _DAY:
-        return "@daily"
-    if 0 < seconds <= 3600 and seconds % 60 == 0 and 3600 % seconds == 0:
-        return f"*/{seconds // 60} * * * *" if seconds < 3600 else "@hourly"
-    if 3600 < seconds < _DAY and seconds % 3600 == 0 and _DAY % seconds == 0:
-        return f"0 */{seconds // 3600} * * *"
-    raise ValueError(f"cron cannot express an even interval of {value!r}; specify WHEN")
+    if seconds < minimum:
+        raise ValueError(f"minimum interval is {format_duration(minimum)}")
+    if seconds > (datetime.max - datetime.min).total_seconds():
+        raise ValueError("interval outside timestamp range")
+    return seconds
+
+
+def interval_slot(
+    anchor: float, seconds: int, now: float, *, forward: bool
+) -> float | None:
+    """Grid starts one period after activation. Never step through missed runs."""
+    # Estimate the index, then compare the actual UTC timestamp at the
+    # boundary. Subtracting two floats can round a just-early time up.
+    index = max(0, int((now - anchor) // seconds))
+    if index and anchor + index * seconds > now:
+        index -= 1
+    elif anchor + (index + 1) * seconds <= now:
+        index += 1
+    if forward:
+        index += 1
+    due = anchor + index * seconds
+    # UTC year 10000 is outside datetime's representable range.
+    return due if index and due < 253402300800 else None
+
+
+def every_expression(value: str) -> str:
+    return f"@every {format_duration(parse_interval(value, 60))}"
 
 
 def get_zone(value: str) -> ZoneInfo:
@@ -469,10 +503,10 @@ def _boolean(options: dict[str, str], key: str) -> bool:
 
 def _when_and_command(line: str) -> tuple[str, str]:
     first, *rest = line.split(maxsplit=1)
-    if first == "@at":
+    if first in ("@at", "@every"):
         parts = line.split(maxsplit=2)
         if len(parts) == 3:
-            return f"@at {parts[1]}", parts[2]
+            return f"{first} {parts[1]}", parts[2]
     elif first.startswith("@"):
         if first not in _MACROS:
             raise ValueError(f"unknown cron macro {first!r}")
@@ -524,7 +558,8 @@ def parse_schedule(name: str, contents: str | bytes, session: str) -> ScheduleSp
         "not enabled here" if home != session else "paused" if paused else "active"
     )
     when, command = _when_and_command(line)
-    at, cron, shortest_gap = None, None, None
+    at, cron, shortest_gap, every = None, None, None, None
+    resumed = parse_time(options["resumed"], UTC) if "resumed" in options else None
     until = parse_time(options["until"], zone) if "until" in options else None
     if when.startswith("@at "):
         if until is not None:
@@ -533,8 +568,11 @@ def parse_schedule(name: str, contents: str | bytes, session: str) -> ScheduleSp
     else:
         if "late" in options:
             raise ValueError("late applies only to @at")
-        cron = _cron(when)
-        shortest_gap = _shortest_gap(cron, zone)
+        if when.startswith("@every "):
+            every = shortest_gap = parse_interval(when[7:], 60)
+        else:
+            cron = _cron(when)
+            shortest_gap = _shortest_gap(cron, zone)
     timeout = (
         parse_duration(options["timeout"])
         if "timeout" in options
@@ -551,6 +589,8 @@ def parse_schedule(name: str, contents: str | bytes, session: str) -> ScheduleSp
         home=home,
         since=since,
         until=until,
+        every=every,
+        resumed=resumed,
         when=when,
         command=command,
         tz=tz,

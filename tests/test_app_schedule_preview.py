@@ -136,3 +136,18 @@ def test_next_respects_activation_gap_and_fold(cron, instant, following):
         spec = view.schedules["job"]
         assert spec.next_after(NOW) == spec.previous_at(due) == due
         assert spec.next_after(due) == datetime.fromisoformat(following).timestamp()
+
+
+def test_interval_preview_and_explicit_test(draft):
+    ws, phases = draft
+    write_jobs(ws, [dict(id="poll", every="7m", route="_job")])
+    report = ws.terminal("ws-app-cron next poll -n 2")
+    assert report and report.stdout.splitlines()[1:] == [
+        "2026-01-01T00:07:00Z",
+        "2026-01-01T00:14:00Z",
+    ]
+    assert "00:07:00+00:00" in ws.terminal("ws-app-cron test poll --next").stdout
+    assert (
+        "04:00:00+00:00"
+        in ws.terminal("ws-app-cron test poll 2025-02-01T04:00Z").stdout
+    )
