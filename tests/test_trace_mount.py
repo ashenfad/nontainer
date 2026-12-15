@@ -336,6 +336,16 @@ class TestShow:
         register_wsgit(ws)
         return ws
 
+    def test_list_another_sessions_trace(self, git, worker):
+        ref = f"worker@{worker.head[:7]}"
+        assert "runs/" in git.terminal(f"ws-git ls {ref} .trace").stdout
+        listing = git.terminal(f"ws-git ls-tree --name-only {ref}:.trace/runs")
+        assert "001-r-one/" in listing.stdout and "tree " not in listing.stdout
+        nested = git.terminal(f"ws-git ls-tree -r {ref}:.trace/runs")
+        assert "001-r-one/run.md" in nested.stdout.splitlines()
+        assert not git.terminal(f"ws-git ls {ref}:.trace/index.md")
+        assert git.files.attachments() == {}
+
     def test_a_file_of_another_sessions_trace(self, git, worker):
         out = git.terminal(f"ws-git show worker@{worker.head[:7]}:.trace/index.md")
         assert out.exit_code == 0 and "001-r-one" in out.stdout

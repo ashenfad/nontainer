@@ -208,6 +208,14 @@
       "stdout": "tree analyst@<c1>:.trace/runs\n\n001-1f3a9c2e/\n002-77b0e2d1/\n"
     },
     {
+      "command": "ws-git ls analyst@<c1> .trace/runs",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": "001-1f3a9c2e/\n002-77b0e2d1/\n"
+    },
+    {
       "command": "ws-git show analyst@<c1>:.trace/runs/009-nope/run.md",
       "exit_code": 1,
       "kind": "run",

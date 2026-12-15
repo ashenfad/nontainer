@@ -91,7 +91,7 @@ from __future__ import annotations
 import difflib
 import posixpath
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 from .agentgit import HASH_RE, MERGE_TOOL, PICK_TOOL, AgentGit
@@ -109,6 +109,8 @@ _VERBS = (
     "diff",
     "log",
     "show",
+    "ls",
+    "ls-tree",
     "checkout",
     "tag",
     "stash",
@@ -121,7 +123,7 @@ _VERBS = (
     "help",
 )
 _USAGE = (
-    "usage: ws-git (stage|add|unstage|commit|reset|status|diff|log|show|"
+    "usage: ws-git (stage|add|unstage|commit|reset|status|diff|log|show|ls|ls-tree|"
     "checkout|tag|stash|branch|merge|revert|cherry-pick|worktree|"
     "sparse-checkout) [...]"
 )
@@ -137,6 +139,8 @@ _FORMS = {
     "diff": "diff [<session>] [--cached] [--check] [--stat] [[--] <paths>]",
     "log": "log [<session>] [-n N] [--all] [-S <string>]",
     "show": "show <ref>[:<path>]",
+    "ls": "ls [-r] [--name-only] <ref> [<dir>]",
+    "ls-tree": "ls-tree [-r] [--name-only] <ref> [<dir>]",
     "checkout": "checkout <ref> [-- <paths>]",
     "tag": "tag [[-f] <name> [<commit>] | -d <name>]",
     "stash": (
@@ -170,7 +174,7 @@ _WORKTREE_FORMS = """usage: ws-git worktree add [--trace [--since <ref>]] <dir> 
 
 _HELP = """ws-git: the agent's git over this session.
 
-usage: ws-git (stage|add|unstage|commit|reset|status|diff|log|show|
+usage: ws-git (stage|add|unstage|commit|reset|status|diff|log|show|ls|ls-tree|
                checkout|tag|stash|branch|merge|revert|cherry-pick|
                worktree|sparse-checkout) [...]
   stage <paths> | -A
@@ -210,6 +214,11 @@ usage: ws-git (stage|add|unstage|commit|reset|status|diff|log|show|
                     directory lists what is in it. For another session
                     or a store tag, .trace/<path> reads its conversation
                     as worktree add --trace shows it
+  ls [-r] <ref> [<dir>]
+                    list names at a ref, directories end in /. Also
+                    ls-tree. Use -r for all files under the directory.
+                    Accepts --name-only and <ref>:<dir>.
+                    Try ws-git ls <session> or ws-git ls <session> .trace/runs
   checkout <ref>    restore the tree to a commit of yours (the restore
                     is a new commit)
   checkout <ref> -- <paths>
@@ -375,6 +384,8 @@ def make_wsgit_command(ws: Any) -> Any:
                 return _log(git, ws, ctx, rest)
             if verb == "show":
                 return _show_verb(git, ws, ctx, rest)
+            if verb in ("ls", "ls-tree"):
+                return _ls(git, ws, ctx, verb, rest)
             if verb == "checkout":
                 return _checkout(git, ws, ctx, rest)
             if verb == "tag":
@@ -406,7 +417,7 @@ def make_wsgit_command(ws: Any) -> Any:
 
     wsgit.__doc__ = (
         "The agent's git over this session and its neighbours: ws-git "
-        "(stage|add|unstage|commit|reset|status|diff|log|show|checkout|tag|"
+        "(stage|add|unstage|commit|reset|status|diff|log|show|ls|ls-tree|checkout|tag|"
         "stash|branch|merge|revert|cherry-pick|worktree|sparse-checkout) "
         "[...]"
     )
@@ -1527,7 +1538,42 @@ def _tag_commit(ws: Any, parsed: Any) -> str:
     return tagged.commit
 
 
-def _show_path(git: AgentGit, ws: Any, ctx: Any, ref: str, path: str) -> Any:
+def _ls(git: AgentGit, ws: Any, ctx: Any, verb: str, rest: list[str]) -> Any:
+    """List one directory using the same refs and trace view as show."""
+    args = [arg for arg in rest if arg not in ("--name-only", "-r")]
+    if len(args) not in (1, 2) or any(arg.startswith("-") for arg in args):
+        return _usage_error(verb, f"{verb} takes a ref and an optional directory.")
+    ref, colon, path = args[0].partition(":")
+    if not ref or (colon and len(args) == 2):
+        return _usage_error(verb, "Use <ref> [<dir>] or <ref>:<dir>.")
+    return _show_path(
+        git,
+        ws,
+        ctx,
+        ref,
+        args[1] if len(args) == 2 else path,
+        listing=True,
+        recursive="-r" in rest,
+    )
+
+
+def _tree(ctx: Any, spelled: str, entries: Iterable[str], listing: bool) -> None:
+    if not listing:
+        ctx.stdout.write(f"tree {spelled}\n\n")
+    for name in sorted(entries):
+        ctx.stdout.write(name + "\n")
+
+
+def _show_path(
+    git: AgentGit,
+    ws: Any,
+    ctx: Any,
+    ref: str,
+    path: str,
+    *,
+    listing: bool = False,
+    recursive: bool = False,
+) -> Any:
     """``show <ref>:<path>``: one file at one state, git's ``rev:path``.
 
     The ref is read as every read verb reads one: ``HEAD``, a commit or
@@ -1554,11 +1600,13 @@ def _show_path(git: AgentGit, ws: Any, ctx: Any, ref: str, path: str) -> Any:
     target = _ref_path(ws, ctx, path)
     inside = _in_trace(ws, target)
     if inside is not None and read.session != ws.session:
-        shown = _show_trace(ws, ctx, read, inside, f"{ref}:{path}")
+        shown = _show_trace(
+            ws, ctx, read, inside, f"{ref}:{path}", listing=listing, recursive=recursive
+        )
         if shown:
             return None
     view = ws._provider.files_at(commit)
-    found = read_files(view, [target])
+    found = {} if listing else read_files(view, [target])
     spelled = f"{ref}:{path}"
     if target in found:
         data = _decode(found[target])
@@ -1577,9 +1625,17 @@ def _show_path(git: AgentGit, ws: Any, ctx: Any, ref: str, path: str) -> Any:
     prefix = target.rstrip("/") + "/"
     entries: set[str] = set()
     for held in view:
+        if listing and held == target:
+            raise ValueError(f"{spelled} is a file. Read it with ws-git show.")
         if held.startswith(prefix):
-            head, slash, _ = held[len(prefix) :].partition("/")
-            entries.add(head + slash)
+            name = held[len(prefix) :]
+            if recursive:
+                entries.add(name)
+            else:
+                head, slash, _ = name.partition("/")
+                entries.add(head + slash)
+    if not entries and listing and target == ws.root:
+        return None
     if not entries:
         hint = ""
         if "@" not in ref and (ref == ws.session or _is_session(ws, ref)):
@@ -1595,7 +1651,7 @@ def _show_path(git: AgentGit, ws: Any, ctx: Any, ref: str, path: str) -> Any:
                 "tag's; this session's own is not shown as a trace)"
             )
         raise ValueError(f"path {path!r} does not exist in {ref!r}{hint}")
-    ctx.stdout.write(f"tree {spelled}\n\n" + "\n".join(sorted(entries)) + "\n")
+    _tree(ctx, spelled, entries, listing)
     return None
 
 
@@ -1643,7 +1699,16 @@ def _in_trace(ws: Any, target: str) -> str | None:
     return None
 
 
-def _show_trace(ws: Any, ctx: Any, read: Any, inside: str, spelled: str) -> bool:
+def _show_trace(
+    ws: Any,
+    ctx: Any,
+    read: Any,
+    inside: str,
+    spelled: str,
+    *,
+    listing: bool = False,
+    recursive: bool = False,
+) -> bool:
     """``show <ref>:.trace/<path>``: one file of another session's trace,
     rendered as ``worktree add --trace`` mounts it, with nothing
     mounted. False where the state holds no conversation, so the path
@@ -1659,6 +1724,8 @@ def _show_trace(ws: Any, ctx: Any, read: Any, inside: str, spelled: str) -> bool
         load, _, _ = ws._trace_of(read, snapshot)
         trace = TraceFS(load)
         if trace.isfile(inside):
+            if listing:
+                raise ValueError(f"{spelled} is a file. Read it with ws-git show.")
             ctx.stdout.write(trace.read(inside).decode("utf-8"))
             return True
         if not trace.isdir(inside):
@@ -1667,11 +1734,19 @@ def _show_trace(ws: Any, ctx: Any, read: Any, inside: str, spelled: str) -> bool
                 f"trace of {spelled.partition(':')[0]!r} "
                 f"({spelled.partition(':')[0]}:.trace/index.md lists its runs)"
             )
-        entries = [
-            name + ("/" if trace.isdir(posixpath.join(inside, name)) else "")
-            for name in trace.list(inside or "/")
-        ]
-        ctx.stdout.write(f"tree {spelled}\n\n" + "\n".join(sorted(entries)) + "\n")
+
+        def names(folder: str) -> Iterable[str]:
+            for name in trace.list(folder or "/"):
+                path = posixpath.join(folder, name)
+                if not trace.isdir(path):
+                    yield name
+                elif recursive:
+                    for child in names(path):
+                        yield f"{name}/{child}"
+                else:
+                    yield name + "/"
+
+        _tree(ctx, spelled, names(inside), listing)
         return True
     finally:
         snapshot.close()

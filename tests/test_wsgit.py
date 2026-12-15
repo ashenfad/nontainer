@@ -2385,3 +2385,23 @@ def test_add_with_nothing_to_stage_still_refuses_on_a_snapshot(edited, args):
         assert "frozen" in r.stderr
     finally:
         snap.close()
+
+
+@pytest.mark.parametrize("verb", ["ls", "ls-tree"])
+def test_names_only_listing(peer_ws, author, verb):
+    for ref in ["author", f"author@{author[:7]}", "author@shipped"]:
+        for args in [ref, f"--name-only {ref}:", f"{ref} --name-only"]:
+            result = peer_ws.terminal(f"ws-git {verb} {args}")
+            extra = "wip.md\n" if ref == f"author@{author[:7]}" else ""
+            assert result.stdout == "blob.bin\nhelpers/\nnote.md\n" + extra, (
+                result.stderr
+            )
+        files = peer_ws.terminal(f"ws-git {verb} -r --name-only {ref}")
+        assert files.stdout == "blob.bin\nhelpers/x.py\nnote.md\n" + extra
+        for args in [f"{ref} helpers", f"{ref}:helpers/"]:
+            assert peer_ws.terminal(f"ws-git {verb} {args}").stdout == "x.py\n"
+    for args in ["author:note.md", "author missing"]:
+        result = peer_ws.terminal(f"ws-git {verb} {args}")
+        assert result.exit_code == 1 and not result.stdout
+    for args in ["", "--no-such-option author", ":helpers", "author:helpers x"]:
+        assert peer_ws.terminal(f"ws-git {verb} {args}").exit_code == 2
