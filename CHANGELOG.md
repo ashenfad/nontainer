@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Added
+
+- [Commons dependency discovery](docs/commons.md#inspecting-dependencies) combines committed pins and service bindings in `Commons.dependencies()` and `ws-commons deps`.
+
 ## 0.29.0 - 2026-12-14
 
 ### Added

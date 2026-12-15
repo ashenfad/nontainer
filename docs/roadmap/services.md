@@ -220,8 +220,7 @@ Neither the provider nor its client library needs separate test routes.
 
 ## Consumers and dependency maps
 
-Start with direct session consumers. Publication rows and the combined
-SDK graph below describe later work.
+[Dependency discovery](../commons.md#inspecting-dependencies) covers direct session edges. Publication rows below describe later work.
 
 A provider can ask who may be affected before changing a route.
 
@@ -249,10 +248,10 @@ a new consumer once eligible. Skip malformed entries with an incomplete
 result indicator for visible inputs. An empty result cannot establish
 that deletion is safe. Messaging requires its own grant.
 
-Provide one SDK iterator over visible **direct** dependencies for hosts.
-For example, `dependencies(viewer, consumer=...)` selects outgoing edges,
-`dependencies(viewer, source=...)` selects incoming edges and omitting
-both filters gives the visible collection.
+Use `view.dependencies(consumer=...)` for outgoing edges,
+`view.dependencies(provider=...)` for an owner's incoming edges and
+`view.dependencies(source=...)` for a specific contribution. Omit the
+filters for the visible collection.
 Use the same rows for a session inspector, a collection-wide graph and
 reverse lookups. Key consumers by kind and ID plus immutable version for
 publications. Key providers by source. Keep consumer kind separate from

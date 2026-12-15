@@ -21,6 +21,7 @@ from .commons_metadata import (
     read_metadata,
     version_tuple,
 )
+from .dependencies import LIBRARIES, collect
 from .executor import flatten_grants
 
 if TYPE_CHECKING:
@@ -442,23 +443,16 @@ def _consumers(view: Commons, args: list[str]) -> str:
     ):
         raise ValueError("ws-lib consumers NAME [--json | --jsonl]")
     source = f"{view._viewer}:shared/{args[1]}"
-    found = []
-    for sid, data in view._pins_of_peers():
-        try:
-            pins = _pins(data)
-        except (ValueError, RecursionError):
-            continue
-        for name, pin in sorted(pins.items()):
-            if pin["source"] == source:
-                found.append(
-                    dict(
-                        session=sid,
-                        package=name,
-                        source=source,
-                        revision=pin["revision"],
-                        version=pin.get("version"),
-                    )
-                )
+    found = [
+        dict(
+            session=edge.consumer,
+            package=edge.local,
+            source=source,
+            revision=edge.revision,
+            version=edge.version,
+        )
+        for edge in collect(view, source=source, filename=LIBRARIES)
+    ]
     if args[2:] == ["--json"]:
         return json.dumps(found)
     if args[2:] == ["--jsonl"]:

@@ -89,6 +89,44 @@ version = "1.2.0"
 Discovery reports these for inspection. It never installs dependencies,
 runs build code or consults a package index.
 
+### Inspecting dependencies
+
+Use `ws-commons deps` to list this session's committed library pins and service
+bindings together. Use `ws-commons deps --consumers` to see visible sessions
+that depend on your contributions. Both accept `--json` and `--jsonl`.
+A delegated fork cannot inspect its parent's relationships. For pending
+changes, check `ws-service ls` or `ws-lib ls` in the working tree.
+
+Hosts can inspect the visible collection with the same Commons view.
+
+```python
+report = view.dependencies()
+if report.incomplete:
+    print("Some manifests could not be read. Check before removing a provider.")
+for edge in report:
+    print(edge.consumer, edge.kind, edge.local, edge.source)
+
+# Restrict the scan to one consumer or one provider, or combine filters.
+outgoing = view.dependencies(consumer="dashboard")
+incoming = view.dependencies(provider="calendar")
+agenda = view.dependencies(source="calendar:shared/agenda")
+consumers = {edge.consumer for edge in agenda}
+```
+
+A pin reports its revision and optional version. A service reports its
+bound routes, even if the owner has since withdrawn the offer. Check
+`ws-service ls` for effective routes. Installing a mixed package and
+binding its service twice produces three rows with one consumer.
+A declaration alone cannot tell you whether the code or service is used.
+
+Each query reads the selected sessions' committed manifests on demand.
+The viewer sees only relationships between visible endpoints. Changes
+to the host's audience apply to the next query. Each consumer contributes
+one snapshot of both manifests. Other sessions can commit during the scan.
+An unreadable manifest leaves usable rows intact and sets `incomplete`.
+The terminal prints those rows, warns on stderr and exits nonzero.
+An empty result is insufficient evidence that deletion is safe.
+
 ## Service offers and bindings
 
 A service offers specific public app routes to sessions in the same

@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 from termish import CommandResult
 
 from .commons import _NAME, Commons, _Contribution
+from .dependencies import collect
 from .managed_fs import _installing
 from .protocol import read_files
 from .services import (
@@ -22,7 +23,6 @@ from .services import (
     current_sources,
     encode_bindings,
     handler_path,
-    read_bindings,
 )
 
 if TYPE_CHECKING:
@@ -130,25 +130,18 @@ def _consumers(view: Commons, args: list[str]) -> tuple[str, bool]:
     ):
         raise ValueError("ws-service consumers NAME [--json | --jsonl]")
     source = f"{view._viewer}:shared/{args[1]}"
-    found = []
-    incomplete = False
-    for sid, data in view._pins_of_peers(BINDINGS_FILE):
-        try:
-            bindings = read_bindings(data)
-        except ValueError:
-            incomplete = True
-            continue
-        for local, binding in sorted(bindings.items()):
-            if binding.source == source:
-                found.append(
-                    dict(
-                        kind="session",
-                        id=sid,
-                        local=local,
-                        source=source,
-                        routes=binding.routes,
-                    )
-                )
+    report = collect(view, source=source, filename=BINDINGS_FILE)
+    incomplete = report.incomplete
+    found = [
+        dict(
+            kind=edge.consumer_kind,
+            id=edge.consumer,
+            local=edge.local,
+            source=source,
+            routes=edge.routes,
+        )
+        for edge in report
+    ]
     if args[2:] == ["--json"]:
         return json.dumps(found), incomplete
     if args[2:] == ["--jsonl"]:
