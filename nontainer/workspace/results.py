@@ -8,6 +8,17 @@ from typing import Any
 
 
 @dataclass(frozen=True)
+class AttachmentInfo:
+    """Metadata for one attached workspace at the time of inspection."""
+
+    ref: str
+    """The exact ref returned by attach()."""
+
+    trace: bool
+    """Whether the SDK mounted the conversation alongside the files."""
+
+
+@dataclass(frozen=True)
 class TerminalResult:
     """Outcome of one ``terminal()`` call (a full pipeline/script)."""
 

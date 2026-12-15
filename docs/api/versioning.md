@@ -313,6 +313,13 @@ guest is handed the root's files, so a trace mounted inside the root is
 rendered whole at each push. The agent's spelling is `ws-git worktree
 add --trace`.
 
+Use **`ws.files.attachment_info(at)`** to verify a mount. It accepts
+the same relative or absolute path as `attach` and returns a frozen
+`AttachmentInfo(ref, trace)` or `None` if that exact point has no attachment.
+`ref` is the pinned ref. Only an SDK-mounted conversation sets `trace`
+to true, even if the source has its own `.trace/index.md`. Inspection
+doesn't load the conversation or tell you whether anyone read it.
+
 Each run's `changed.md` comes from the branch's history, read with the
 runs: the commits after the landing of the run before it, through its
 own last landing, that changed a file, and none from before the

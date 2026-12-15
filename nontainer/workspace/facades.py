@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from ..errors import WorkspaceError
 from ..protocol import CommitInfo, MergeOutcome, TagInfo, WorkspaceStatus
-from .results import RemoveOutcome, WriteOutcome
+from .results import AttachmentInfo, RemoveOutcome, WriteOutcome
 
 if TYPE_CHECKING:
     from ..agentgit import AgentGit
@@ -363,6 +363,19 @@ class WorkspaceFiles:
     def attachments(self) -> dict[str, str]:
         """What is attached, as ``{mount point: ref}``."""
         return {at: held.ref for at, held in self._ws._attached.items()}
+
+    def attachment_info(self, at: str) -> AttachmentInfo | None:
+        """Inspect the exact mount point, or return None if absent.
+
+        Paths resolve as in attach(). This reads mount metadata without
+        loading the conversation or trusting files under ``.trace``.
+        """
+        ws = self._ws
+        ws._check_open()
+        held = ws._attached.get(ws._attachment_point(at))
+        if held is None:
+            return None
+        return AttachmentInfo(ref=held.ref, trace=held.trace is not None)
 
     def export(self) -> AbstractContextManager[Path]:
         """Expose the workspace at a real path for the duration of the
