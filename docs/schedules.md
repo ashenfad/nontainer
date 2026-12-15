@@ -15,6 +15,12 @@ Quote the command at creation so variables such as `$CRON_DUE` expand when it ru
 
 A fire can deliver a `ws-wake` note to the next turn. Its command and output are attributed to the schedule. The host decides when to start a turn. Reading the note after a restart uses the same occurrence identity as the original delivery. Writes to an outside service happen as the command runs and can survive a subsequent timeout, cancellation or landing conflict. Use `$CRON_FIRE` as an idempotency key if the service supports one.
 
+Use `ws-cron add --every 7m 'python poll.py'` for elapsed intervals
+(minimum 1m). This writes `@every 7m` with a UTC `since` anchor. An
+interval created at 09:03 first runs at 09:10. Edits keep the anchor.
+Resume records a separate cutoff and skips paused slots. For calendar
+alignment, use five fields such as `*/5 * * * *`.
+
 ### Checking times and history
 
 `ws-cron ls` lists all schedules in the working tree. `ws-at -l` lists only
@@ -53,7 +59,7 @@ rejects a window with no calendar slot strictly before the cutoff.
 No automatic command starts at or after the cutoff, including catch-up
 after downtime. A running command keeps its usual timeout. For example,
 a five-minute check created at 09:02 with `--until +2h` can last start
-at 11:00. If the clock restarts at 11:03, it skips the 11:00 check.
+at 10:57. If the clock restarts at 11:03, it skips the 10:57 check.
 
 The listing shows `done` after expiry once any current run finishes.
 The file and history stay available. Pause and resume preserve the cutoff.

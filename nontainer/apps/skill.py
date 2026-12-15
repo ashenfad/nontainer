@@ -180,7 +180,7 @@ without bundling or type checking. Keep any helper modules in dist/."""
         "schedules": "yes" if spec.schedules else "no",
         "jobs": " and scheduled routes" if spec.schedules else "",
         "schedule": (
-            "- Scheduled routes recur at most once per minute. Read "
+            "- Use every for elapsed time, cron for calendar time and at for one-shots. Read "
             "`references/schedules.md`. Verify the due time and effects. "
             "Headless jobs skip page checks."
             if spec.schedules

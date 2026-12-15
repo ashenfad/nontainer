@@ -14,8 +14,10 @@ from typing import TYPE_CHECKING, Any, Literal
 from .._kvdoc import KvDocument, compact_json
 from ..schedule_specs import (
     get_zone,
+    interval_slot,
     next_cron,
     parse_duration,
+    parse_interval,
     previous_cron,
     schedule_path,
     validate_cron,
@@ -29,7 +31,7 @@ _AT = re.compile(
     r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}"
     r"(?::[0-9]{2}(?:[.][0-9]{1,6})?)?(?:Z|[+-][0-9]{2}:[0-5][0-9])"
 )
-_FIELDS = {"id", "at", "cron", "tz", "late", "route", "body"}
+_FIELDS = {"id", "at", "cron", "every", "tz", "late", "route", "body"}
 
 
 @dataclass(frozen=True)
@@ -42,6 +44,7 @@ class AppSchedule:
     tz: str
     late: int
     cutoff: float | None
+    every: int | None = None
 
     def next_after(self, now: float) -> float | None:
         """Next nominal time strictly after now and any recurring cutoff.
@@ -50,14 +53,20 @@ class AppSchedule:
         """
         if self.at is not None:
             return self.at if self.at > now else None
-        assert self.cron is not None and self.cutoff is not None
+        assert self.cutoff is not None
+        if self.every is not None:
+            return interval_slot(self.cutoff, self.every, now, forward=True)
+        assert self.cron is not None
         return next_cron(self.cron, get_zone(self.tz), max(now, self.cutoff))
 
     def previous_at(self, now: float) -> float | None:
         """Latest occurrence at or before now, respecting recurring activation."""
         if self.at is not None:
             return self.at if self.at <= now else None
-        assert self.cron is not None and self.cutoff is not None
+        assert self.cutoff is not None
+        if self.every is not None:
+            return interval_slot(self.cutoff, self.every, now, forward=False)
+        assert self.cron is not None
         due = previous_cron(self.cron, get_zone(self.tz), now)
         return due if due is not None and due > self.cutoff else None
 
@@ -147,15 +156,15 @@ def _check_id(name):
     schedule_path(name)  # same ID grammar as workspace schedules
 
 
-def _entry(row, validate_route, max_body_bytes):
+def _entry(row, validate_route, max_body_bytes, min_interval):
     # A decoded NaN or lone surrogate must not reach the POST or poison peers.
     json.dumps(row, allow_nan=False, ensure_ascii=False).encode("utf-8")
     unknown = row.keys() - _FIELDS
     if unknown:
         raise ValueError(f"unknown fields: {', '.join(sorted(unknown))}")
-    if ("at" in row) == ("cron" in row):
-        raise ValueError("specify exactly one of at or cron")
-    for key in ("route", "at", "cron", "tz", "late"):
+    if len(row.keys() & {"at", "cron", "every"}) != 1:
+        raise ValueError("specify exactly one of at, cron or every")
+    for key in ("route", "at", "cron", "every", "tz", "late"):
         if key in row and not isinstance(row[key], str):
             raise ValueError(f"{key} must be a string")
     if not row.get("route"):
@@ -164,12 +173,22 @@ def _entry(row, validate_route, max_body_bytes):
     if late > _DAY:
         raise ValueError("late cannot exceed 1d")
     zone = row.get("tz", "UTC")
-    if "at" in row:
+    at = every = None
+    if "every" in row:
+        if "tz" in row:
+            raise ValueError("every measures elapsed time. Use tz only with cron")
+        every = parse_interval(row["every"], min_interval)
+    elif "at" in row:
         if "tz" in row or not _AT.fullmatch(row["at"]):
             raise ValueError("at requires an explicit UTC offset and no tz")
         at = datetime.fromisoformat(row["at"]).astimezone(UTC).timestamp()
     else:
-        at = None
+        if row["cron"].startswith("@every "):
+            raise ValueError('use "every": "5m" for intervals, or five fields for cron')
+        if len(row["cron"].split()) == 6:
+            raise ValueError(
+                'cron uses five fields (one minute minimum). Use "every": "10s" for elapsed seconds, subject to host limits'
+            )
         try:
             get_zone(zone)
         except OSError as exc:
@@ -183,11 +202,11 @@ def _entry(row, validate_route, max_body_bytes):
         compact_json({"schedules": {row["id"]: {"body": body}}})
     validate_route(row["route"])
     return AppSchedule(
-        row["id"], row["route"], body, at, row.get("cron"), zone, late, None
+        row["id"], row["route"], body, at, row.get("cron"), zone, late, None, every
     )
 
 
-def _validate(entries, validate_route, max_body_bytes):
+def _validate(entries, validate_route, max_body_bytes, min_interval):
     positions = {}
     schedules, errors, ignored = {}, {}, {}
     for index, row in enumerate(entries):
@@ -204,7 +223,7 @@ def _validate(entries, validate_route, max_body_bytes):
             continue
         try:
             schedules[name] = _entry(
-                entries[indices[0]], validate_route, max_body_bytes
+                entries[indices[0]], validate_route, max_body_bytes, min_interval
             )
         except (ValueError, OverflowError, RecursionError) as exc:
             errors[name] = str(exc)
@@ -222,6 +241,7 @@ class AppScheduleRegistry:
         self,
         store: Store,
         *,
+        min_interval: int = 60,
         history: int = 50,
         max_entries: int = 1000,
         max_bytes: int = 1_000_000,
@@ -229,6 +249,9 @@ class AppScheduleRegistry:
     ):
         if min(history, max_entries, max_bytes, max_body_bytes) < 1:
             raise ValueError("history and limits must be positive")
+        if type(min_interval) is not int or min_interval < 1:
+            raise ValueError("min_interval must be a positive whole number of seconds")
+        self.min_interval = min_interval
         self.store = store
         self.history = history
         self.max_entries = max_entries
@@ -338,7 +361,7 @@ class AppScheduleRegistry:
             return self.suspend(view, "expected JSON entries")
         try:
             valid, errors, ignored = _validate(
-                rows, validate_route, self.max_body_bytes
+                rows, validate_route, self.max_body_bytes, self.min_interval
             )
         except Exception as exc:
             # Only a validator's ValueError denotes a bad route. An unavailable
@@ -352,9 +375,13 @@ class AppScheduleRegistry:
             schedules = {}
             for name, spec in valid.items():
                 row = vars(spec).copy()
-                if spec.cron is not None:
+                if spec.at is None:
                     previous = old.get(name)
-                    cadence = [spec.cron, spec.tz]
+                    cadence = (
+                        [None, spec.every]
+                        if spec.every is not None
+                        else [spec.cron, spec.tz]
+                    )
                     cutoff = (
                         previous[2] if previous and previous[:2] == cadence else now
                     )
@@ -417,6 +444,8 @@ class AppScheduleRegistry:
             ):
                 return None, {}, set()
             spec = AppSchedule(**state["schedules"][id])
+            if spec.every is not None and spec.every < self.min_interval:
+                return None, {}, set()
             nominal = spec.previous_at(now)
             if nominal != due or (
                 now <= due + spec.late and due + _DAY < state.get("pruned", -math.inf)

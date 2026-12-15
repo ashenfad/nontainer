@@ -16,7 +16,7 @@ from nontainer.wscron import register_wscron
 
 NOW = datetime.fromisoformat("2026-05-01T09:02:00Z").timestamp()
 END = NOW + 7200
-LAST = END - 120
+LAST = END - 300
 PATH = "cron/watch.cron"
 ADD = "ws-cron add --name watch --every 5m --writes --until +2h 'echo checked >> out'"
 
@@ -144,7 +144,7 @@ def test_edit_during_open_shortens_window(scheduled):
     ws.terminal(ADD)
 
     def shorten(*_):
-        ws.files.write(PATH, ws.files.read(PATH).replace(b"11:02:", b"11:00:"))
+        ws.files.write(PATH, ws.files.read(PATH).replace(b"11:02:", b"10:57:"))
         return nullcontext(ws)
 
     result = run_fire(
@@ -209,3 +209,20 @@ def test_extending_the_window_does_not_replay_claims(scheduled):
     assert run(LAST, END).state == "duplicate"
     assert run(LAST + 300, LAST + 300).state == "ok"
     assert ws.files.read("out") == b"checked\nchecked\n"
+
+
+def test_elapsed_grid_survives_resume_and_file_edits(scheduled, monkeypatch):
+    ws, store, _ = scheduled
+    assert ws.terminal(ADD)
+    assert b"@every 5m" in ws.files.read(PATH)
+    assert "09:07:00Z" in ws.terminal("ws-cron next watch").stdout
+    assert ws.terminal("ws-cron pause watch")
+    monkeypatch.setattr("nontainer.wscron.time", lambda: NOW + 321)
+    assert ws.terminal("ws-cron resume watch")
+    spec = store.schedules("main")[1]["watch"]
+    assert spec.since == NOW and spec.previous_at(NOW + 321) is None
+    assert spec.next_after(NOW + 321) == NOW + 600
+    ws.files.write(PATH, ws.files.read(PATH).replace(b"@every 5m", b"@every 7m"))
+    assert store.schedules("main")[1]["watch"].next_after(NOW + 321) == NOW + 420
+    assert ws.terminal("ws-cron add --name wall '*/5 * * * *' 'echo hi'")
+    assert "09:10:00Z" in ws.terminal("ws-cron next wall").stdout

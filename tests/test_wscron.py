@@ -96,7 +96,7 @@ def test_add_and_list_see_working_tree_before_commit(scheduled):
     commit, specs, errors = store.schedules("main", root="/jobs")
     assert not errors
     assert commit == result.commit
-    assert specs["check"].when == "*/5 * * * *"
+    assert specs["check"].when == "@every 5m"
     assert specs["check"].command == "python scripts/check.py"
     assert "syncing" in ws.terminal("ws-cron ls").stdout
     registry.mark_reconciled("main", commit)
@@ -116,7 +116,7 @@ def test_add_and_list_see_working_tree_before_commit(scheduled):
     [
         ("ws-cron add */5 '*' '*' '*' '*' echo hello", "quote the command"),
         ("ws-cron add '0 0 * * * *' 'echo hello'", "five fields"),
-        ("ws-cron add --every 7m 'echo hello'", "cannot express"),
+        ("ws-cron add --every 59s 'echo hello'", "minimum interval"),
         (
             "ws-cron add --notify 'fail writes=true' '@hourly' 'echo hello'",
             "single value",
