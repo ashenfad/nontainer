@@ -296,6 +296,19 @@ def test_delete_rejects_bad_session_id(tmp_path):
         AgentFSProvider.delete(tmp_path, {"../escape"})
 
 
+def test_dot_session_can_be_reopened_listed_and_deleted(tmp_path):
+    from nontainer import Store
+
+    with Store(tmp_path, backend="agentfs") as store:
+        with store.open(".memory") as ws:
+            ws.files.write("note", "hello")
+        assert store.sessions() == [".memory"]
+        with store.open(".memory") as ws:
+            assert ws.files.read("note") == b"hello"
+        store.delete(".memory")
+        assert not store.sessions()
+
+
 def test_store_delete_convenience(tmp_path):
     from nontainer import Store
 
