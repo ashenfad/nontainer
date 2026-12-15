@@ -374,6 +374,9 @@ class CallRows:
     fire_claims: dict[str, float] = field(default_factory=dict)
     """Settled occurrence ids with their deduplication expiry."""
 
+    failure_notices: dict[str, tuple[float, str]] = field(default_factory=dict)
+    """Last automatic failure notice per recurring job (due, fingerprint)."""
+
     def runs(self, child: str) -> list[Call]:
         """Child ``child``'s runs the table still holds, oldest first."""
         return sorted(
@@ -419,6 +422,7 @@ def _copy_rows(rows: CallRows) -> CallRows:
         dict(rows.closed),
         dict(rows.children),
         dict(rows.fire_claims),
+        dict(rows.failure_notices),
     )
 
 
@@ -500,6 +504,7 @@ def _encode_rows(rows: CallRows) -> bytes:
             "closed": rows.closed,
             "children": children,
             "fire_claims": rows.fire_claims,
+            "failure_notices": rows.failure_notices,
         }
     )
 
@@ -514,6 +519,7 @@ def _decode_rows(raw: bytes) -> CallRows:
         data.get("closed", {}),
         {c.name: c for c in children},
         data.get("fire_claims", {}),
+        {name: tuple(pair) for name, pair in data.get("failure_notices", {}).items()},
     )
 
 

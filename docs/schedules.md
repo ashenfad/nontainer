@@ -15,6 +15,15 @@ Quote the command at creation so variables such as `$CRON_DUE` expand when it ru
 
 A fire can deliver a `ws-wake` note to the next turn. Its command and output are attributed to the schedule. The host decides when to start a turn. Reading the note after a restart uses the same occurrence identity as the original delivery. Writes to an outside service happen as the command runs and can survive a subsequent timeout, cancellation or landing conflict. Use `$CRON_FIRE` as an idempotency key if the service supports one.
 
+With the default `--notify fail`, a recurring command that keeps failing
+the same way sends one automatic alert per 24 hours of nominal due
+times. A different diagnostic (including output tail), exit code or
+definition sends a fresh alert. A successful automatic run resets the
+streak. Every failure still counts toward auto-pause and appears in the
+bounded `ws-cron log NAME --failed` history. Explicit `ws-wake` messages,
+one-shots and manual runs bypass this filter. The decision is saved with
+the result, so a restart can finish delivering a pending alert once.
+
 Use `ws-cron add --every 7m 'python poll.py'` for elapsed intervals
 (minimum 1m). This writes `@every 7m` with a UTC `since` anchor. An
 interval created at 09:03 first runs at 09:10. Edits keep the anchor.

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import logging
 import math
 import secrets
@@ -353,6 +354,7 @@ def run_fire(
         fire={
             **asdict(fire),
             "lease": lease,
+            "recurring": spec is not None and spec.at is None,
             "result": None if verdict is None else asdict(verdict),
             "root": root,
             "compact_after": _compact_after(fire, spec),
@@ -570,6 +572,7 @@ def _execute(
             live,
             **asdict(fire),
             root=ws.root,
+            recurring=spec is not None and spec.at is None,
             compact_after=_compact_after(fire, spec),
         ):
             return FireResult(
@@ -876,6 +879,36 @@ def _result_metadata(result: FireResult) -> dict[str, Any]:
     return data
 
 
+def _failure_notice(rows: CallRows, fire: dict, result: FireResult, note):
+    """Decide with the result CAS so retries replay exactly the same note."""
+    if fire["manual"] or not fire.get("recurring"):
+        return note
+    name, due = fire["name"], fire["due"]
+    for key, (when, _) in list(rows.failure_notices.items()):
+        if when + _DAY <= due:
+            del rows.failure_notices[key]
+    previous = rows.failure_notices.get(name)
+    if previous and previous[0] > due:
+        # A late completion cannot erase the newer decision.
+        return note
+    if result.state == "ok":
+        rows.failure_notices.pop(name, None)
+    elif (
+        result.state in ("failed", "lost")
+        and note
+        and note["label"] == "ws-cron"
+        and not note["final"]
+    ):
+        # Keep command output private to the existing log and inbox.
+        signature = hashlib.sha256(
+            f"{fire['revision']}:{result.exit}:{note['text']}".encode()
+        ).hexdigest()
+        if previous and previous[1] == signature:
+            return None
+        rows.failure_notices[name] = (due, signature)
+    return note
+
+
 def _put_result(
     table: CallTable,
     row: Call,
@@ -900,7 +933,8 @@ def _put_result(
         current = rows.calls.get(row.id)
         if current != row:
             return False, {}, set()
-        fire = {**row.fire, "result": _result_metadata(result), "note": note}
+        notice = _failure_notice(rows, row.fire, result, note)
+        fire = {**row.fire, "result": _result_metadata(result), "note": notice}
         fire.pop("draft", None)
         rows.calls[row.id] = replace(
             row,
