@@ -154,7 +154,12 @@ def test_scheduled_poll_with_no_runner_or_sender(tmp_path):
         store.open(".memory") as ws,
         store.open("worker") as worker,
     ):
-        peers = lambda: [SessionPeer("worker")]
+        polls = []
+
+        def peers():
+            polls.append(True)
+            return [SessionPeer("worker")]
+
         tools = Toolset(ws, session_directory=peers, send_to=["worker"])
         grant = scheduled_directory(ws, peers)
         record(worker, "first")
@@ -172,9 +177,11 @@ for line in sys.stdin:
         define(ws, "ws-sessions directory --jsonl | python check.py | ws-wake -")
         assert fire(ws, tools).state == "failed"
         assert tools.terminal("ws-cron run poll").is_error
+        assert len(polls) == 1  # Only the interactive read, never the preview.
         worker.files.write("scratch", "file change")
         quiet = fire(ws, grant)
         assert quiet.state == "ok" and not quiet.wake
+        assert len(polls) == 2
         record(worker, "first", "second")
         changed = fire(ws, grant)
         assert changed.state == "ok" and changed.wake
@@ -201,3 +208,57 @@ def test_directory_and_delegation_are_independent():
             peer, jobs = outcome.output_tail.splitlines()
             assert json.loads(peer)["session"] == "worker"
             assert json.loads(jobs) == []
+
+
+@pytest.mark.parametrize("when", ["before", "after"])
+def test_directory_skips_peer_deleted_during_snapshot(monkeypatch, when):
+    with Store(memory=True) as store, store.open("home") as ws, store.open("other"):
+        with store.open("gone") as gone:
+            record(gone, "unique")
+            head = gone.head
+        snapshot = store.repo.snapshot
+
+        def disappearing(*, commit):
+            if commit != head:
+                return snapshot(commit=commit)
+            if when == "before":
+                store.delete("gone", min_age=0)
+            state = snapshot(commit=commit)
+            if when == "after":
+                store.delete("gone", min_age=0)
+            return state
+
+        monkeypatch.setattr(store.repo, "snapshot", disappearing)
+        peers = lambda: [SessionPeer("gone"), SessionPeer("other")]
+        result = Toolset(ws, session_directory=peers).terminal(
+            "ws-sessions directory --json"
+        )
+        assert not result.is_error
+        assert [row["session"] for row in json.loads(result.text)] == ["other"]
+        assert not store.exists("gone")
+
+
+def test_directory_includes_selected_user_fork_while_list_reports_jobs():
+    class Runner:
+        def run(self, session, task, *, budget=None):
+            return "ok"
+
+    with Store(memory=True) as store, store.open("home") as ws:
+        record(ws, "first")
+        with (
+            ws.fork("home.copy") as copy,
+            Sessions(ws, Runner(), inbox=ws.inbox()) as helper,
+        ):
+            tools = Toolset(
+                ws,
+                sessions=helper,
+                sessions_interface="terminal",
+                session_directory=lambda: [SessionPeer(copy.session)],
+            )
+            assert not tools.terminal("ws-sessions ask --wait check").is_error
+            (job,) = helper.list()
+            (peer,) = json.loads(tools.terminal("ws-sessions directory --json").text)
+            assert peer["session"] == copy.session and peer["activity"]
+            assert peer["head"] == copy.head
+            (listed,) = json.loads(tools.terminal("ws-sessions list -a --json").text)
+            assert listed["name"] == job.name != copy.session
