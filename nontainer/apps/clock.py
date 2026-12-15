@@ -623,6 +623,9 @@ class AppScheduleClock:
             target.refresh_at = -math.inf
             return None
         if fresh.discovery_error:
+            # Our failed refresh advanced the generation but kept the specs.
+            # since() still requires the same ID and nominal due on recovery.
+            target.waits = (fresh.generation, target.waits[1])
             target.failures = min(target.failures + 1, 7)
             target.refresh_at = clock() + min(
                 self.refresh, 60, 2 ** (target.failures - 1)
