@@ -2045,3 +2045,24 @@ relative-URL rule holds unchanged.
   picks the executor's driver or the host browser. An embedder that
   sets a driver on the config gets it for `test_app` and not yet for
   the unit tier.
+
+## Simulate a draft over time
+
+`ws-app-cron simulate [ID] --for 35s [--from 2030-01-01T00:00Z]`
+runs all jobs unless an ID is supplied. It freezes the draft once, uses
+one temporary registry and shares the selected test resources across
+all occurrences. Time starts at the supplied instant or now. Recurring
+slots start strictly after activation and include the end. A one-shot
+already due at activation follows its late window. A test-only warning
+identifies intervals below the live minimum.
+
+The simulator selects in due-time then ID order, dispatches serially and
+rediscovers after writes. It exercises admission, claims, scheduled POSTs
+and settlement. It does not model concurrent workers, handler elapsed
+time, visitor traffic or deployment holds. Use `req.cron.due` in handlers
+and check test resources for effects.
+
+The command caps the window at 366 days, decisions at 100 and detailed
+output at 20 rows. A 30-second budget is checked between calls. Each
+in-flight request retains its host deadline. A limit or failed POST
+ends the command with an error. Earlier test writes persist.

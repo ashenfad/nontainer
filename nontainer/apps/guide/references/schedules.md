@@ -50,3 +50,13 @@ Use `req.cron.due` for the scheduled instant. The handler's wall clock
 does not advance to match it. Each command uses fresh schedule history.
 Test data persists. Verify the resulting data. Confirm activation
 separately before reporting that the schedule is running.
+
+## Test several occurrences
+
+Run `ws-app-cron simulate daily --from 2030-01-02T00:00Z --for 2d`.
+Omit the ID to run **all** discovered jobs. Omit `--from` to start now.
+Simulation advances scheduler time to each due instant without sleeping.
+Jobs share one test environment and one temporary history. Check the
+resulting rows. Use a fixed start and repeat to detect duplicate effects.
+Only the scheduler and `req.cron.due` follow this timeline. Python and
+browser clocks keep running normally.
