@@ -13,6 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Use `every` on app routes and `ws-cron add --every` for elapsed time from activation. New workspace intervals persist as `@every`. Existing five-field files remain calendar schedules.
 
+### Changed
+
+- The terminal now requires Termish 0.8.0 for nested `for` loops and
+  `date -d` in Python workspaces. The terminal guide reflects loop support.
+
 ### Added
 
 - Preview draft app schedules with `ws-app-cron next ID [-n N]` or test
