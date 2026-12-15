@@ -83,6 +83,8 @@ class AppScheduleRun:
     body: Any
     started: float
     coalesced: int = 0
+    every: int | None = None
+    waited: float = 0
 
 
 @dataclass(frozen=True)
@@ -96,6 +98,23 @@ class AppScheduleRecord:
     finished: float
     error: str | None
     coalesced: int = 0
+
+
+@dataclass(frozen=True)
+class AppScheduleStats:
+    """Settled decisions for one ID, independent of the shared history cap."""
+
+    last: AppScheduleRecord
+    runs: int = 0
+    failures: int = 0
+    consecutive_failures: int = 0
+    missed: int = 0
+    overlaps: int = 0
+    coalesced: int = 0
+    overruns: int = 0
+    last_lag: float | None = None
+    last_duration: float | None = None
+    last_wait: float | None = None
 
 
 @dataclass(frozen=True)
@@ -116,6 +135,8 @@ class AppScheduleSnapshot:
     # Latest interval decision on the current grid. Older slots skipped
     # during downtime stay skipped even when another clock runs behind.
     through: dict[str, float] = field(default_factory=dict)
+    stats: dict[str, AppScheduleStats] = field(default_factory=dict)
+    claim_bytes: int = 0
 
     def candidates(self, now: float) -> dict[str, float]:
         """Unsettled nominal times worth checking against a fresh discovery.
@@ -198,6 +219,11 @@ def _snapshot(deployment, state):
         tuple(AppScheduleRecord(**v) for v in state.get("history", [])),
         {name: ClaimTimes(blocks) for name, blocks in state.get("claims", {}).items()},
         state.get("through", {}),
+        {
+            name: AppScheduleStats(**{**row, "last": AppScheduleRecord(**row["last"])})
+            for name, row in state.get("stats", {}).items()
+        },
+        len(compact_json(state.get("claims", {}))),
     )
 
 
@@ -475,6 +501,14 @@ class AppScheduleRegistry:
                 ignored=ignored,
                 discovery_error=None,
             )
+            # Keep one summary per present ID. Removing a definition clears
+            # its summary independently of the exact deduplication window.
+            if "stats" in state:
+                state["stats"] = {
+                    name: row
+                    for name, row in state["stats"].items()
+                    if name in schedules or name in errors
+                }
             # Keep the latest decision for a long-lived one-shot or sparse cron
             # so it cannot turn into a new miss after its late window closes.
             claims = state.get("claims", {})
@@ -490,13 +524,39 @@ class AppScheduleRegistry:
 
         return self._publish(view, edit)
 
-    def _record(self, state, record):
+    def _record(self, state, record, *, run=None, duration=None):
         append_claim(
             state.setdefault("claims", {}).setdefault(record.id, []), record.due
         )
         history = state.setdefault("history", [])
-        history.insert(0, asdict(record))
+        row = asdict(record)
+        history.insert(0, row)
         del history[self.history :]
+        if record.id not in state["schedules"] and record.id not in state["errors"]:
+            return
+        stats = state.setdefault("stats", {}).setdefault(record.id, {})
+        stats["last"] = row
+        stats["coalesced"] = stats.get("coalesced", 0) + record.coalesced
+        if record.started is None:
+            key = "missed" if record.state == "missed" else "overlaps"
+            stats[key] = stats.get(key, 0) + 1
+            return
+        elapsed = (
+            max(0, record.finished - record.started) if duration is None else duration
+        )
+        stats.update(
+            runs=stats.get("runs", 0) + 1,
+            last_lag=max(0, record.started - record.due),
+            last_duration=elapsed,
+            last_wait=run.waited if run else 0,
+        )
+        if run and run.every and elapsed > run.every:
+            stats["overruns"] = stats.get("overruns", 0) + 1
+        if record.state == "failed":
+            stats["failures"] = stats.get("failures", 0) + 1
+            stats["consecutive_failures"] = stats.get("consecutive_failures", 0) + 1
+        elif record.state == "ok":
+            stats["consecutive_failures"] = 0
 
     def admit(
         self,
@@ -506,10 +566,13 @@ class AppScheduleRegistry:
         *,
         now: float,
         allow_start: bool = True,
+        waited: float = 0,
     ) -> AppScheduleRun | None:
         """Return the pinned POST to the winner only. Record misses and overlaps
         even when allow_start=False leaves runnable work for another tick.
         """
+        if not math.isfinite(waited) or waited < 0:
+            raise ValueError("expected finite nonnegative wait")
         if not math.isfinite(now) or not math.isfinite(due):
             raise ValueError("expected finite timestamps")
 
@@ -592,6 +655,8 @@ class AppScheduleRegistry:
                 spec.body,
                 now,
                 coalesced,
+                spec.every,
+                waited,
             )
             running[id] = vars(run).copy()
             return run, {}, set()
@@ -605,8 +670,11 @@ class AppScheduleRegistry:
         *,
         now: float,
         error: str | None = None,
+        duration: float | None = None,
     ) -> bool:
         """Settle a running occurrence once, even after disable or rollback."""
+        if duration is not None and (not math.isfinite(duration) or duration < 0):
+            raise ValueError("expected finite nonnegative duration")
         if outcome not in ("ok", "failed", "cancelled", "unknown") or not math.isfinite(
             now
         ):
@@ -630,6 +698,8 @@ class AppScheduleRegistry:
                     error,
                     active.coalesced,
                 ),
+                run=active,
+                duration=duration,
             )
             return True, {}, set()
 

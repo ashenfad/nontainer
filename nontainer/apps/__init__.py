@@ -20,6 +20,7 @@ Usage::
 
 from .browser import configure_browser, shutdown_browser
 from .clock import (
+    AppDiscoveryStats,
     AppScheduleBudget,
     AppScheduleClock,
     AppScheduleDeferral,
@@ -46,7 +47,7 @@ from .dispatch import (
 )
 from .driver import AppDriver, DriveReport, DriveSpec
 from .libraries import BrowserLibraries, browser_paths
-from .schedules import AppScheduleRegistry, AppScheduleRun
+from .schedules import AppScheduleRegistry, AppScheduleRun, AppScheduleStats
 from .skill import AppSkill, skill_files, skill_mounts
 from .testapp import (
     ActionResult,
@@ -77,6 +78,7 @@ def __getattr__(name):
 
 __all__ = [
     "AppRuntime",
+    "AppDiscoveryStats",
     "AppScheduleBudget",
     "AppScheduleClock",
     "AppScheduleDeferral",
@@ -84,6 +86,7 @@ __all__ = [
     "AppScheduleRejected",
     "AppScheduleResult",
     "AppScheduleRun",
+    "AppScheduleStats",
     "app_runtime",
     "AppsConfig",
     "BrowserLibraries",

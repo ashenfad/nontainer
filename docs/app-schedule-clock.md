@@ -259,3 +259,14 @@ worker and any outstanding calls can no longer act, settle the specific
 run with `registry.finish(run, "unknown", now=time())`. This preserves the
 claim. Never replay an uncertain write blindly. Deduplicate external
 effects using a business key or `req.cron.fire`.
+
+## Diagnostics
+
+`clock.discovery_stats(deployment)` returns an immutable snapshot or
+`None` for an unwatched deployment. It includes reads, retries, failures,
+the consecutive failure count, the last read duration in seconds and the
+earliest Unix retry time during backoff. Replacing a watch resets these
+local counts. Parallel reads time the discovery call itself. Each current
+deferral includes `since`, the first observed wait for that nominal slot.
+Use [registry statistics](app-schedule-registry.md#inspecting-schedule-health)
+for durable job outcomes.

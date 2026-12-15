@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- Keep per-ID schedule health across history eviction and report discovery retries, claim bytes and observed wait time.
+
 - Opt into a shared start budget for one-shots and sub-minute intervals on an app clock. Inspect deferred IDs and optionally cap fast interval definitions per deployment.
 
 - Give published deployments and schedule IDs fair turns. Bound discovery and admission attempts per tick, back off failed reads and optionally discover independent deployments in parallel.
