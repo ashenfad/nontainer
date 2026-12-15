@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- Supply `submit` and optional `cancel` to `AppScheduleClock` to run scheduled POSTs on host workers. Discovery can use a version-bound callback. The registry remains usable without the clock.
+
 - Record skipped interval slots as a `coalesced` count per decision. A slow clock cannot reopen a folded slot after restart.
 
 - Simulate multiple scheduled POSTs without waiting with `ws-app-cron simulate [ID] --for DURATION [--from TIME]`.

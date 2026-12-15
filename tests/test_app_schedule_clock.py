@@ -338,3 +338,14 @@ def test_elapsed_clock_restarts_and_resumes_on_original_grid(registry):
         assert clock.tick(NINE + 80)[0].coalesced == 0
         clock.drain()
         assert [kw["due"].timestamp() - NINE for _, kw in jobs.calls] == [10, 40, 80]
+
+
+def test_host_discovery_with_local_jobs(registry):
+    jobs = Runtime()
+    registry.bind("d", "v1", now=NINE)
+    with closing(AppScheduleClock(registry)) as clock:
+        clock.watch("d", "v1", discovery=lambda: [reminder("a")], jobs=jobs)
+        (run,) = clock.tick(NINE)
+        clock.drain()
+        assert jobs.calls[0][1]["fire"] == run.fire
+        assert registry.snapshot("d").history[0].state == "ok"

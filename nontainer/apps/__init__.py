@@ -19,7 +19,7 @@ Usage::
 """
 
 from .browser import configure_browser, shutdown_browser
-from .clock import AppScheduleClock
+from .clock import AppScheduleClock, AppScheduleRejected, AppScheduleResult
 from .contract import (
     Cron,
     HttpError,
@@ -40,7 +40,7 @@ from .dispatch import (
 )
 from .driver import AppDriver, DriveReport, DriveSpec
 from .libraries import BrowserLibraries, browser_paths
-from .schedules import AppScheduleRegistry
+from .schedules import AppScheduleRegistry, AppScheduleRun
 from .skill import AppSkill, skill_files, skill_mounts
 from .testapp import (
     ActionResult,
@@ -73,6 +73,9 @@ __all__ = [
     "AppRuntime",
     "AppScheduleClock",
     "AppScheduleRegistry",
+    "AppScheduleRejected",
+    "AppScheduleResult",
+    "AppScheduleRun",
     "app_runtime",
     "AppsConfig",
     "BrowserLibraries",

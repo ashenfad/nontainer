@@ -44,10 +44,97 @@ with (
         stop.wait(1)
 ```
 
+## Host workers
+
+Use `submit=` to keep the built-in clock's due-time checks, capacity limit
+and registry settlement while dispatching work through your own executor.
+The clock creates no local thread pool in this mode. Pass a dedicated
+discovery runtime to `watch` and omit `jobs`, or use callbacks for both
+discovery and validation. For a host-owned clock, use the
+[registry directly](app-schedule-registry.md#admit-one-occurrence).
+Neither the registry nor a worker needs to construct an `AppScheduleClock`.
+
+The following example takes a version-bound catalog and a host executor.
+The catalog returns definitions and checks which private POST routes exist.
+The executor runs `execute` with an admitted `AppScheduleRun`.
+
+```python
+from concurrent.futures import Future
+from contextlib import closing
+from time import time
+
+from nontainer.apps import AppScheduleClock, AppScheduleResult, AppScheduleRun
+
+
+def serve(registry, deployment, version, catalog, executor, execute, stop):
+    def submit(run: AppScheduleRun) -> Future[AppScheduleResult]:
+        return executor.submit(execute, run)
+
+    registry.bind(deployment, version, now=time())
+    with closing(AppScheduleClock(registry, submit=submit, max_workers=8)) as clock:
+        clock.watch(
+            deployment,
+            version,
+            discovery=catalog.list_schedules,
+            validate_route=catalog.require_post,
+        )
+        while not stop.is_set():
+            clock.tick()
+            stop.wait(1)
+```
+
+- `discovery()` returns the complete list for the watched deployment and
+  version. Keep it read-only and time-bounded. Discovery runs synchronously.
+  A thrown exception suspends admission. A new `watch` replaces the catalog
+  on rollout. Hints, rechecks and registry limits apply in either mode.
+- `validate_route(route)` returns normally for a valid POST. Raise
+  `ValueError` for a bad route, or another exception to suspend the
+  entire read. Supply it only when both phases use callbacks. When a local
+  job runtime is present it validates routes, otherwise a local reader
+  handles validation. A callback reader can also accompany local `jobs`.
+- `submit(run)` returns promptly with a distinct
+  `concurrent.futures.Future`. A slot stays occupied until completion
+  and settlement are observed by the clock. The worker executes the
+  pinned `deployment`, `version`, `route` and `body`. Forward the
+  `id`, `fire` and Unix `due` (converted to an aware UTC datetime for
+  `dispatch_scheduled`). Deduplicate deliveries using `fire`. The clock
+  owns admission and settlement. Do not claim the run again on the worker.
+- Hooks run inside the clock's dispatch lock. Avoid reentering
+  `watch`, `tick`, `drain`, `unwatch` or `close` from a hook. Completion
+  may run inline or on a worker thread. Keep the store open through
+  `close()`. The host owns its executor, transport and deadlines.
+
+### Outcomes and cancellation
+
+| Worker report | Clock action |
+|---|---|
+| `AppScheduleResult("ok")` | Settle a successful POST. |
+| `AppScheduleResult("failed", "HTTP 409")` | Record failure and up to 1,000 characters of diagnostic text. |
+| `AppScheduleResult("cancelled")` or a cancelled future | Record confirmed cancellation. Prior writes can survive. |
+| `AppScheduleResult("unknown")` | Settle an uncertain outcome **only after the worker can no longer act**. |
+| `AppScheduleRejected` raised by submission or reported by the future | The host guarantees the job was never accepted. Record failure and consume the slot. |
+| Other exception, invalid future or malformed result | Log the occurrence key and leave the durable claim running for host recovery. |
+
+The clock never automatically replays an admitted occurrence. After a lost
+acknowledgement the local slot is released, but the same schedule ID
+remains protected against overlap. See [recovery](#shutdown-and-recovery)
+before clearing that claim. A future that never completes holds its slot
+and blocks draining. Bound remote waits and arrange recovery on timeout.
+
+On disable or disable/re-enable, the next tick calls `cancel(run)` if
+configured. This optional hook requests interruption and returns promptly.
+If it raises, the clock logs the failure and tries again on the next tick.
+The future must still signal the actual outcome, including a success that
+raced cancellation. With no hook the clock calls `future.cancel()`. A queue
+adapter must mark its future running before work can escape cancellation
+or supply a cancellation hook. Check the active claim and deployment
+controls again before a queued worker starts. A version switch alone
+preserves the original run.
+
 ## Refresh and dispatch
 
-- `tick()` reads deployments serially, launches POSTs in the background and
-  returns the admitted runs. Inspect `registry.snapshot(deployment)` for
+- `tick()` reads deployments serially and returns admitted runs, including
+  any that the host immediately rejects. Check the registry for outcomes. Inspect `registry.snapshot(deployment)` for
   running jobs, errors and history. For tests, `tick(now)` fixes the Unix
   time of discovery, admission and settlement. Use `clock.drain()` before
   checking outcomes. Real execution deadlines still apply.
@@ -71,7 +158,7 @@ with (
 - `max_workers` bounds concurrent POSTs per clock. When full, runnable
   work waits unclaimed until another tick. Misses and overlaps can still
   be recorded. Allow capacity for discovery and visitors separately. Use
-  dedicated workspaces per deployment, separate from visitors. Grant
+  dedicated local workspaces per deployment, separate from visitors. Grant
   thread-safe objects and bound their calls independently. A
   [worker deadline](apps.md#a-hard-deadline-request_deadline) cannot
   stop a host call already in progress.
