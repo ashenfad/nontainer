@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- Compact regular app schedule claims while preserving exact membership. Snapshot claims are read-only sequences. Upgrade all registry clients together before writing the new format.
+
 - Supply `submit` and optional `cancel` to `AppScheduleClock` to run scheduled POSTs on host workers. Discovery can use a version-bound callback. The registry remains usable without the clock.
 
 - Record skipped interval slots as a `coalesced` count per decision. A slow clock cannot reopen a folded slot after restart.

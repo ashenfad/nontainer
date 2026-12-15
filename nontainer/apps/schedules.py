@@ -6,7 +6,7 @@ import hashlib
 import json
 import math
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
@@ -22,6 +22,7 @@ from ..schedule_specs import (
     schedule_path,
     validate_cron,
 )
+from ._claims import ClaimTimes, append_claim, compact, prune
 
 if TYPE_CHECKING:
     from ..store import Store
@@ -111,7 +112,7 @@ class AppScheduleSnapshot:
     holds: dict[str, str]
     running: dict[str, AppScheduleRun]
     history: tuple[AppScheduleRecord, ...]
-    claims: dict[str, list[float]] = field(default_factory=dict)
+    claims: dict[str, Sequence[float]] = field(default_factory=dict)
     # Latest interval decision on the current grid. Older slots skipped
     # during downtime stay skipped even when another clock runs behind.
     through: dict[str, float] = field(default_factory=dict)
@@ -138,8 +139,23 @@ class AppScheduleSnapshot:
         return due
 
 
+def _encode_state(state: dict) -> bytes:
+    # A tagged pair keeps older object-only readers from silently treating
+    # a compact run as an unclaimed timestamp and replaying its effects.
+    return compact_json(["claims-v1", state])
+
+
 def _decode_state(raw: bytes) -> dict:
-    state = json.loads(raw)
+    data = json.loads(raw)
+    if isinstance(data, dict):
+        state = data
+        for name, dues in state.get("claims", {}).items():
+            state["claims"][name] = compact(dues)
+    elif isinstance(data, list) and len(data) == 2 and data[0] == "claims-v1":
+        state = data[1]
+    else:
+        raise ValueError("unsupported app schedule registry format")
+
     if "through" in state:
         return state
 
@@ -149,7 +165,7 @@ def _decode_state(raw: bytes) -> dict:
     for name, (cron, period, anchor) in state.get("cadences", {}).items():
         if cron is not None:
             continue
-        decisions = list(state.get("claims", {}).get(name, ()))
+        decisions = list(ClaimTimes(state.get("claims", {}).get(name, ())))
         if run := state.get("running", {}).get(name):
             decisions.append(run["due"])
         latest = max(
@@ -180,7 +196,7 @@ def _snapshot(deployment, state):
         state.get("holds", {}),
         {k: AppScheduleRun(**v) for k, v in state.get("running", {}).items()},
         tuple(AppScheduleRecord(**v) for v in state.get("history", [])),
-        state.get("claims", {}),
+        {name: ClaimTimes(blocks) for name, blocks in state.get("claims", {}).items()},
         state.get("through", {}),
     )
 
@@ -301,7 +317,7 @@ class AppScheduleRegistry:
             f"@nontainer/app-schedules/{deployment}/",
             body_dir="bodies/",
             empty=dict,
-            encode=compact_json,
+            encode=_encode_state,
             decode=_decode_state,
             dump=compact_json,
             load=json.loads,
@@ -441,10 +457,10 @@ class AppScheduleRegistry:
             # Keep the latest decision for a long-lived one-shot or sparse cron
             # so it cannot turn into a new miss after its late window closes.
             claims = state.get("claims", {})
-            for name, dues in list(claims.items()):
-                keep = max(dues) if name in schedules or name in errors else None
-                claims[name] = [due for due in dues if due == keep or due + _DAY >= now]
-                if len(claims[name]) < len(dues):
+            for name, blocks in list(claims.items()):
+                if prune(
+                    blocks, now, _DAY, keep_latest=name in schedules or name in errors
+                ):
                     # A slow clock cannot reopen a window after another clock
                     # has already reclaimed its deduplication evidence.
                     state["pruned"] = max(now, state.get("pruned", now))
@@ -454,7 +470,9 @@ class AppScheduleRegistry:
         return self._publish(view, edit)
 
     def _record(self, state, record):
-        state.setdefault("claims", {}).setdefault(record.id, []).append(record.due)
+        append_claim(
+            state.setdefault("claims", {}).setdefault(record.id, []), record.due
+        )
         history = state.setdefault("history", [])
         history.insert(0, asdict(record))
         del history[self.history :]
@@ -484,7 +502,7 @@ class AppScheduleRegistry:
                 or id not in state["schedules"]
                 or due < state.get("resumed", -math.inf)
                 or due <= state.get("through", {}).get(id, -math.inf)
-                or due in state.get("claims", {}).get(id, [])
+                or due in ClaimTimes(state.get("claims", {}).get(id, ()))
             ):
                 return None, {}, set()
             spec = AppSchedule(**state["schedules"][id])

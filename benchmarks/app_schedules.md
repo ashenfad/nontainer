@@ -63,12 +63,25 @@ discovery code, workers and handler costs are outside this metric.
 The [Studio workload](https://github.com/ashenfad/nontainer-studio/pull/159)
 exercises live workers and visitors separately.
 
-## What to compare next
+## Compact claims
 
-Repeat the same traces before changing dispatch order. Check that regular
-schedules take less space and CPU, including the minute case. Preserve
-exact decisions across holes, fractional timestamps, version changes and
-the inclusive retention boundary. The seeded randomized tests use a plain
-set as the reference. A last-seen timestamp alone would lose unclaimed
-holes when an ID becomes a one-shot. These measurements do not establish
-a safe minimum interval for a production deployment.
+The [compact run](app_schedules_compact.jsonl) repeats the same commands
+and seed on the same machine as the [flat baseline](app_schedules.jsonl).
+These are day-two medians for ten aligned jobs on SQLite after warm-up.
+Each pair gives the flat value followed by the compact value.
+
+| Period | Exact retained slots | Registry bytes | Bytes written per batch | CPU, ms | Elapsed, ms |
+|---|---:|---:|---:|---:|---:|
+| 60 s | 14,400 | 229,064 / 13,328 | 4,814,104 / 282,148 | 119.807 / 5.074 | 121.0 / 5.074 |
+| 10 s | 86,400 | 1,309,064 / 13,328 | 27,494,104 / 282,148 | 691.472 / 5.034 | 694.995 / 5.041 |
+
+Both compact workloads write the same amount because each ID needs one
+run regardless of its stride. The 50 recent records still take space.
+Both workloads still commit 21 writes per batch. Switching to a different
+transaction model would be a separate decision. With the memory backend
+the ten-second batch took 4.218 ms, down from 672.86 ms.
+
+These are synthetic regular histories. Irregular decisions, gaps and
+out-of-order completions can require more runs or single timestamps.
+In the worst case, storage still scales with retained decisions. The
+benchmark excludes contention, app discovery, handlers and worker queues.
