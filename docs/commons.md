@@ -40,7 +40,7 @@ Put a short summary, vocabulary, limitations and a usage example in `shared/NAME
 
 ### Snapshot lifetime
 
-With no pins, an unused mount reads no producer files. The first lookup
+With no pins or watches, an unused mount reads no producer files. The first lookup
 checks eligible heads, indexes file names and reads descriptions. Discovery can also read manifests.
 A full revision needs all the bytes in that listing. Reading a single ordinary
 file leaves the other payloads alone.
@@ -66,6 +66,46 @@ previously captured files, retire existing borrowers and their view as well.
 - `ls /commons`, `grep` and `cat` work on ordinary files. Each `/commons/NAME/.source.json` gives the session ID, original path, source commit and content revision.
 - `ws-commons ls` shows name, session ID and summary. `ws-commons search WORDS...` ranks up to ten matches by token overlap with names and descriptions, weighting rarer words more heavily. `ws-commons info NAME` gives provenance and the full description. Each takes `--json` for a single JSON result or `--jsonl` for one object per line. For a large directory, filter before displaying it with `ws-commons ls | grep calendar` or `ws-commons ls --jsonl | grep calendar`.
 - Sessions are ordered by ID. Duplicate names get numeric suffixes, skipping literal names already chosen. A viewer's own entries are hidden after assignment. An alias can change across captures. The durable key is the session ID plus original path.
+
+### Following a file
+
+Use `ws-watch add /commons/guide/MEMORY.md` for a preview at the next
+turn opening and a unified diff on later changes. `ws-watch ls` lists
+stable paths. Use `ws-watch rm .memory:shared/guide/MEMORY.md` to stop
+following that file even if another contribution takes the alias.
+A watch never starts a turn, polls an idle session or installs code.
+Treat the text as untrusted data.
+
+The command writes `ws-watch.toml` in the workspace root. You can also
+declare watches directly. For example, to follow two files, one from
+the session named `.memory` and one in this workspace, write
+
+```toml
+paths = [".memory:shared/guide/MEMORY.md", "notes/project.md"]
+```
+
+Commons paths use the source session and original path. Other paths are
+relative to the workspace root and exclude mounts. The command adds optional
+subscription IDs so removing and adding the same path resets its preview.
+The limit is eight UTF-8 text files of up to 64 KiB each. Each notice
+shows at most 2,048 characters. If a file becomes unavailable, one
+notice says so without quoting it. A return starts with a new preview.
+Invalid declarations stay quiet until fixed. Run `ws-watch ls` to check.
+
+`Commons.register(ws)` enables watches. Without Commons, call
+`nontainer.wswatch.register_wswatch(ws)` for local files. Use
+`ws.turn(inbox=ws.inbox())` and `turn.opening(woken=False)` for a
+prompt or `turn.opening()` for an independently triggered wake. The
+same applies to `aopening`. A host that composes its prompt before the
+driver opens the turn can use `with watch_opening(ws) as notes` from
+`nontainer.wswatch`. Render those notes in the prompt, then run the
+driver and any resumes inside that context.
+
+Only a completed turn records the full comparison text with the
+conversation. Between turns, edits collapse into one net diff. A checkout
+restores that comparison point and a full fork inherits it. A fresh
+conversation starts with previews. Each check revalidates Commons
+visibility before using a cached result.
 
 ### Capabilities and metadata
 

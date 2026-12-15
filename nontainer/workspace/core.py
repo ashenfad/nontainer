@@ -109,6 +109,7 @@ if TYPE_CHECKING:
     from ..store import Store
     from ..traces import TraceCommit
     from ..turns import Turn, Turns
+    from ..wswatch import Watches
 
 
 def _refuse_agent_tool(info: Mapping[str, Any] | None) -> None:
@@ -308,6 +309,7 @@ class Workspace:
         self._owns_store = False
         # This session's shared inbox, opened on first use by inbox().
         self._inbox: "Inbox | None" = None
+        self._watches: "Watches | None" = None
         # The store tag a frozen snapshot was opened at, stamped by the
         # store. Such a snapshot is read through a borrowed branch, so
         # its session names no origin: the tag is its identity, and
