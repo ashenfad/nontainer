@@ -4,8 +4,7 @@ on:
   push:
     branches: [ main ]
   pull_request:
-    # Also verify the service integration while it targets the environment PR.
-    branches: [ main, review/scoped-environments ]
+    branches: [ main ]
 
 jobs:
   test:
