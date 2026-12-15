@@ -109,3 +109,26 @@ ran at +10s and the clock returns at +45s, it selects +40s and reports
 two coalesced slots. An earlier clock cannot then start +20s or +30s.
 A worker shortage alone leaves the decision open. Elapsed slots before
 re-enabling are excluded. Calendar and one-shot records use zero.
+
+## Reading and upgrading claims
+
+`snapshot.claims[id]` is a read-only sequence of exact nominal timestamps
+in recording order. Use `due in snapshot.claims.get(id, ())` for membership.
+Length, indexing and membership work directly on the stored runs. Use
+`list(...)` only when you need every timestamp. A snapshot is advisory.
+Call `admit` for the atomic decision, including when using your own clock.
+
+The registry stores regularly spaced claims as a first timestamp, whole
+seconds between claims and a count. An exception can start a new run or
+remain a single timestamp. For example, if a job settles at +60, +120,
++180 and +300 seconds, changing the ID's definition to a one-shot at
++240 can still run it. Changing it to +120 cannot replay that occurrence.
+A cadence's `through` marker separately prevents backfill on the same grid.
+
+**Upgrade all processes sharing a store together.** Stop old readers and
+writers, drain workers and take a consistent backup before restarting.
+Old flat documents are readable. The first state change writes a tagged
+document that earlier SDKs cannot read. Rolling an app back to an older
+publication is safe on the new SDK. To downgrade the SDK, restore a
+compatible backup offline and reconcile any effects since that backup
+before enabling jobs again. Deleting registry state loses deduplication.
