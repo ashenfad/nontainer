@@ -563,3 +563,9 @@ def test_listing_after_commit(ws):
     assert ws.terminal("mkdir -p pkg && echo x > pkg/n.txt && ws-git commit -m seed")
     assert ws.terminal("ws-git ls HEAD").stdout == "pkg/\n"
     assert ws.terminal("ws-git ls-tree --name-only HEAD:pkg").stdout == "n.txt\n"
+    assert ws.terminal("ws-git tag before")
+    assert ws.terminal("echo another > later && ws-git commit -m later")
+    assert ws.terminal("ws-git ls-tree -r --name-only before").stdout == "pkg/n.txt\n"
+    assert ws.terminal("cd pkg && ws-git ls HEAD:./").stdout == "n.txt\n"
+    for path in ("pkg/n.txt", "absent"):
+        assert ws.terminal(f"ws-git ls HEAD {path}").exit_code == 1

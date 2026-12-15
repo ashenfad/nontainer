@@ -594,6 +594,14 @@ session's own name.
 
 ### The conversation beside the files
 
+To browse the runs at a pinned commit without mounting a worktree, use
+
+```sh
+$ ws-git ls analyst@3c1e9a0 .trace/runs
+001-1f3a9c2e/
+002-77b0e2d1/
+```
+
 `--trace` mounts the conversation stored at the same commit, at
 `<dir>/.trace`, as markdown: the runs that produced the files, pinned
 with them.
