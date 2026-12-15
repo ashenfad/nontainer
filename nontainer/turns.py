@@ -41,6 +41,7 @@ import logging
 import secrets
 import threading
 from collections.abc import Mapping
+from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Literal, Union
 
@@ -53,6 +54,7 @@ from .protocol import Answer
 if TYPE_CHECKING:
     from .compaction import Fold
     from .workspace import Workspace
+    from .wswatch import WatchUpdate
 
 _logger = logging.getLogger(__name__)
 
@@ -308,6 +310,10 @@ class Turn:
         """The notes :meth:`opening` delivered, for a harness that sends
         the images they carry (``note.images``) with the opening."""
         self._opening_attempts: dict[str, bool] = {}
+        watches = self._ws._watches
+        self._watch_update: WatchUpdate | None = (
+            watches.presented.get() if watches else None
+        )
         self.scope = f"turn-{secrets.token_hex(6)}"
         """This attempt's scope, fresh for every turn (a resume of the
         same run included): the calls it starts are recorded under it
@@ -415,6 +421,7 @@ class Turn:
                 except BaseException:
                     self.inbox.restore(notes)
                     self.opened = []
+                    self._watch_update = None
                     raise
         return text
 
@@ -441,6 +448,11 @@ class Turn:
             and not ws.frozen
             else None,
         )
+        # Watches accompany a real opening only. They are regenerated from
+        # conversation history, never queued or settled as inbox receipts.
+        if ws._watches and self._watch_update is None and (notes or not woken):
+            self._watch_update = ws._watches.opening()
+            notes.extend(self._watch_update.notes)
         if not notes:
             return None, []
         try:
@@ -450,6 +462,7 @@ class Turn:
             self._mark_unsent(notes)
             return text, notes
         except Exception:  # noqa: BLE001 - the notes wait for the next turn
+            self._watch_update = None
             _logger.warning(
                 "%d note(s) could not be rendered for a woken turn; they stay "
                 "queued for the next one",
@@ -630,8 +643,10 @@ class Turn:
                     info["runs"] = {self._run_id: status}
                 if message:
                     info["message"] = message
-                if not ws.frozen and ws.caps.versioned and ws.uncommitted:
-                    self.commit = ws.commit(info=info)
+                update = self._watch_update if status == "completed" else None
+                with update.stage(ws) if update else nullcontext():
+                    if not ws.frozen and ws.caps.versioned and ws.uncommitted:
+                        self.commit = ws.commit(info=info)
             finally:
                 self.status = status
                 self._turns._release(self)

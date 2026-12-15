@@ -1,0 +1,258 @@
+"""Watched text is opening context, never a trigger or a tool result."""
+
+import asyncio
+import tomllib
+from contextlib import closing, contextmanager
+
+import pytest
+from kvgit import Snapshot
+from monkeyfs import VirtualFS
+
+from nontainer import Store
+from nontainer.adapters.tools import Toolset
+from nontainer.commons import Commons
+from nontainer.wake import Idle, Wake
+from nontainer.wswatch import register_wswatch, watch_opening
+
+SOURCE = ".memory:shared/guide/MEMORY.md"
+
+
+@contextmanager
+def project(store, peers=(".memory",)):
+    with (
+        closing(Commons(store, sessions=peers, viewer="game")) as view,
+        store.open("game", mounts=view.mounts) as ws,
+    ):
+        view.register(ws)
+        yield ws
+
+
+def publish(store, text, name=".memory"):
+    with store.open(name) as owner:
+        owner.files.write("shared/guide/ABOUT.md", "Guide")
+        owner.files.write("shared/guide/MEMORY.md", text)
+        owner.files.write("shared/guide/__init__.py", "")
+        return owner.head
+
+
+def opening(ws, *, status="completed", woken=False):
+    with ws.turn(inbox=ws.inbox()) as turn:
+        text = turn.opening(woken=woken)
+        turn.end(status)
+        return text
+
+
+@pytest.mark.parametrize("calls", ["fork", "in_place"])
+def test_terminal_to_real_turn_with_library_notices(calls):
+    with Store(memory=True) as store, project(store) as ws:
+        publish(store, "first\n")
+        tools = Toolset(ws, inbox=ws.inbox(), calls=calls)
+        with ws.turn(inbox=ws.inbox()) as turn:
+            assert not turn.opening(woken=False)
+            assert not tools.terminal("ws-lib install guide").is_error
+            result = tools.terminal("ws-watch add /commons/guide/MEMORY.md")
+            assert not result.is_error and SOURCE in result.text
+            assert turn.deliver() == ("", [])
+        assert tomllib.loads(ws.files.read("ws-watch.toml").decode())["paths"] == [
+            SOURCE
+        ]
+        assert ws.terminal("ws-watch ls").stdout.strip() == SOURCE
+        assert isinstance(Wake().next(ws.inbox()), Idle)
+        assert not opening(ws, woken=True)
+        with ws.turn("read", inbox=ws.inbox(), harness="test") as turn:
+            initial = turn.opening(woken=False)
+            assert f"event from ws-watch {SOURCE}" in initial and "first" in initial
+            assert turn.opened[0].passive
+            assert not turn.opening(woken=False)
+            turn.complete(body={"input": initial})
+        seen = ws.head
+        assert not opening(ws) and ws.head == seen
+        publish(store, "intermediate\n")
+        publish(store, "second\n")
+        assert not ws.inbox().pending()
+        text = opening(ws)
+        assert "event from ws-lib" in text and "-first\n+second" in text
+        assert "intermediate" not in text
+        assert not opening(ws)
+        assert ws.terminal(f"ws-watch rm {SOURCE}")
+        assert not ws.files.exists("ws-watch.toml")
+        assert not opening(ws)
+        assert not ws.terminal("ws-watch ls").stdout
+
+
+def test_never_follows_a_reassigned_alias_or_quotes_withdrawn_content():
+    peers = [".memory"]
+    with Store(memory=True) as store, project(store, lambda: peers) as ws:
+        publish(store, "original")
+        assert ws.terminal("ws-watch add /commons/guide/MEMORY.md")
+        assert "original" in opening(ws)
+        publish(store, "wrong owner", ".another")
+        peers.append(".another")
+        publish(store, "new guide")
+        assert "+new guide" in opening(ws)
+        assert ws.terminal("cat /commons/guide/MEMORY.md").stdout == "wrong owner"
+        peers.remove(".memory")
+        text = opening(ws)
+        assert "unavailable" in text and "new guide" not in text
+        publish(store, "withdrawn update")
+        assert not opening(ws)
+        peers.append(".memory")
+        text = opening(ws)
+        assert "withdrawn update" in text and "new guide" not in text
+        with store.open(".memory") as owner:
+            owner.files.remove("shared/guide/ABOUT.md")
+        assert "unavailable" in opening(ws)
+        assert not opening(ws)
+        assert ws.terminal(f"ws-watch rm {SOURCE}")
+
+
+def test_baseline_travels_with_chat_not_inbox(tmp_path):
+    with Store(tmp_path) as store, project(store) as ws:
+        publish(store, "then\n")
+        ws.files.write("ws-watch.toml", f'paths = ["{SOURCE}"]')
+        assert "then" in opening(ws)
+        old = ws.head
+        with ws.fork("full") as full, ws.fork("fresh", inherit="fresh") as fresh:
+            assert not opening(full)
+            assert "Initial contents" in opening(fresh)
+            publish(store, "now\n")
+            assert "-then\n+now" in opening(full)
+        assert "-then\n+now" in opening(ws)
+        ws.checkout(old)
+        assert "-then\n+now" in opening(ws)
+    with Store(tmp_path) as store, project(store) as ws:
+        head = ws.head
+        assert not opening(ws) and ws.head == head
+        publish(store, "next\n")
+        assert "-now\n+next" in opening(ws)
+
+
+def test_failed_openings_and_failed_commit_do_not_advance(monkeypatch):
+    with Store(memory=True) as store, project(store) as ws:
+        publish(store, "before\n")
+        ws.files.write("ws-watch.toml", f'paths = ["{SOURCE}"]')
+        for status in ("failed", "cancelled", "interrupted"):
+            assert "before" in opening(ws, status=status)
+        with pytest.raises(ValueError):
+            with ws.turn(inbox=ws.inbox()) as turn:
+                assert "before" in turn.opening(woken=False)
+                turn.complete(body={"no": "run id"})
+
+        def broken(*args, **kwargs):
+            raise RuntimeError("boom")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(ws, "commit", broken)
+            with pytest.raises(RuntimeError, match="boom"):
+                opening(ws)
+        assert "before" in opening(ws)
+        publish(store, "after\n")
+        with monkeypatch.context() as patch:
+            patch.setattr(ws.inbox(), "render", broken)
+            assert not opening(ws)
+        trigger = ws.inbox().put("scheduled", kind="mechanism", hold=True)
+        assert "+after" in opening(ws, status="failed", woken=True)
+        assert ws.inbox().pending()[0].id == trigger.id
+        publish(store, "final\n")
+        assert "-before\n+final" in opening(ws, woken=True)
+        assert not opening(ws)
+
+
+async def test_host_composes_opening_before_a_driver_runs():
+    with Store(memory=True) as store, project(store) as ws:
+        publish(store, "first\n")
+        ws.files.write("ws-watch.toml", f'paths = ["{SOURCE}"]')
+
+        async def driver(status, *, calls_opening):
+            async with ws.turn(inbox=ws.inbox()) as turn:
+                if calls_opening:
+                    assert not await turn.aopening(woken=False)
+                turn.end(status)
+
+        with watch_opening(ws) as notes:
+            assert len(notes) == 1 and "first" in notes[0].text
+            await asyncio.create_task(driver("failed", calls_opening=False))
+        with watch_opening(ws) as notes:
+            assert len(notes) == 1
+            await asyncio.create_task(driver("completed", calls_opening=False))
+        assert not opening(ws)
+        publish(store, "second\n")
+        with watch_opening(ws) as notes:
+            assert "-first\n+second" in notes[0].text
+            await asyncio.create_task(driver("completed", calls_opening=True))
+        assert not opening(ws)
+        publish(store, "third\n")
+        async with ws.turn(inbox=ws.inbox()) as turn:
+            assert "-second\n+third" in await turn.aopening(woken=False)
+
+
+def test_local_paths_caps_readd_and_sparse_views():
+    with Store(memory=True) as store, store.open("game", root="/home") as ws:
+        register_wswatch(ws)
+        ws.files.write("notes/log.txt", "α" * 6000)
+        assert ws.terminal("cd notes && ws-watch add log.txt")
+        assert ws.terminal("ws-watch ls").stdout == "notes/log.txt\n"
+        with ws.turn(inbox=ws.inbox()) as turn:
+            assert "truncated" in turn.opening(woken=False)
+            assert len(turn.opened[0].text) <= 2048
+        assert not ws.terminal("ws-watch add ../outside")
+        assert not ws.terminal("ws-watch add notes")
+        assert ws.terminal("ws-watch add notes/log.txt")
+        assert not opening(ws)
+        with ws.fork("narrow", paths=["ws-watch.toml"]) as child:
+            text = opening(child)
+            assert "unavailable" in text and "α" not in text
+            assert not opening(child)
+        ws.files.write("notes/log.txt", "β" * 6000)
+        assert "truncated" in opening(ws)
+        assert not opening(ws)
+        assert ws.terminal("ws-watch rm /home/notes/log.txt")
+        assert ws.terminal("ws-watch add notes/log.txt")
+        assert "Initial contents" in opening(ws)
+        ws.files.write("binary", b"bad\x00text")
+        ws.files.write("big", b"z" * 65537)
+        assert not ws.terminal("ws-watch add binary")
+        assert not ws.terminal("ws-watch add big")
+
+
+def test_no_polling_no_catalog_read_and_malformed_config_is_inert(monkeypatch):
+    lookups = []
+
+    def visible():
+        lookups.append(True)
+        return [".memory", "unrelated"]
+
+    with Store(memory=True) as store, project(store, visible) as ws:
+        assert not opening(ws)
+        for bad in [
+            "bad",
+            'paths = ["../secret"]',
+            'paths = [".memory:shared/guide/../private"]',
+            'paths = ["/commons/guide/MEMORY.md"]',
+        ]:
+            ws.files.write("ws-watch.toml", bad)
+            assert not opening(ws)
+            assert not ws.terminal("ws-watch ls")
+        publish(store, "watched")
+        unrelated = publish(store, "irrelevant", "unrelated")
+        ws.files.write("ws-watch.toml", f'paths = ["{SOURCE}"]')
+        assert isinstance(Wake().next(ws.inbox()), Idle)
+        assert not opening(ws, woken=True)
+        assert not lookups
+        reads = []
+        original = Snapshot._raw_many
+
+        def record(snapshot, keys):
+            assert snapshot.commit != unrelated
+            reads.extend(
+                VirtualFS._decode_path(k) for k in keys if VirtualFS._is_vfs_key(k)
+            )
+            return original(snapshot, keys)
+
+        monkeypatch.setattr(Snapshot, "_raw_many", record)
+        assert "watched" in opening(ws)
+        assert "workspace/shared/guide/MEMORY.md" in reads
+        assert not any("__init__.py" in path for path in reads)
+        reads.clear()
+        assert not opening(ws)
+        assert not any("/shared/" in path for path in reads)
