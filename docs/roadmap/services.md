@@ -279,7 +279,9 @@ library edges. Never execute code, scan traces or infer imports. Only expose an 
 No reverse registry, background indexing or graph-wide scan on an
 ordinary workspace open.
 
-## Publication and lifetime (deferred)
+## Publication and lifetime
+
+See the [deployment proposal](service-publication.md) for the embedder API, recovery rules and staged verification plan.
 
 A session can offer a service without publishing its app. The first
 publication milestone supports **published consumers of session services**.
