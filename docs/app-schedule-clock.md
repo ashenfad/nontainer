@@ -200,6 +200,48 @@ enforce deadlines even with parallel discovery.
   [worker deadline](apps.md#a-hard-deadline-request_deadline) cannot
   stop a host call already in progress.
 
+## Sharing a start budget
+
+An optional `AppScheduleBudget` limits starts across **all deployments on
+one clock**. For example, this host allows one interval below a minute
+per deployment and lets those intervals and one-shots share two initial
+starts. A full second restores one start, up to two in reserve.
+
+```python
+from nontainer.apps import AppScheduleBudget, AppScheduleClock, AppScheduleRegistry
+
+registry = AppScheduleRegistry(store, min_interval=10, max_fast_intervals=1)
+clock = AppScheduleClock(
+    registry,
+    max_workers=2,
+    budget=AppScheduleBudget(starts_per_second=1, burst=2),
+)
+```
+
+The SDK default is no start budget. A configured budget charges **every**
+one-shot, including the first one for a new ID. Rotating IDs or publishing
+another app cannot reset the allowance. Calendar cron and intervals of
+at least one minute do not spend it. Only a winning admission spends a
+start, even if the host subsequently rejects submission. Losing a race,
+recording a miss or overlap, or hitting capacity costs nothing.
+
+When ordinary work is due, the clock saves a discovery turn for it when
+there are at least two turns and two workers. During that poll at most
+one worker can start metered work while another is needed for ordinary
+jobs. Already running POSTs keep their slots. A single worker still takes
+turns. The policy applies equally to local execution and `submit=`.
+
+For a watched deployment, pass its latest registry snapshot to
+`clock.deferred(view)` to inspect the last observed waits by ID. Each
+`AppScheduleDeferral` gives the nominal Unix `due` and one of
+`rate_limit`, `reserved_worker`, `capacity` or `admission_limit`.
+A deferred occurrence has no claim. Rechecking it may reveal a new slot
+or definition. Waits are advisory and local to the clock. Reading them
+does not take the dispatch lock. A new clock starts with a full budget
+and no waits. Hosts running several clocks need their own coordination
+for a global rate limit. The independent registry only enforces definition
+limits and atomic admission.
+
 ## Shutdown and recovery
 
 On unpublish, bind the current version with `enabled=False` and tick

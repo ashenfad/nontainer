@@ -40,6 +40,58 @@ class AppScheduleRejected(Exception):
     """The host guarantees that the submitted occurrence was never accepted."""
 
 
+@dataclass(frozen=True)
+class AppScheduleBudget:
+    """Per-clock limit on starts of sub-minute intervals and one-shots."""
+
+    starts_per_second: float = 1
+    burst: int = 2
+
+    def __post_init__(self):
+        rate = self.starts_per_second
+        if type(rate) not in (int, float) or not math.isfinite(rate) or rate <= 0:
+            raise ValueError("starts_per_second must be positive and finite")
+        if type(self.burst) is not int or self.burst < 1:
+            raise ValueError("burst must be a positive integer")
+
+
+@dataclass(frozen=True)
+class AppScheduleDeferral:
+    """Last observed wait on this clock. No occurrence has been claimed."""
+
+    due: float
+    reason: Literal["rate_limit", "reserved_worker", "capacity", "admission_limit"]
+
+
+def _metered(spec):
+    # Counting all one-shots covers chains and fan-out across IDs and apps.
+    return spec.at is not None or (spec.every is not None and spec.every < 60)
+
+
+def _ordinary_due(view, candidates, now):
+    return any(
+        name not in view.running
+        and not _metered(view.schedules[name])
+        and now <= due + view.schedules[name].late
+        for name, due in candidates.items()
+    )
+
+
+class _Bucket:
+    def __init__(self, policy):
+        self.policy = policy
+        self.tokens = policy.burst
+        self.updated = -math.inf
+
+    def refill(self, now):
+        if now > self.updated:
+            self.tokens = min(
+                self.policy.burst,
+                self.tokens + (now - self.updated) * self.policy.starts_per_second,
+            )
+            self.updated = now
+
+
 class _Hint:
     """The only capability offered to an app. No deployment selector."""
 
@@ -62,6 +114,10 @@ class _Target:
     failures: int = 0
     last_turn: int = 0
     last_read: int = 0
+    last_metered: int = 0
+    waits: tuple[int, dict[str, AppScheduleDeferral]] = field(
+        default_factory=lambda: (-1, {})
+    )
     order: dict[str, None] = field(default_factory=dict)
 
 
@@ -71,6 +127,7 @@ class _Batch:
     view: AppScheduleSnapshot
     candidates: dict[str, float]
     names: deque[str]
+    waits: dict[str, AppScheduleDeferral] = field(default_factory=dict)
 
 
 @dataclass
@@ -78,6 +135,7 @@ class _Job:
     run: AppScheduleRun
     runtime: AppRuntime | None
     resumed: float | None
+    metered: bool = False
     cancelled: Event = field(default_factory=Event)
     # A Future can report done before its completion callback has run.
     settled: Future[None] = field(default_factory=Future)
@@ -100,6 +158,7 @@ class AppScheduleClock:
         max_discoveries: int = 8,
         max_admissions: int = 32,
         discovery_workers: int = 1,
+        budget: AppScheduleBudget | None = None,
         submit: Callable[[AppScheduleRun], Future[AppScheduleResult]] | None = None,
         cancel: Callable[[AppScheduleRun], None] | None = None,
     ):
@@ -117,6 +176,9 @@ class AppScheduleClock:
             raise TypeError("submit must be callable")
         if cancel is not None and (submit is None or not callable(cancel)):
             raise TypeError("cancel requires a submit hook and must be callable")
+        if budget is not None and not isinstance(budget, AppScheduleBudget):
+            raise TypeError("budget must be an AppScheduleBudget")
+        self._bucket = _Bucket(budget) if budget is not None else None
         self._submit = submit
         self._cancel = cancel
         self.registry = registry
@@ -252,6 +314,26 @@ class AppScheduleClock:
             with self._hint_lock:
                 self._hints.pop(deployment, None)
 
+    def deferred(self, view: AppScheduleSnapshot) -> dict[str, AppScheduleDeferral]:
+        """Local reasons for waiting, scoped to the current registry snapshot.
+
+        This is advisory. Reading it never waits for in-flight discovery.
+        """
+        target = self._targets.get(view.deployment)
+        if self._closed or not target or not view.enabled or view.discovery_error:
+            return {}
+        generation, waits = target.waits
+        if generation != view.generation:
+            return {}
+        return {
+            name: wait
+            for name, wait in waits.items()
+            if name not in view.running
+            and name not in view.holds
+            and wait.due > view.through.get(name, -math.inf)
+            and wait.due not in view.claims.get(name, ())
+        }
+
     def tick(self, now: float | None = None) -> list[AppScheduleRun]:
         """Refresh a bounded set of deployments and return newly admitted runs.
         A supplied timestamp fixes discovery, admission and completion for tests.
@@ -265,14 +347,18 @@ class AppScheduleClock:
             self._reap()
             cancelling = self._check_controls()
             free = self._limit - len(self._running)
-            selected = self._select(clock(), cancelling, free)
+            instant = clock()
+            if self._bucket:
+                self._bucket.refill(instant)
+            selected, ordinary = self._select(instant, cancelling, free)
+            observed = []
             started = []
             remaining = self.max_admissions
             batches = deque()
 
             def turn(batch):
                 nonlocal remaining
-                if self._admit_one(batch, clock, started):
+                if self._admit_one(batch, clock, started, ordinary):
                     remaining -= 1
                     if batch.names:
                         batches.append(batch)
@@ -281,16 +367,35 @@ class AppScheduleClock:
             # Do not let maintenance while full consume a waiting runnable turn.
             with closing(self._reads(selected, free)) as reads:
                 for view, target, prior, read in reads:
-                    if remaining and len(self._running) < self._limit:
+                    if (
+                        remaining
+                        and len(self._running) < self._limit
+                        and (not self._bucket or self._bucket.tokens >= 1)
+                    ):
                         target.last_turn = target.last_read
                     batch = self._refresh(view, target, prior, read, clock)
-                    if batch and remaining:
-                        turn(batch)
+                    if batch:
+                        observed.append(batch)
+                        if self._bucket and _ordinary_due(
+                            batch.view, batch.candidates, clock()
+                        ):
+                            ordinary = True
+                        if remaining:
+                            turn(batch)
             while batches and remaining:
                 turn(batches.popleft())
+            for batch in observed:
+                if batch.target.hint._refresh_requested.is_set():
+                    continue
+                for name in batch.names:
+                    if name not in batch.view.running:
+                        batch.waits[name] = AppScheduleDeferral(
+                            batch.candidates[name], "admission_limit"
+                        )
+                batch.target.waits = (batch.view.generation, batch.waits)
             return started
 
-    def _admit_one(self, batch, clock, started):
+    def _admit_one(self, batch, clock, started, ordinary):
         if batch.target.hint._refresh_requested.is_set():
             return False
         while batch.names:
@@ -299,12 +404,30 @@ class AppScheduleClock:
             due = batch.candidates[name]
             available = len(self._running) < self._limit
             instant = clock()
-            if (
-                not available
-                and name not in view.running
-                and instant <= due + view.schedules[name].late
-            ):
-                continue
+            metered = self._bucket is not None and _metered(view.schedules[name])
+            # Misses and overlaps are decisions, never starts. Keep recording
+            # them even with an empty bucket or a reserved worker.
+            if instant <= due + view.schedules[name].late:
+                reason = None
+                if not available:
+                    reason = "capacity"
+                elif metered:
+                    self._bucket.refill(instant)
+                    if self._bucket.tokens < 1:
+                        reason = "rate_limit"
+                    elif (
+                        ordinary
+                        and self._limit > 1
+                        and any(job.metered for job in self._running.values())
+                    ):
+                        reason = "reserved_worker"
+                if reason:
+                    if name not in view.running:
+                        batch.waits[name] = AppScheduleDeferral(due, reason)
+                        continue
+                    # A running job may settle between snapshot and admission.
+                    # The atomic check can record an overlap but must not start.
+                    available = False
             run = self.registry.admit(
                 view, name, due, now=instant, allow_start=available
             )
@@ -313,7 +436,12 @@ class AppScheduleClock:
             order = batch.target.order
             order[name] = order.pop(name)
             if run:
-                self._launch(_Job(run, batch.target.jobs, view.resumed), clock)
+                if metered:
+                    self._bucket.tokens -= 1
+                    self._sequence += 1
+                    batch.target.last_metered = self._sequence
+                    batch.target.last_turn = batch.target.last_read
+                self._launch(_Job(run, batch.target.jobs, view.resumed, metered), clock)
                 started.append(run)
             return True
         return False
@@ -338,10 +466,17 @@ class AppScheduleClock:
 
     def _select(self, now, cancelling, free):
         selected = []
+        ordinary = False
+        limit = min(self.max_discoveries, self.max_admissions)
+        reserve = self._bucket and free and self._limit > 1 and limit > 1
 
         def priority(item):
             target = item[1]
-            return target.last_turn if free else target.last_read
+            # Empty-bucket polls still rotate through maintenance. They
+            # must not spend a deployment's turn on the next refill.
+            if free and (not self._bucket or self._bucket.tokens >= 1):
+                return target.last_turn
+            return target.last_read
 
         for deployment, target in sorted(self._targets.items(), key=priority):
             view = self.registry.snapshot(deployment)
@@ -368,17 +503,34 @@ class AppScheduleClock:
                     name not in view.running and now <= due + view.schedules[name].late
                     for name, due in prior.items()
                 ):
+                    target.waits = (
+                        view.generation,
+                        {
+                            name: AppScheduleDeferral(due, "capacity")
+                            for name, due in prior.items()
+                        },
+                    )
                     continue
-            # Reserve the position in selection order. Thread completion
-            # order must not change who gets a turn next time.
+            # Keep one discovery turn for ordinary work if the first
+            # group consists entirely of busy metered deployments.
+            if reserve and _ordinary_due(view, prior, now):
+                ordinary = True
+            if len(selected) < limit:
+                selected.append((view, target, prior))
+            elif ordinary:
+                selected[-1] = (view, target, prior)
+            if len(selected) == limit and (not reserve or ordinary):
+                break
+
+        # Record discovery order before any parallel reads complete.
+        for _, target, _ in selected:
             self._sequence += 1
             target.last_read = self._sequence
-            selected.append((view, target, prior))
-            # Reserve at least one possible decision per read, including
-            # when only missed and overlapping slots can make progress.
-            if len(selected) == min(self.max_discoveries, self.max_admissions):
-                break
-        return selected
+        # Where tokens are scarcer than workers, a fast reader must not
+        # repeatedly take the only refill ahead of the same peer.
+        if self._bucket and self._bucket.tokens < min(free, len(selected)):
+            selected.sort(key=lambda item: item[1].last_metered)
+        return selected, ordinary
 
     def _reads(self, selected, free):
         if self._read_pool is None:
@@ -393,7 +545,10 @@ class AppScheduleClock:
                 reads[future] = (view, target, prior)
             # Never let a fast reader win the last worker by racing a peer.
             # With a slot for everyone a slow read needn't delay healthy jobs.
-            order = as_completed(reads) if len(reads) <= free else reads
+            contested = self._bucket and self._bucket.tokens < len(reads)
+            order = (
+                as_completed(reads) if len(reads) <= free and not contested else reads
+            )
             for future in order:
                 yield *reads[future], future.result
         finally:

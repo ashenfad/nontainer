@@ -103,6 +103,14 @@ A smaller `test_min_interval` permits faster draft checks and warns on
 test-only entries. A single explicit interval test treats DUE as the
 first slot of an isolated schedule. Each preview starts a fresh grid.
 
+If a host permits sub-minute intervals, `max_fast_intervals` sets the
+number allowed per deployment. The default is unlimited. The first valid
+sub-minute intervals in discovery order use the allowance. Each excess
+ID appears individually in `errors`. A held definition counts until it is
+removed. One-shots, cron and intervals of a minute or more remain available.
+Keep the same policy on all registry clients. For runtime start limits,
+see [clock budgets](app-schedule-clock.md#sharing-a-start-budget).
+
 Interval runs and history records expose `coalesced`, the number of
 older grid slots folded into that decision. If a ten-second job last
 ran at +10s and the clock returns at +45s, it selects +40s and reports

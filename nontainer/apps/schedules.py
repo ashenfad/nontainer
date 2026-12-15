@@ -293,6 +293,7 @@ class AppScheduleRegistry:
         store: Store,
         *,
         min_interval: int = 60,
+        max_fast_intervals: int | None = None,
         history: int = 50,
         max_entries: int = 1000,
         max_bytes: int = 1_000_000,
@@ -302,6 +303,11 @@ class AppScheduleRegistry:
             raise ValueError("history and limits must be positive")
         if type(min_interval) is not int or min_interval < 1:
             raise ValueError("min_interval must be a positive whole number of seconds")
+        if max_fast_intervals is not None and (
+            type(max_fast_intervals) is not int or max_fast_intervals < 0
+        ):
+            raise ValueError("max_fast_intervals must be a nonnegative integer")
+        self.max_fast_intervals = max_fast_intervals
         self.min_interval = min_interval
         self.store = store
         self.history = history
@@ -419,6 +425,21 @@ class AppScheduleRegistry:
             # validator cannot vouch for any of the returned definitions.
             return self.suspend(view, f"schedule validation failed: {exc}")
 
+        if self.max_fast_intervals is not None:
+            fast = [
+                name
+                for name, spec in valid.items()
+                if spec.every is not None and spec.every < 60
+            ]
+            # Apply the quota after validation. Invalid and duplicate rows
+            # cannot displace a valid interval or suspend its peers.
+            for name in fast[self.max_fast_intervals :]:
+                del valid[name]
+                errors[name] = (
+                    f"sub-minute interval limit reached ({self.max_fast_intervals} per deployment). "
+                    "Use every 1m or longer."
+                )
+
         def edit(state):
             # Only invalid IDs retain old cadence metadata. Missing IDs lose it.
             old = state.get("cadences", {})
@@ -506,8 +527,19 @@ class AppScheduleRegistry:
             ):
                 return None, {}, set()
             spec = AppSchedule(**state["schedules"][id])
-            if spec.every is not None and spec.every < self.min_interval:
-                return None, {}, set()
+            if spec.every is not None:
+                if spec.every < self.min_interval:
+                    return None, {}, set()
+                if spec.every < 60 and self.max_fast_intervals is not None:
+                    # A stricter registry can open an existing deployment
+                    # before its first discovery under the new policy.
+                    fast = [
+                        name
+                        for name, row in state["schedules"].items()
+                        if row.get("every") is not None and row["every"] < 60
+                    ]
+                    if id not in fast[: self.max_fast_intervals]:
+                        return None, {}, set()
             nominal = spec.previous_at(now)
             if nominal != due or (
                 now <= due + spec.late and due + _DAY < state.get("pruned", -math.inf)
