@@ -3,6 +3,17 @@
 Use `app/api/_cron.py` for a published app's jobs. Workspace reminders
 stay in the workspace. A scheduled app can be headless.
 
+Choose exactly one time per entry.
+
+- `cron` uses five fields starting with minutes, or a macro like `@daily`.
+  The fastest recurrence is once per minute (`* * * * *`). Use an IANA
+  `tz` for local calendar time. The default is UTC.
+- `at` runs once at an absolute time with an offset, such as
+  `2030-01-02T09:00:15Z`. Seconds are allowed. Omit `tz`.
+
+If the user needs a database write every ten seconds, explain the limit.
+Computing elapsed steps on a read changes when the writes happen.
+
 ```python
 def get():
     return [{"id": "daily", "cron": "0 9 * * *", "tz": "UTC", "route": "_daily"}]
@@ -18,9 +29,19 @@ stable key for external writes so retries cannot repeat the effect.
 An underscore route cannot be called over HTTP. Files and cache are
 read-only. Use only the host objects granted to jobs.
 
-If available, run `ws-app-cron list` against the test environment, then
-`ws-app-cron test daily 2030-01-02T09:00Z` for the example above.
-Supply an exact due time with its offset. Each invocation reads the
-draft again and starts with fresh schedule history. Test data persists.
-Verify the resulting data. Confirm activation separately before reporting
-that the schedule is running.
+When available, check `ws-app-cron --help` before writing the draft.
+Preview has no automatic clock. For the example above, run:
+
+```sh
+ws-app-cron list
+ws-app-cron next daily -n 3
+ws-app-cron test daily --next
+```
+
+`next` shows nominal UTC times without running the handler. `test` sends
+one POST immediately in the test environment. To test an exact time,
+including a past one-shot, use `ws-app-cron test daily 2030-01-02T09:00Z`.
+Use `req.cron.due` for the scheduled instant. The handler's wall clock
+does not advance to match it. Each command uses fresh schedule history.
+Test data persists. Verify the resulting data. Confirm activation
+separately before reporting that the schedule is running.

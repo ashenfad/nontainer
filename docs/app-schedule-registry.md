@@ -62,6 +62,11 @@ handler, so use a business key or `fire` to deduplicate them.
   `late` duration, default `1h`, maximum `1d`. Unknown fields, bad entries
   and all occurrences of duplicate IDs appear in `errors` by ID.
   `ignored` reports unusable IDs by zero-based position.
+- `spec.next_after(t)` returns the next nominal Unix timestamp strictly
+  after `t` and any recurring cutoff, or `None` when no future time exists.
+  A one-shot at or before `t` can still qualify under its late window.
+  Use the snapshot and admission checks for live eligibility, including
+  holds, claims and deployment controls.
 - Recurring work starts strictly after first valid discovery. Changing
   cadence or zone, switching from a one-shot or recreating a removed ID
   resets that cutoff. Suspension, route and body edits preserve it.

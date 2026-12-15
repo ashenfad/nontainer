@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from .._kvdoc import KvDocument, compact_json
 from ..schedule_specs import (
     get_zone,
+    next_cron,
     parse_duration,
     previous_cron,
     schedule_path,
@@ -41,6 +42,16 @@ class AppSchedule:
     tz: str
     late: int
     cutoff: float | None
+
+    def next_after(self, now: float) -> float | None:
+        """Next nominal time strictly after now and any recurring cutoff.
+
+        Holds, claims and deployment state belong to the registry snapshot.
+        """
+        if self.at is not None:
+            return self.at if self.at > now else None
+        assert self.cron is not None and self.cutoff is not None
+        return next_cron(self.cron, get_zone(self.tz), max(now, self.cutoff))
 
     def previous_at(self, now: float) -> float | None:
         """Latest occurrence at or before now, respecting recurring activation."""

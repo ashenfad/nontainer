@@ -180,8 +180,9 @@ without bundling or type checking. Keep any helper modules in dist/."""
         "schedules": "yes" if spec.schedules else "no",
         "jobs": " and scheduled routes" if spec.schedules else "",
         "schedule": (
-            "- For scheduled routes read `references/schedules.md`. Verify the due "
-            "time and effects. Headless jobs skip page checks."
+            "- Scheduled routes recur at most once per minute. Read "
+            "`references/schedules.md`. Verify the due time and effects. "
+            "Headless jobs skip page checks."
             if spec.schedules
             else ""
         ),

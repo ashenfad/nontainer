@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Preview draft app schedules with `ws-app-cron next ID [-n N]` or test
+  the next nominal occurrence immediately with `ws-app-cron test ID --next`.
+  Hosts can use [AppSchedule.next_after](docs/app-schedule-registry.md)
+  to show the same calendar times.
 - Session IDs allow a single leading dot, as in `.memory`. Publication
   names and versions keep their existing restrictions.
 - [Commons dependency discovery](docs/commons.md#inspecting-dependencies) combines committed pins and service bindings in `Commons.dependencies()` and `ws-commons deps`.
