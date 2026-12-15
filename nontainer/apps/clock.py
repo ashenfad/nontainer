@@ -5,9 +5,11 @@ from __future__ import annotations
 import logging
 import math
 import time
+from collections import deque
 from collections.abc import Callable
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from concurrent.futures import wait as wait_all
+from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import partial
@@ -15,7 +17,7 @@ from threading import Event, Lock
 from typing import Literal
 
 from .dispatch import AppRuntime
-from .schedules import AppScheduleRegistry, AppScheduleRun
+from .schedules import AppScheduleRegistry, AppScheduleRun, AppScheduleSnapshot
 
 log = logging.getLogger(__name__)
 
@@ -57,6 +59,18 @@ class _Target:
     workspaces: tuple
     hint: _Hint
     refresh_at: float = -math.inf
+    failures: int = 0
+    last_turn: int = 0
+    last_read: int = 0
+    order: dict[str, None] = field(default_factory=dict)
+
+
+@dataclass
+class _Batch:
+    target: _Target
+    view: AppScheduleSnapshot
+    candidates: dict[str, float]
+    names: deque[str]
 
 
 @dataclass
@@ -83,13 +97,22 @@ class AppScheduleClock:
         *,
         refresh: float = 300,
         max_workers: int = 2,
+        max_discoveries: int = 8,
+        max_admissions: int = 32,
+        discovery_workers: int = 1,
         submit: Callable[[AppScheduleRun], Future[AppScheduleResult]] | None = None,
         cancel: Callable[[AppScheduleRun], None] | None = None,
     ):
         if not math.isfinite(refresh) or refresh <= 0:
             raise ValueError("refresh must be positive and finite")
-        if type(max_workers) is not int or max_workers < 1:
-            raise ValueError("max_workers must be a positive integer")
+        for name, value in (
+            ("max_workers", max_workers),
+            ("max_discoveries", max_discoveries),
+            ("max_admissions", max_admissions),
+            ("discovery_workers", discovery_workers),
+        ):
+            if type(value) is not int or value < 1:
+                raise ValueError(f"{name} must be a positive integer")
         if submit is not None and not callable(submit):
             raise TypeError("submit must be callable")
         if cancel is not None and (submit is None or not callable(cancel)):
@@ -99,6 +122,14 @@ class AppScheduleClock:
         self.registry = registry
         self.refresh = refresh
         self._limit = max_workers
+        self.max_discoveries = max_discoveries
+        self.max_admissions = max_admissions
+        self._sequence = 0
+        self._read_pool = (
+            ThreadPoolExecutor(discovery_workers, thread_name_prefix="app-discovery")
+            if discovery_workers > 1
+            else None
+        )
         self._pool = (
             ThreadPoolExecutor(max_workers, thread_name_prefix="app-cron")
             if submit is None
@@ -201,7 +232,14 @@ class AppScheduleClock:
                 ):
                     raise ValueError("use dedicated workspaces per deployment")
             self._targets[deployment] = _Target(
-                version, discover, validate_route, jobs, workspaces, hint
+                version,
+                discover,
+                validate_route,
+                jobs,
+                workspaces,
+                hint,
+                last_turn=self._sequence,
+                last_read=self._sequence,
             )
 
     def unwatch(self, deployment: str) -> None:
@@ -215,8 +253,8 @@ class AppScheduleClock:
                 self._hints.pop(deployment, None)
 
     def tick(self, now: float | None = None) -> list[AppScheduleRun]:
-        """Refresh synchronously and return newly admitted runs. A supplied
-        timestamp fixes discovery, admission and completion time for tests.
+        """Refresh a bounded set of deployments and return newly admitted runs.
+        A supplied timestamp fixes discovery, admission and completion for tests.
         """
         if now is not None and not math.isfinite(now):
             raise ValueError("expected a finite timestamp")
@@ -225,89 +263,180 @@ class AppScheduleClock:
             if self._closed:
                 raise RuntimeError("clock is closed")
             self._reap()
+            cancelling = self._check_controls()
+            free = self._limit - len(self._running)
+            selected = self._select(clock(), cancelling, free)
             started = []
-            for deployment, target in self._targets.items():
-                view = self.registry.snapshot(deployment)
-                # Check old-version jobs too, even after replacing the target.
-                cancelling = False
-                for future, job in self._running.items():
-                    if job.run.deployment == deployment and (
-                        not view
-                        or not view.enabled
-                        or job.resumed != view.resumed
-                        or job.cancelled.is_set()
-                    ):
-                        self._request_cancel(future, job)
-                        cancelling = True
-                # interrupt() reaches the whole job workspace. Do not restart
-                # on it while an earlier cancellation is still in flight.
-                if (
-                    cancelling
-                    or not view
-                    or not view.enabled
-                    or view.version != target.version
-                ):
-                    target.refresh_at = -math.inf
-                    continue
-                started.extend(self._poll(view, target, clock))
+            remaining = self.max_admissions
+            batches = deque()
+
+            def turn(batch):
+                nonlocal remaining
+                if self._admit_one(batch, clock, started):
+                    remaining -= 1
+                    if batch.names:
+                        batches.append(batch)
+
+            # Offer each deployment one decision before giving any a second.
+            # Do not let maintenance while full consume a waiting runnable turn.
+            with closing(self._reads(selected, free)) as reads:
+                for view, target, prior, read in reads:
+                    if remaining and len(self._running) < self._limit:
+                        target.last_turn = target.last_read
+                    batch = self._refresh(view, target, prior, read, clock)
+                    if batch and remaining:
+                        turn(batch)
+            while batches and remaining:
+                turn(batches.popleft())
             return started
 
-    def _poll(self, view, target, clock):
-        now = clock()
-        prior = view.candidates(now)
-        pending = target.hint._refresh_requested
-        if (
-            not prior
-            and not pending.is_set()
-            and now < target.refresh_at
-            and not view.discovery_error
-        ):
-            return []
-
-        # Clear before the read. A racing change survives for the next tick.
-        pending.clear()
-        try:
-            entries = target.discover()
-        except Exception as exc:
-            self.registry.suspend(view, str(exc))
-            return []
-        if pending.is_set():
-            return []
-        fresh = self.registry.reconcile(
-            view,
-            entries,
-            validate_route=target.validate_route,
-            now=clock(),
-        )
-        if fresh is None or fresh.discovery_error:
-            target.refresh_at = -math.inf
-            return []
-        target.refresh_at = now + self.refresh
-
-        # A periodic or hinted read can itself discover overdue one-shots.
-        # For an existing due batch, only fire the same ID at the same time.
-        candidates = fresh.candidates(clock())
-        started = []
-        for name, due in candidates.items():
-            if pending.is_set():
-                break
-            if prior and prior.get(name) != due:
-                continue
+    def _admit_one(self, batch, clock, started):
+        if batch.target.hint._refresh_requested.is_set():
+            return False
+        while batch.names:
+            name = batch.names.popleft()
+            view = batch.view
+            due = batch.candidates[name]
             available = len(self._running) < self._limit
+            instant = clock()
             if (
                 not available
-                and name not in fresh.running
-                and clock() <= due + fresh.schedules[name].late
+                and name not in view.running
+                and instant <= due + view.schedules[name].late
             ):
                 continue
             run = self.registry.admit(
-                fresh, name, due, now=clock(), allow_start=available
+                view, name, due, now=instant, allow_start=available
             )
+            # Rotate every attempted decision, including overlaps and misses.
+            # A deferred runnable ID above keeps its place.
+            order = batch.target.order
+            order[name] = order.pop(name)
             if run:
-                job = _Job(run, target.jobs, fresh.resumed)
-                self._launch(job, clock)
+                self._launch(_Job(run, batch.target.jobs, view.resumed), clock)
                 started.append(run)
-        return started
+            return True
+        return False
+
+    def _check_controls(self):
+        # Disable and re-enable must reach even old-version jobs when no
+        # discovery or POST capacity is left. Interrupt affects a whole
+        # workspace, so never restart it until cancellation finishes.
+        cancelling = set()
+        for future, job in self._running.items():
+            deployment = job.run.deployment
+            view = self.registry.snapshot(deployment)
+            if (
+                not view
+                or not view.enabled
+                or job.resumed != view.resumed
+                or job.cancelled.is_set()
+            ):
+                self._request_cancel(future, job)
+                cancelling.add(deployment)
+        return cancelling
+
+    def _select(self, now, cancelling, free):
+        selected = []
+
+        def priority(item):
+            target = item[1]
+            return target.last_turn if free else target.last_read
+
+        for deployment, target in sorted(self._targets.items(), key=priority):
+            view = self.registry.snapshot(deployment)
+            if (
+                deployment in cancelling
+                or not view
+                or not view.enabled
+                or view.version != target.version
+            ):
+                target.refresh_at = -math.inf
+                target.failures = 0
+                continue
+            if target.failures and now < target.refresh_at and view.discovery_error:
+                continue
+            prior = view.candidates(now)
+            if not (
+                target.hint._refresh_requested.is_set()
+                or now >= target.refresh_at
+                or view.discovery_error
+            ):
+                if not prior:
+                    continue
+                if not free and all(
+                    name not in view.running and now <= due + view.schedules[name].late
+                    for name, due in prior.items()
+                ):
+                    continue
+            # Reserve the position in selection order. Thread completion
+            # order must not change who gets a turn next time.
+            self._sequence += 1
+            target.last_read = self._sequence
+            selected.append((view, target, prior))
+            # Reserve at least one possible decision per read, including
+            # when only missed and overlapping slots can make progress.
+            if len(selected) == min(self.max_discoveries, self.max_admissions):
+                break
+        return selected
+
+    def _reads(self, selected, free):
+        if self._read_pool is None:
+            for view, target, prior in selected:
+                yield view, target, prior, target.discover
+            return
+        reads = {}
+        try:
+            for view, target, prior in selected:
+                target.hint._refresh_requested.clear()
+                future = self._read_pool.submit(target.discover)
+                reads[future] = (view, target, prior)
+            # Never let a fast reader win the last worker by racing a peer.
+            # With a slot for everyone a slow read needn't delay healthy jobs.
+            order = as_completed(reads) if len(reads) <= free else reads
+            for future in order:
+                yield *reads[future], future.result
+        finally:
+            # Even if a registry call raises, no read can outlive this tick.
+            wait_all(reads)
+
+    def _refresh(self, view, target, prior, read, clock):
+        pending = target.hint._refresh_requested
+        if self._read_pool is None:
+            pending.clear()
+        try:
+            entries = read()
+        except Exception as exc:
+            fresh = self.registry.suspend(view, str(exc))
+        else:
+            if pending.is_set():
+                return None
+            fresh = self.registry.reconcile(
+                view, entries, validate_route=target.validate_route, now=clock()
+            )
+        if fresh is None:
+            target.refresh_at = -math.inf
+            return None
+        if fresh.discovery_error:
+            target.failures = min(target.failures + 1, 7)
+            target.refresh_at = clock() + min(
+                self.refresh, 60, 2 ** (target.failures - 1)
+            )
+            return None
+        target.failures = 0
+        target.refresh_at = clock() + self.refresh
+
+        # Keep only ID order across ticks. Recompute eligibility and the
+        # latest slot even for work deferred by capacity or a tick budget.
+        target.order = {name: None for name in target.order if name in fresh.schedules}
+        target.order.update(dict.fromkeys(fresh.schedules))
+        candidates = fresh.candidates(clock())
+        names = deque(
+            name
+            for name in target.order
+            if name in candidates and (not prior or prior.get(name) == candidates[name])
+        )
+        return _Batch(target, fresh, candidates, names)
 
     def _current(self, job):
         # Disable/re-enable fences queued work. Rollout alone keeps the pin.
@@ -447,6 +576,8 @@ class AppScheduleClock:
         """Drain admitted jobs. A host-owned executor remains open."""
         with self._clock_lock:
             self._closed = True
+            if self._read_pool is not None:
+                self._read_pool.shutdown()
             if self._pool is not None:
                 self._pool.shutdown()
             self._reap(wait=True)
