@@ -26,8 +26,11 @@ class Slow:
     """A host object whose call outlasts the deadline: it runs in the
     host, where killing the worker can't reach it."""
 
+    completed = False
+
     def wait(self, seconds: float) -> str:
         time.sleep(seconds)
+        self.completed = True
         return "done"
 
 
@@ -151,11 +154,18 @@ def test_a_host_object_call_delays_the_504_but_never_answers_200():
     """A host object's call runs in this process, so the deadline lands
     as soon as it returns, and what the handler would have answered is
     not sent."""
-    ws = _ws(host_objects={"slow": Slow()})
+    slow = Slow()
+    ws = _ws(host_objects={"slow": slow})
     try:
         rt = enable_apps(ws, AppsConfig(request_deadline=0.5))
         _write(ws, "host", "def get(req):\n    return {'said': slow.wait(1.5)}\n")
+        # Exercise the host call even when a cold worker takes over 0.5s.
+        # The separate worker-start test checks that startup counts.
+        _write(ws, "ready", "def get(req): return {}")
+        warm = AppRuntime(ws, AppsConfig(request_deadline=5.0))
+        assert warm.dispatch(request("GET", "/api/ready")).status == 200
         resp, took = _timed(rt, "GET", "/api/host")
+        assert slow.completed
         assert resp.status == 504
         assert took >= 1.5
     finally:
