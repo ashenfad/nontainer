@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- Record skipped interval slots as a `coalesced` count per decision. A slow clock cannot reopen a folded slot after restart.
+
 - Simulate multiple scheduled POSTs without waiting with `ws-app-cron simulate [ID] --for DURATION [--from TIME]`.
 
 - Use `every` on app routes and `ws-cron add --every` for elapsed time from activation. New workspace intervals persist as `@every`. Existing five-field files remain calendar schedules.

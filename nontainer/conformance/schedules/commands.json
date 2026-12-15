@@ -2,6 +2,14 @@
   "version": 1,
   "cases": [
     {
+      "name": "elapsed interval crosses the spring gap from its persisted anchor",
+      "now": "2026-03-08T06:56:00Z",
+      "raw": "# home=main since=2026-03-08T06:55Z tz=America/New_York\n@every 7m echo check",
+      "command": "ws-cron next watch -n 2",
+      "preview": ["watch  America/New_York  active", "2026-03-08T03:02:00-04:00", "2026-03-08T03:09:00-04:00"],
+      "next": "2026-03-08T03:02:00-04:00"
+    },
+    {
       "name": "weekdays after the exact Friday slot",
       "now": "2026-03-06T17:00:00Z",
       "raw": "# home=main since=2026-01-01T00:00Z tz=America/Los_Angeles\n0 9 * * 1-5 echo check",

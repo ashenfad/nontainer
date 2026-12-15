@@ -81,6 +81,7 @@ class AppScheduleRun:
     route: str
     body: Any
     started: float
+    coalesced: int = 0
 
 
 @dataclass(frozen=True)
@@ -93,6 +94,7 @@ class AppScheduleRecord:
     started: float | None
     finished: float
     error: str | None
+    coalesced: int = 0
 
 
 @dataclass(frozen=True)
@@ -110,6 +112,9 @@ class AppScheduleSnapshot:
     running: dict[str, AppScheduleRun]
     history: tuple[AppScheduleRecord, ...]
     claims: dict[str, list[float]] = field(default_factory=dict)
+    # Latest interval decision on the current grid. Older slots skipped
+    # during downtime stay skipped even when another clock runs behind.
+    through: dict[str, float] = field(default_factory=dict)
 
     def candidates(self, now: float) -> dict[str, float]:
         """Unsettled nominal times worth checking against a fresh discovery.
@@ -123,6 +128,7 @@ class AppScheduleSnapshot:
                 nominal = spec.previous_at(now)
                 if (
                     nominal is not None
+                    and nominal > self.through.get(name, -math.inf)
                     and name not in self.holds
                     and (self.resumed is None or nominal >= self.resumed)
                     and nominal not in self.claims.get(name, ())
@@ -147,6 +153,7 @@ def _snapshot(deployment, state):
         {k: AppScheduleRun(**v) for k, v in state.get("running", {}).items()},
         tuple(AppScheduleRecord(**v) for v in state.get("history", [])),
         state.get("claims", {}),
+        state.get("through", {}),
     )
 
 
@@ -372,9 +379,15 @@ class AppScheduleRegistry:
             # Only invalid IDs retain old cadence metadata. Missing IDs lose it.
             old = state.get("cadences", {})
             cadences = {key: old[key] for key in errors if key in old}
+            progress = state.setdefault("through", {})
+            for key in list(progress):
+                if key not in valid and key not in errors:
+                    del progress[key]
             schedules = {}
             for name, spec in valid.items():
                 row = vars(spec).copy()
+                if spec.every is None:
+                    progress.pop(name, None)
                 if spec.at is None:
                     previous = old.get(name)
                     cadence = (
@@ -382,9 +395,11 @@ class AppScheduleRegistry:
                         if spec.every is not None
                         else [spec.cron, spec.tz]
                     )
-                    cutoff = (
-                        previous[2] if previous and previous[:2] == cadence else now
-                    )
+                    if previous and previous[:2] == cadence:
+                        cutoff = previous[2]
+                    else:
+                        cutoff = now
+                        progress.pop(name, None)
                     cadences[name] = [*cadence, cutoff]
                     row["cutoff"] = cutoff
                 schedules[name] = row
@@ -440,6 +455,7 @@ class AppScheduleRegistry:
                 or id in state.get("holds", {})
                 or id not in state["schedules"]
                 or due < state.get("resumed", -math.inf)
+                or due <= state.get("through", {}).get(id, -math.inf)
                 or due in state.get("claims", {}).get(id, [])
             ):
                 return None, {}, set()
@@ -455,18 +471,38 @@ class AppScheduleRegistry:
                 compact_json([view.deployment, id, nominal])
             ).hexdigest()
             running = state.setdefault("running", {})
-            if now > due + spec.late or id in running:
-                if id in running and running[id]["due"] == due:
-                    return None, {}, set()
-                outcome = "missed" if now > due + spec.late else "overlap"
+            if id in running and running[id]["due"] == due:
+                return None, {}, set()
+            expired = now > due + spec.late
+            if not allow_start and not expired and id not in running:
+                return None, {}, set()
+            coalesced = 0
+            if spec.every is not None:
+                # Advance atomically with the decision, never on a capacity
+                # deferral. Keep exact claims as well across cadence edits.
+                previous = state["through"].get(id, spec.cutoff)
+                coalesced = max(0, round((due - previous) / spec.every) - 1)
+                if state.get("resumed") is not None:
+                    coalesced = min(
+                        coalesced, int((due - state["resumed"]) // spec.every)
+                    )
+                state["through"][id] = due
+            if expired or id in running:
+                outcome = "missed" if expired else "overlap"
                 self._record(
                     state,
                     AppScheduleRecord(
-                        state["version"], id, due, fire, outcome, None, now, None
+                        state["version"],
+                        id,
+                        due,
+                        fire,
+                        outcome,
+                        None,
+                        now,
+                        None,
+                        coalesced,
                     ),
                 )
-                return None, {}, set()
-            if not allow_start:
                 return None, {}, set()
             run = AppScheduleRun(
                 view.deployment,
@@ -477,6 +513,7 @@ class AppScheduleRegistry:
                 spec.route,
                 spec.body,
                 now,
+                coalesced,
             )
             running[id] = vars(run).copy()
             return run, {}, set()
@@ -513,6 +550,7 @@ class AppScheduleRegistry:
                     active.started,
                     now,
                     error,
+                    active.coalesced,
                 ),
             )
             return True, {}, set()
