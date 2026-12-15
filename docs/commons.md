@@ -119,7 +119,8 @@ bound routes, even if the owner has since withdrawn the offer. Check
 binding its service twice produces three rows with one consumer.
 A declaration alone cannot tell you whether the code or service is used.
 
-Each query reads the selected sessions' committed manifests on demand.
+Each query samples the host audience once for both endpoints.
+It reads the selected sessions' committed manifests on demand.
 The viewer sees only relationships between visible endpoints. Changes
 to the host's audience apply to the next query. Each consumer contributes
 one snapshot of both manifests. Other sessions can commit during the scan.
@@ -430,7 +431,9 @@ ws-lib consumers zones --jsonl
 current visibility and reads eligible peers’ committed `ws-libs.toml`
 files on demand. It does not reuse the discovery snapshot. A delegate
 cannot query its parent's consumers. There is no reverse registry.
-Missing or malformed lockfiles are skipped. Plain output has one row
+Missing or malformed lockfiles are skipped. For a completeness check,
+use `ws-commons deps --consumers`, which also reports service bindings.
+Plain output has one row
 per matching pin, for example
 
 ```text

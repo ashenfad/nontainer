@@ -86,12 +86,17 @@ def collect(
         if provider is not None and owner != provider:
             return Dependencies((), False)
         provider = owner
-    providers = {me} if provider == me else view._eligible("contributions") | {me}
+    if provider is not None and provider == consumer:
+        return Dependencies((), False)
+    # Separate callbacks could join two endpoints that were never
+    # visible to the viewer at the same time.
+    audiences = view._audiences()
+    providers = audiences["contributions"] | {me}
     if provider is not None:
         providers &= {provider}
     if not providers:
         return Dependencies((), False)
-    consumers = {me} if consumer == me else view._eligible("consumers") | {me}
+    consumers = audiences["consumers"] | {me}
     if consumer is not None:
         consumers &= {consumer}
     if provider is not None:
