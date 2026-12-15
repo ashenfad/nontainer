@@ -9,7 +9,7 @@ import pytest
 from kvgit import Snapshot
 from monkeyfs import VirtualFS
 
-from nontainer import Store
+from nontainer import Mount, Store
 from nontainer.adapters.tools import Toolset
 from nontainer.commons import Commons
 from nontainer.wake import Idle, Wake
@@ -424,3 +424,18 @@ async def test_edit_during_delivery_and_multiple_opening_consumers():
         store.delete(".memory")
         assert "unavailable" in opening(ws)
         assert not opening(ws)
+
+
+def test_read_only_browse_mount_does_not_grant_shared_watch_lookup():
+    with Store(memory=True) as store:
+        publish(store, "published")
+        with closing(Commons(store, sessions=[".memory"], viewer="game")) as view:
+            # Borrow just the filesystem without the host's Commons policy.
+            mount = Mount(fs=view.mounts["/commons"].fs, readonly=True)
+            with store.open("game", mounts={"/commons": mount}) as ws:
+                register_wswatch(ws)
+                assert ws.files.read("/commons/guide/MEMORY.md") == b"published"
+                assert not ws.terminal(f"ws-watch read {SOURCE}")
+                assert not ws.terminal("ws-watch add /commons/guide/MEMORY.md")
+                with pytest.raises(ValueError, match="this view"):
+                    view.register(ws)

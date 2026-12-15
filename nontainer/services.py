@@ -8,7 +8,7 @@ import posixpath
 import re
 import tomllib
 from collections.abc import Iterator
-from contextlib import ExitStack, contextmanager
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -16,7 +16,8 @@ from .commons_metadata import CONTRIBUTION_NAME
 from .protocol import SESSION_ID_RE
 
 if TYPE_CHECKING:
-    from .commons import Commons, _Contribution
+    from ._collection import Entry
+    from .commons import Commons
     from .workspace import PythonConfig, Workspace
 
 BINDINGS_FILE = "ws-services.toml"
@@ -198,26 +199,14 @@ def capture_bindings(ws: Workspace, *, fs: Any = None) -> dict[str, ServiceBindi
 @contextmanager
 def current_sources(
     view: Commons, sources: set[str], caller: str
-) -> Iterator[dict[str, _Contribution]]:
+) -> Iterator[dict[str, Entry]]:
     """Look up durable sources against live visibility and pin their current heads."""
-    from .commons import _read
-
-    if view._closed:
-        raise ValueError("Closed commons view")
-    owners = {s.partition(":")[0] for s in sources} - {caller, view._viewer}
-    if owners:
-        owners &= view._eligible("contributions")
-    with ExitStack() as holds:
-        rows = {}
-        if owners:
-            rows = {
-                row.source: row
-                for row in _read(
-                    view._store, owners, view._root, view._viewer, holds, sources
-                )
-                if "service.toml" in row.files
-            }
-        yield rows
+    with view._collection.lookup(sources, exclude={caller}) as entries:
+        yield {
+            source: row
+            for source, row in entries.items()
+            if "service.toml" in row.files
+        }
 
 
 @contextmanager

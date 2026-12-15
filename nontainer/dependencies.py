@@ -78,7 +78,7 @@ def collect(
     filename: str | None = None,
 ) -> Dependencies:
     """Restrict identities before reading any committed files."""
-    if view._closed:
+    if view._collection.closed:
         raise ValueError("Closed commons view")
     me = view._viewer
     if source is not None:

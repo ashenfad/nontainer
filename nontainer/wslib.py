@@ -13,7 +13,10 @@ from typing import TYPE_CHECKING, Any
 
 from termish import CommandResult
 
-from .commons import _NAME, Commons, _Contribution, _revision
+from ._collection import Entry
+from ._collection import revision as _revision
+from .commons import Commons
+from .commons_metadata import CONTRIBUTION_NAME as _NAME
 from .commons_metadata import (
     RESERVED_BROWSER_NAMES,
     BrowserHooks,
@@ -65,7 +68,7 @@ def _encode(pins: dict[str, dict[str, str]]) -> bytes:
     return "".join(lines).encode()
 
 
-def _metadata(alias: str, row: _Contribution) -> Metadata:
+def _metadata(alias: str, row: Entry) -> Metadata:
     return read_metadata(
         files=row.files,
         about=row.about,
@@ -114,7 +117,7 @@ def _outdated(
     fs: Any,
     vendor: str,
     pins: dict[str, dict[str, str]],
-    rows: Mapping[str, _Contribution],
+    rows: Mapping[str, Entry],
     output: str = "",
 ) -> str:
     by_source = (
@@ -274,9 +277,7 @@ def _remove(
     return f"Removed {package}"
 
 
-def _run(
-    ws: Workspace, fs: Any, rows: Mapping[str, _Contribution], args: list[str]
-) -> str:
+def _run(ws: Workspace, fs: Any, rows: Mapping[str, Entry], args: list[str]) -> str:
     if args in ([], ["help"], ["--help"]):
         libraries = _browser_hooks(ws)
         help_text = (
@@ -407,7 +408,7 @@ def _run(
 
 
 def notices(
-    pins: dict[str, dict[str, str]], rows: dict[str, _Contribution]
+    pins: dict[str, dict[str, str]], rows: dict[str, Entry]
 ) -> dict[str, tuple[str, str]]:
     events = {}
     for package, pin in sorted(pins.items()):
@@ -463,7 +464,7 @@ def _consumers(view: Commons, args: list[str]) -> str:
 
 
 def command(
-    ws: Workspace, rows: Mapping[str, _Contribution], consumers: Commons | None = None
+    ws: Workspace, rows: Mapping[str, Entry], consumers: Commons | None = None
 ) -> Callable[[Any], CommandResult | None]:
     def run(ctx: Any) -> CommandResult | None:
         try:

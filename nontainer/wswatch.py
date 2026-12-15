@@ -10,7 +10,7 @@ import shlex
 import time
 import tomllib
 from collections.abc import Callable, Iterator
-from contextlib import ExitStack, contextmanager
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher, unified_diff
@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any
 
 from termish import CommandResult
 
-from .commons import _CommonsFS, _read
+from .commons import _mounted
 from .commons_metadata import CONTRIBUTION_NAME
 from .errors import WorkspaceError
 from .inbox import Note
@@ -211,10 +211,7 @@ class Watches:
         self.presented: ContextVar[WatchUpdate | None] = ContextVar(
             "presented", default=None
         )
-        mount = ws._settings.mounts.get("/commons")
-        self.view = (
-            mount.fs.view if mount and isinstance(mount.fs, _CommonsFS) else None
-        )
+        self.view = _mounted(ws)
         self._last: tuple[set[str], dict[str, str | None], dict[str, str]] | None = None
 
     def _path(self, cwd: str, arg: str) -> str:
@@ -223,7 +220,7 @@ class Watches:
             absolute = abspath(cwd, arg)
             if absolute.startswith("/commons/"):
                 alias, _, leaf = absolute[len("/commons/") :].partition("/")
-                row = self.view._contributions.get(alias) if self.view else None
+                row = self.view._collection.rows.get(alias) if self.view else None
                 if row is None:
                     raise ValueError(
                         "Unknown contribution. Use ws-watch ls for stable paths"
@@ -325,27 +322,19 @@ class Watches:
         if (
             not paths
             or view is None
-            or view._closed
+            or view._collection.closed
             or view._store is not self.ws.store
         ):
             return {}
         targets = {p: p.split("/", 2) for p in paths}
-        owners = {p.partition(":")[0] for p in paths} & view._eligible("contributions")
-        owners.discard(view._viewer)
-        with view._store._repo() as repo:
-            if repo is None:
-                return {}
-            heads = {sid: repo.branches.get(sid) for sid in owners}
+        sources = {f"{prefix}/{name}" for prefix, name, _ in targets.values()}
+        heads = view._collection.heads(sources)
         last = self._last
         if last and last[:2] == (paths, heads):
             return last[2]
-        sources = {f"{prefix}/{name}" for prefix, name, _ in targets.values()}
         found = {}
-        with ExitStack() as holds:
-            entries = _read(
-                view._store, owners, view._root, view._viewer, holds, sources, heads
-            )
-            for row in entries:
+        with view._collection.lookup(sources, heads=heads) as entries:
+            for row in entries.values():
                 for path, (_, _, leaf) in targets.items():
                     if path != f"{row.source}/{leaf}" or leaf not in row.files:
                         continue
