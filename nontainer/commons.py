@@ -21,6 +21,7 @@ from termish import CommandResult
 
 from .commons_metadata import CONTRIBUTION_NAME as _NAME
 from .commons_metadata import read_metadata
+from .dependencies import Dependencies, collect, show
 from .migrate import current_layout
 from .protocol import validate_session_id
 from .services import Offer, check_offer
@@ -34,6 +35,7 @@ if TYPE_CHECKING:
 _HELP = """ws-commons search WORDS... ranks up to ten keyword matches.
 ws-commons info NAME describes one contribution.
 ws-commons ls lists names, session IDs and summaries. Filter with ws-commons ls | grep WORD.
+ws-commons deps lists your committed library pins and service bindings. Add --consumers for peers that depend on you.
 Use --json for a JSON result or --jsonl for one object per line."""
 
 
@@ -409,27 +411,48 @@ vendor/ and ws-libs.toml are read-only. To customize behavior, wrap the installe
         self._last_check = (raw, heads, events)
         return events
 
-    def _pins_of_peers(
-        self, filename: str = "ws-libs.toml"
-    ) -> Iterator[tuple[str, bytes]]:
-        # Only the specific committed lockfile. No session opens or catalog.
-        peers = self._eligible("consumers")
-        if not peers:
+    def dependencies(
+        self,
+        *,
+        consumer: str | None = None,
+        source: str | None = None,
+        provider: str | None = None,
+    ) -> Dependencies:
+        """Read visible, committed dependencies on demand. Filters intersect.
+
+        Identify a source by its stable session:shared/name, never its alias.
+        Check report.incomplete before interpreting an empty result.
+        """
+        return collect(self, consumer=consumer, source=source, provider=provider)
+
+    def _manifests(
+        self, sessions: set[str], files: tuple[str, ...]
+    ) -> Iterator[tuple[str, str, bytes | None]]:
+        # One snapshot per consumer for both manifests. No workspace opens,
+        # contribution capture, provider code or reads of installed files.
+        if not sessions:
             return
         with self._store._repo() as repo:
             if repo is None:
                 return
-            for sid in sorted(peers):
+            for sid in sorted(sessions):
                 head = repo.branches.get(sid)
                 if head is None:
                     continue
                 try:
                     state = current_layout(repo.snapshot(commit=head))
                     fs = _visible_fs(VirtualFS(state), state, self._root)
-                    data = fs.read(posixpath.join(self._root, filename))
+                    for filename in files:
+                        try:
+                            data = fs.read(posixpath.join(self._root, filename))
+                        except FileNotFoundError:
+                            continue
+                        except OSError:
+                            yield sid, filename, None
+                        else:
+                            yield sid, filename, data
                 except (OSError, UnknownCommitError):
-                    continue
-                yield sid, data
+                    yield sid, files[0], None
 
     @property
     def _contributions(self) -> dict[str, _Contribution]:
@@ -483,10 +506,10 @@ vendor/ and ws-libs.toml are read-only. To customize behavior, wrap the installe
         if live and ws.session == self._viewer:
             ws.inbox()._opening_events = lambda: self._opening(ws)
         caller = getattr(ws, "_schedule_home", ws.session)
-        ws.runtime.register_command(
-            "ws-commons", lambda ctx: self._lookup(ctx, caller), rebind=_rebind
-        )
         allowed = live and caller == self._viewer
+        ws.runtime.register_command(
+            "ws-commons", lambda ctx: self._lookup(ctx, caller, allowed), rebind=_rebind
+        )
         ws.runtime.register_command(
             "ws-service",
             service_command(ws, self, caller, consumers=allowed),
@@ -509,7 +532,7 @@ vendor/ and ws-libs.toml are read-only. To customize behavior, wrap the installe
         }
         return sorted((k for k in scores if scores[k]), key=lambda k: -scores[k])[:10]
 
-    def _lookup(self, ctx: Any, caller: str) -> CommandResult | None:
+    def _lookup(self, ctx: Any, caller: str, allowed: bool) -> CommandResult | None:
         args = list(ctx.args)
         formats = [arg for arg in args if arg in ("--json", "--jsonl")]
         if len(formats) > 1:
@@ -520,6 +543,13 @@ vendor/ and ws-libs.toml are read-only. To customize behavior, wrap the installe
         if args in ([], ["help"], ["--help"]):
             ctx.stdout.write(_HELP + "\n")
             return None
+        if args in (["deps"], ["deps", "--consumers"]):
+            if not allowed:
+                return CommandResult(
+                    exit_code=1,
+                    stderr="Dependency lookup requires your own live Commons view.",
+                )
+            return show(self, ctx, incoming=len(args) == 2, output=output)
         if args == ["ls"]:
             names = sorted(self._contributions)
         elif len(args) > 1 and args[0] == "search":
