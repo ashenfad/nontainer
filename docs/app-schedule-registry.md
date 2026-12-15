@@ -7,6 +7,9 @@ limits. The registry uses one compare-and-swap document per deployment outside
 session branches and publication commits. Writes serialize within a deployment.
 The host supplies Unix timestamps, discovery, route validation and execution.
 
+See the [registry workload and measurements](../benchmarks/app_schedules.md)
+for retention and write costs at one-minute and ten-second intervals.
+
 ## Admit one occurrence
 
 The lifecycle owner calls `bind` on activation and version changes. Repeating
