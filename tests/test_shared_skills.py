@@ -177,3 +177,49 @@ def test_capture_lifetime_across_fork_schedule_and_inbox(store):
         with ws.turn(inbox=ws.inbox()) as turn:
             turn.opening(woken=False)
         assert ws.files.read(path) == b"updated"
+
+
+def test_commons_and_shared_skills_refresh_independently(store):
+    from nontainer.commons import Commons
+
+    def publish_both(text):
+        with store.open("author") as owner:
+            owner.files.write("shared/count/ABOUT.md", "Library")
+            owner.files.write("shared/count/__init__.py", "answer = 42")
+            owner.files.write("shared/count/MEMORY.md", text)
+            owner.files.write("shared-skills/count/SKILL.md", marker("count", text))
+
+    def check(target, text):
+        assert target.files.read("/commons/count/MEMORY.md") == text.encode()
+        assert (
+            target.files.read("/shared-skills/count/SKILL.md")
+            == marker("count", text).encode()
+        )
+
+    publish_both("first")
+    with (
+        closing(Commons(store, sessions=["author"], viewer="reader")) as commons,
+        closing(SharedSkills(store, sessions=["author"], viewer="reader")) as shared,
+        store.open("reader", mounts={**commons.mounts, **shared.mounts}) as ws,
+    ):
+        commons.register(ws)
+        assert ws.terminal("ws-lib install count")
+        assert ws.terminal("ws-watch add /commons/count/MEMORY.md")
+        assert not ws.terminal("ws-watch add /shared-skills/count/SKILL.md")
+        with ws.turn(inbox=ws.inbox()) as turn:
+            assert "first" in turn.opening(woken=False)
+            check(ws, "first")
+            turn.end("completed")
+
+        publish_both("second")
+        with schedule_scratch(ws, ws.head, readonly=True) as (scratch, _):
+            check(scratch, "second")
+        check(ws, "first")
+        with ws.turn(inbox=ws.inbox()) as turn:
+            text = turn.opening(woken=False)
+            assert "event from ws-lib" in text and "event from ws-watch" in text
+            assert "second" in text
+            check(ws, "second")
+            turn.end("completed")
+        with ws.turn(inbox=ws.inbox()) as turn:
+            assert not turn.opening(woken=False)
