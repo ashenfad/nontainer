@@ -108,6 +108,10 @@ class Store(_Publishing, _Changes):
             ``provider_factory`` each say where state lives, so each is
             refused alongside it, and only the ``"kvgit"`` backend has a
             memory form. ``NONTAINER_KV`` is not consulted.
+        schedule_min_interval: Minimum whole seconds between workspace
+            ``@every`` occurrences (default 60). Use the same value on
+            each host reading or executing the store's schedule files.
+            App schedules have their own policy.
         traces: How this store reads a stored conversation, by the name
             of the harness that wrote it: ``{"agno": AgnoTraces()}``.
             Each is a :class:`~nontainer.traces.TraceSource`. A session's
@@ -126,7 +130,13 @@ class Store(_Publishing, _Changes):
         provider_factory: "Callable[[str], WorkspaceProvider] | None" = None,
         memory: bool = False,
         traces: "Mapping[str, TraceSource] | None" = None,
+        schedule_min_interval: int = 60,
     ) -> None:
+        if type(schedule_min_interval) is not int or schedule_min_interval < 1:
+            raise ValueError(
+                "schedule_min_interval must be a positive whole number of seconds"
+            )
+        self._schedule_min_interval = schedule_min_interval
         for harness, source in (traces or {}).items():
             if not callable(getattr(source, "read", None)):
                 raise TypeError(
@@ -220,6 +230,11 @@ class Store(_Publishing, _Changes):
     @property
     def backend(self) -> str:
         return self._backend
+
+    @property
+    def schedule_min_interval(self) -> int:
+        """Minimum workspace ``@every`` interval in seconds for this host."""
+        return self._schedule_min_interval
 
     @property
     def supports_schedules(self) -> bool:
@@ -700,7 +715,9 @@ class Store(_Publishing, _Changes):
                 if commit is None:
                     return None, {}, {}
             state = current_layout(repo.snapshot(commit=commit))
-            specs, errors = read_schedules(VirtualFS(state), root, session)
+            specs, errors = read_schedules(
+                VirtualFS(state), root, session, min_interval=self.schedule_min_interval
+            )
         return commit, specs, errors
 
     def resolve(
@@ -1735,6 +1752,7 @@ def store(
     provider_factory: "Callable[[str], WorkspaceProvider] | None" = None,
     memory: bool = False,
     traces: "Mapping[str, TraceSource] | None" = None,
+    schedule_min_interval: int = 60,
 ) -> Store:
     """Build a :class:`Store` (sugar, matching ``nontainer.workspace``)."""
     return Store(
@@ -1744,4 +1762,5 @@ def store(
         provider_factory=provider_factory,
         memory=memory,
         traces=traces,
+        schedule_min_interval=schedule_min_interval,
     )

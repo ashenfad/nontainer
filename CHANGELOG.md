@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- Configure the workspace `ws-cron --every` minimum with `Store(schedule_min_interval=5)` in whole seconds. The default remains 60. `ws-cron --help` reports the active minimum.
+
 ## 0.30.0 - 2026-12-15
 
 - Inspect a pinned workspace with `ws.files.attachment_info(at)`. Hosts can

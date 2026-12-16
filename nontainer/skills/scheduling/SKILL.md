@@ -25,8 +25,9 @@ Finished or expired one-shots show as `done`. The next successful creation with 
 
 One-shots (even `+20m`) and recurring jobs at least an hour apart can write files and cache by default. A recurring job with a shortest interval under an hour is read-only unless you pass `--writes`. Give each job its own output paths.
 
-Use `ws-cron add --every 7m 'python poll.py'` for elapsed intervals
-(minimum 1m). This writes `@every 7m` with a UTC `since` anchor. An
+Run `ws-cron --help` to check the host's minimum elapsed interval (default
+`1m`). Use `ws-cron add --every 7m 'python poll.py'` to write `@every 7m`
+with a UTC `since` anchor. An
 interval created at 09:03 first runs at 09:10. Edits keep the anchor.
 Resume records a separate cutoff and skips paused slots. For calendar
 alignment, use five fields such as `*/5 * * * *`.

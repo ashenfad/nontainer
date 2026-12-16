@@ -24,8 +24,9 @@ bounded `ws-cron log NAME --failed` history. Explicit `ws-wake` messages,
 one-shots and manual runs bypass this filter. The decision is saved with
 the result, so a restart can finish delivering a pending alert once.
 
-Use `ws-cron add --every 7m 'python poll.py'` for elapsed intervals
-(minimum 1m). This writes `@every 7m` with a UTC `since` anchor. An
+Run `ws-cron --help` to check the host's minimum elapsed interval (default
+`1m`). Use `ws-cron add --every 7m 'python poll.py'` to write `@every 7m`
+with a UTC `since` anchor. An
 interval created at 09:03 first runs at 09:10. Edits keep the anchor.
 Resume records a separate cutoff and skips paused slots. For calendar
 alignment, use five fields such as `*/5 * * * *`.
@@ -121,6 +122,26 @@ callback. The snapshot is dropped when the callback returns or raises,
 so late requests fail. This does not cancel a worker already running.
 The host owns worker time limits and cancellation. Callback errors fail
 the command without a local retry.
+
+### Setting the workspace interval minimum
+
+Use `Store(path, schedule_min_interval=5)` to allow
+`ws-cron add --every 5s 'echo tick'`. The value is a positive whole
+number of seconds and defaults to 60. The `store()` and `workspace()`
+helpers accept the same keyword. Direct parser calls such as
+`parse_schedule(name, data, session, min_interval=5)` accept the
+minimum explicitly.
+
+The setting belongs to each Store instance. Configure the same value
+on every authoring host, clock and worker sharing a backend. A stricter
+host reports shorter `@every` files as invalid without rewriting them.
+The minimum applies only to workspace elapsed intervals. Five-field
+calendar cron, `ws-at` and app schedules have independent timing rules.
+
+`Scheduler(interval=...)` sets the poll period in seconds. Choose a
+poll period short enough for your fastest job. Under load, the clock
+can skip occurrences. The default command timeout for a one-second
+interval is one second.
 
 ### Running the host clock
 

@@ -116,3 +116,19 @@ def test_unsupported_snapshot_cannot_fall_back_to_local_execution():
         result = ws.terminal("ws-cron run test")
         assert result.exit_code and "attached" in result.stderr
         assert not requests and not result.stdout
+
+
+def test_short_interval_uses_store_policy_in_fork_and_routed_test():
+    with Store(memory=True, schedule_min_interval=5) as host, host.open("home") as ws:
+
+        def route(request):
+            with host.open("home", create=False) as worker:
+                return request.run(worker)
+
+        tools = Toolset(ws, calls="fork", schedule_tests=route)
+        assert "minimum 5s" in tools.terminal("ws-cron --help").text
+        assert not tools.terminal(
+            "ws-cron add --name ping --every 5s 'echo pong'"
+        ).is_error
+        result = tools.terminal("ws-cron run ping")
+        assert not result.is_error and "pong" in result.text

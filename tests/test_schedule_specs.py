@@ -177,3 +177,11 @@ def test_store_schedules_does_not_create_missing_session():
     with Store(memory=True) as store:
         assert store.schedules("absent") == (None, {}, {})
         assert "absent" not in store.sessions()
+
+
+def test_elapsed_interval_helpers_accept_host_policy():
+    assert every_expression("5s", min_interval=5) == "@every 5s"
+    with pytest.raises(ValueError, match="minimum interval"):
+        parse_schedule("ping", "@every 0s echo ping", "home", min_interval=0)
+    with pytest.raises(ValueError, match="minimum interval is 5s"):
+        parse_schedule("ping", "@every 4s echo ping", "home", min_interval=5)

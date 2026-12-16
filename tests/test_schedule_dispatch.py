@@ -274,3 +274,20 @@ def test_wrong_workspace_root_does_not_consume_a_claim(queued):
         assert result.state == "skipped" and "root" in result.error
         assert not other.files.exists("old")
     assert len(clock.tick(now=DUE + 2)) == 1
+
+
+def test_host_floor_applies_to_clock_status_and_worker_admission():
+    with Store(memory=True, schedule_min_interval=5) as store, store.open("main") as ws:
+        ws.files.write(PATH, definition(when="@every 5s"))
+        ws.files.write("cron/short.cron", definition(when="@every 4s"))
+        with closing(
+            Scheduler(store, ["main"], open=lambda *_: nullcontext(ws))
+        ) as clock:
+            assert not clock.tick(now=DUE - 1)
+            status = clock.registry.statuses("main", now=DUE - 1)
+            assert set(status.errors) == {"short"}
+            assert status.schedules["check"].next_due == DUE
+            (future,) = clock.tick(now=DUE)
+            result = future.result(timeout=5)
+            assert result.state == "ok" and result.output_tail == "hello"
+            assert not clock.tick(now=DUE)

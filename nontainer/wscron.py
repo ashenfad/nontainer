@@ -44,7 +44,7 @@ usage: ws-cron add [options] 'WHEN' 'COMMAND'
 
 Each schedule is one file in cron/. WHEN is five cron fields or a macro
 like @hourly or @daily. Use --every 7m for elapsed intervals from creation
-(minimum 1m, stored as @every 7m). Quote WHEN and the command separately, using
+(minimum {minimum}, stored as @every 7m). Quote WHEN and the command separately, using
 single quotes so variables like $CRON_DUE expand at fire time.
 Options: --name NAME --tz ZONE --notify fail|none --overlap skip
          --timeout DURATION --writes --until TIME
@@ -97,6 +97,7 @@ class _ScheduleVerbs:
             return
         enabled = self.tests is not False
         cron_help = _CRON_HELP.format(
+            minimum=format_duration(ws.store.schedule_min_interval if ws.store else 60),
             run_usage="       ws-cron run NAME\n" if enabled else "",
             run_help=_RUN_HELP if enabled else "",
         )
@@ -146,9 +147,9 @@ def _make_command(
 
                 registry = ScheduleRegistry(store)
             home = getattr(ws, "_schedule_home", None) or ws.session
-            return _ScheduleCommand(ws, home, registry, time(), tests).execute(
-                verb, args, ctx
-            )
+            return _ScheduleCommand(
+                ws, home, registry, time(), tests, store.schedule_min_interval
+            ).execute(verb, args, ctx)
         except _Usage as e:
             return CommandResult(
                 exit_code=2, stderr=f"{e}\n{help_text.splitlines()[0]}"
@@ -167,6 +168,7 @@ class _ScheduleCommand:
     registry: ScheduleRegistry
     now: float
     tests: ScheduleTests
+    min_interval: int
 
     def execute(self, verb: str, args: list[str], ctx: Any) -> Any:
         from termish import CommandResult
@@ -242,8 +244,16 @@ class _ScheduleCommand:
                 "schedule edits and ws-cron run are disabled for delegates"
             )
 
+    def _parse(self, name: str, contents: str | bytes) -> ScheduleSpec:
+        return parse_schedule(name, contents, self.home, min_interval=self.min_interval)
+
     def _working(self) -> tuple[dict[str, ScheduleSpec], dict[str, ScheduleError]]:
-        return read_schedules(self.ws._fs, self.ws.root, self.home)
+        return read_schedules(
+            self.ws._fs,
+            self.ws.root,
+            self.home,
+            min_interval=self.min_interval,
+        )
 
     def _absolute(self, path: str) -> str:
         return posixpath.join(self.ws.root, path)
@@ -255,7 +265,7 @@ class _ScheduleCommand:
         except FileNotFoundError:
             raise ValueError(f"no schedule {name!r}") from None
         try:
-            return parse_schedule(name, contents, self.home)
+            return self._parse(name, contents)
         except ValueError as e:
             raise ValueError(f"{path}: {e}") from None
 
@@ -317,15 +327,11 @@ class _ScheduleCommand:
             when = f"@at {format_time(at, zone)}"
             suggested = "at-" + re.sub(r"[^0-9]", "", format_time(at, zone)[:19])
         else:
-            when = (
-                every_expression(every)
-                if every is not None
-                else " ".join(words[0].split())
-            )
+            when = " ".join(words[0].split()) if every is None else f"@every {every}"
             if when.startswith("@at"):
                 raise ValueError("use ws-at for a one-shot")
             if when.startswith("@every "):
-                when = every_expression(when[7:])
+                when = every_expression(when[7:], min_interval=self.min_interval)
             else:
                 validate_cron(when)
             if "until" in options:
@@ -364,12 +370,12 @@ class _ScheduleCommand:
             options.setdefault("late", "1h")
         line = f"{when}  {command}"
         contents = _contents(options, line)
-        spec = parse_schedule(name, contents, self.home)
+        spec = self._parse(name, contents)
         if spec.until is not None and spec.next_nominal(self.now) is None:
             raise ValueError("no run falls before --until")
         options["timeout"] = format_duration(spec.timeout)
         contents = _contents(options, line)
-        spec = parse_schedule(name, contents, self.home)
+        spec = self._parse(name, contents)
         hold = self._hold(spec)
         with self.ws._one_commit():
             self.ws.files.write(self._absolute(spec.path), contents)
@@ -429,7 +435,7 @@ class _ScheduleCommand:
         contents = rewrite_options(
             self.ws.files.read(absolute).decode("utf-8"), **changes
         )
-        revised = parse_schedule(name, contents, self.home)
+        revised = self._parse(name, contents)
         with self.ws._one_commit():
             self.ws.files.write(absolute, contents)
         hold = self._hold(revised) if action == "resume" else None
