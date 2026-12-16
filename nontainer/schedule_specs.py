@@ -178,6 +178,8 @@ def format_duration(seconds: float) -> str:
 
 
 def parse_interval(value: str, minimum: int) -> int:
+    if type(minimum) is not int or minimum < 1:
+        raise ValueError("minimum interval must be a positive whole number of seconds")
     seconds = parse_duration(value)
     if seconds < minimum:
         raise ValueError(f"minimum interval is {format_duration(minimum)}")
@@ -204,8 +206,8 @@ def interval_slot(
     return due if index and due < 253402300800 else None
 
 
-def every_expression(value: str) -> str:
-    return f"@every {format_duration(parse_interval(value, 60))}"
+def every_expression(value: str, *, min_interval: int = 60) -> str:
+    return f"@every {format_duration(parse_interval(value, min_interval))}"
 
 
 def get_zone(value: str) -> ZoneInfo:
@@ -359,7 +361,7 @@ def _cron(expression: str) -> _Cron:
     if len(words) == 6:
         raise ValueError(
             f"invalid cron expression {expression!r}; use five fields without "
-            "seconds. The minimum recurring interval is one minute (* * * * *)."
+            "seconds. The shortest calendar cron period is one minute (* * * * *)."
         )
     if len(words) != 5:
         raise ValueError(
@@ -519,7 +521,9 @@ def _when_and_command(line: str) -> tuple[str, str]:
     raise ValueError("expected WHEN followed by a command")
 
 
-def parse_schedule(name: str, contents: str | bytes, session: str) -> ScheduleSpec:
+def parse_schedule(
+    name: str, contents: str | bytes, session: str, *, min_interval: int = 60
+) -> ScheduleSpec:
     """Parse a cron file and derive its state in the given home session."""
     path = schedule_path(name)
     raw = contents.encode("utf-8") if isinstance(contents, str) else contents
@@ -569,14 +573,14 @@ def parse_schedule(name: str, contents: str | bytes, session: str) -> ScheduleSp
         if "late" in options:
             raise ValueError("late applies only to @at")
         if when.startswith("@every "):
-            every = shortest_gap = parse_interval(when[7:], 60)
+            every = shortest_gap = parse_interval(when[7:], min_interval)
         else:
             cron = _cron(when)
             shortest_gap = _shortest_gap(cron, zone)
     timeout = (
         parse_duration(options["timeout"])
         if "timeout" in options
-        else (3600 if shortest_gap is None else int(shortest_gap * 0.9))
+        else (3600 if shortest_gap is None else max(1, int(shortest_gap * 0.9)))
     )
     late = parse_duration(options.get("late", "1h"))
     if late > 86400:
@@ -626,7 +630,7 @@ def rewrite_options(contents: str, **changes: str) -> str:
 
 
 def read_schedules(
-    fs: Any, root: str, session: str
+    fs: Any, root: str, session: str, *, min_interval: int = 60
 ) -> tuple[dict[str, ScheduleSpec], dict[str, ScheduleError]]:
     """Read the immediate cron/ files from a workspace tree or snapshot."""
     specs: dict[str, ScheduleSpec] = {}
@@ -654,7 +658,7 @@ def read_schedules(
         except FileNotFoundError:
             continue
         try:
-            specs[name] = parse_schedule(name, raw, session)
+            specs[name] = parse_schedule(name, raw, session, min_interval=min_interval)
         except ValueError as e:
             errors[name] = ScheduleError(
                 name, f"cron/{entry}", str(e), hashlib.sha256(raw).hexdigest()

@@ -3512,8 +3512,12 @@ def workspace(
     ignore: "Iterable[str] | None" = None,
     profile: Profile | None = None,
     memory: bool = False,
+    schedule_min_interval: int = 60,
 ) -> Workspace:
     """Build a session's :class:`Workspace` (the one-liner entry point).
+
+    The ``schedule_min_interval`` argument sets the workspace ``@every``
+    minimum in seconds on the underlying store.
 
     Sugar for ``Store(store, backend=backend).open(session, ...)``, and
     the shortest way in when a caller has one session in mind. Reach
@@ -3569,7 +3573,12 @@ def workspace(
             "nowhere to apply: pass one or the other"
         )
     if provider is None:
-        ws = Store(store, backend=backend, memory=memory).open(
+        ws = Store(
+            store,
+            backend=backend,
+            memory=memory,
+            schedule_min_interval=schedule_min_interval,
+        ).open(
             session,
             create=create,
             python=python,
@@ -3593,7 +3602,12 @@ def workspace(
     # validated here rather than in Store.open, which leaves naming to
     # whatever the factory brings.
     validate_session_id(session)
-    return Store(store, backend=backend, provider_factory=lambda _: provider).open(
+    return Store(
+        store,
+        backend=backend,
+        provider_factory=lambda _: provider,
+        schedule_min_interval=schedule_min_interval,
+    ).open(
         session,
         create=create,
         python=python,

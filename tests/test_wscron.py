@@ -424,3 +424,54 @@ def test_log_and_last_use_due_order_and_working_zone(scheduled):
     assert "1970-01-01T02:00:00Z" in invalid and "output 7200" in invalid
     ws.files.remove("cron/watch.cron")
     assert ws.terminal("ws-cron log watch -n 1").stdout == invalid
+
+
+@pytest.mark.parametrize("minimum", [0, -1, True, 1.5, "5s"])
+def test_invalid_workspace_interval_floor(minimum):
+    with pytest.raises(ValueError, match="schedule_min_interval"):
+        Store(memory=True, schedule_min_interval=minimum)
+
+
+def test_workspace_interval_floor_applies_to_working_and_committed_files(tmp_path):
+    from nontainer import store, workspace
+
+    with store(tmp_path, schedule_min_interval=5) as host, host.open("main") as ws:
+        register_wscron(ws)
+        assert "minimum 5s" in ws.terminal("ws-cron --help").stdout
+        for expression in ("--every 4s", "'@every 4s'"):
+            failed = ws.terminal(f"ws-cron add --name tick {expression} 'echo hello'")
+            assert not failed and "minimum interval is 5s" in failed.stderr
+        assert ws.terminal("ws-cron add --name tick --every 5s 'echo hello'")
+        assert ws.terminal("ws-cron add --name other '@every 6s' 'echo other'")
+        assert ws.terminal("ws-cron pause tick")
+        assert ws.terminal("ws-cron resume tick")
+        assert ws.terminal("ws-cron next tick")
+        assert ws.terminal("ws-cron run tick").stdout == "hello\n"
+        ws.files.write("cron/invalid.cron", "@every 4s echo no")
+        assert "minimum interval is 5s" in ws.terminal("ws-cron ls").stdout
+        assert not ws.terminal("ws-cron run invalid")
+        commit, specs, errors = host.schedules("main")
+        assert specs["tick"].every == 5 and specs["other"].every == 6
+        assert set(errors) == {"invalid"}
+        assert host.schedules("main", commit=commit)[1]["tick"].every == 5
+        with ws.fork("child") as child:
+            assert "minimum 5s" in child.terminal("ws-cron --help").stdout
+            assert child.terminal("ws-cron next tick")
+
+    # Reopening the same bytes under a different policy revalidates them.
+    with Store(tmp_path) as strict:
+        _, specs, errors = strict.schedules("main")
+        assert not specs and "minimum interval is 1m" in errors["tick"].message
+    with workspace("main", store=tmp_path, schedule_min_interval=1) as ws:
+        register_wscron(ws)
+        assert ws.terminal("ws-cron add --name pulse --every 1s 'echo hello'")
+        assert ws.store.schedules("main")[1]["pulse"].timeout == 1
+
+
+def test_raised_interval_floor_only_affects_every():
+    with Store(memory=True, schedule_min_interval=120) as host, host.open("main") as ws:
+        register_wscron(ws)
+        assert "minimum 2m" in ws.terminal("ws-cron --help").stdout
+        assert not ws.terminal("ws-cron add --every 1m 'echo too-fast'")
+        assert ws.terminal("ws-cron add '* * * * *' 'echo calendar'")
+        assert ws.terminal("ws-at +5s 'echo once'")
