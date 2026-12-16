@@ -75,7 +75,8 @@ handler, so use a business key or `fire` to deduplicate them.
   resets that cutoff. Suspension, route and body edits preserve it.
   A one-shot can already be due on first discovery.
 - Use `set_hold("acme", "daily", "under review")` and release with `None`.
-  Holds survive schedule removal. Disable on unpublish with
+  Holds survive schedule removal. To change the source, bind the new frozen
+  revision to the same deployment. When retiring a deployment, disable it with
   `bind("acme", "v1", enabled=False, now=time())`. After re-enabling,
   only occurrences due at or after that time qualify.
 - Admission checks the current generation, controls and latest occurrence

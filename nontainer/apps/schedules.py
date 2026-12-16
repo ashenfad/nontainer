@@ -363,7 +363,7 @@ class AppScheduleRegistry:
     def bind(
         self, deployment: str, version: str, *, now: float, enabled: bool = True
     ) -> AppScheduleSnapshot:
-        """Set the active version. Disable on unpublish. Rebinding is idempotent."""
+        """Set the active version. Disable when retiring the deployment. Rebinding is idempotent."""
         if not isinstance(version, str) or not version or not math.isfinite(now):
             raise ValueError("expected a version and finite timestamp")
 

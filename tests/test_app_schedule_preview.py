@@ -256,7 +256,9 @@ def test_live_status_skips_draft_and_does_not_follow_forks():
         register_schedule_test(
             ws, lambda *_: pytest.fail("draft opened"), live_status=status
         )
-        assert "status ID" in ws.terminal("ws-app-cron --help").stdout
+        help_text = ws.terminal("ws-app-cron --help").stdout
+        assert "status ID" in help_text and "live schedule" in help_text
+        assert "Draft commands never enable live schedules" in help_text
         for bad in (
             "status",
             "status ../night",

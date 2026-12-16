@@ -1,6 +1,6 @@
 # Scheduled routes
 
-Use `app/api/_cron.py` for a published app's jobs. Workspace reminders
+Use `app/api/_cron.py` for an app's jobs. Workspace reminders
 stay in the workspace. A scheduled app can be headless.
 
 Choose exactly one timing field per entry.
@@ -35,7 +35,8 @@ An underscore route cannot be called over HTTP. Files and cache are
 read-only. Use only the host objects granted to jobs.
 
 When available, check `ws-app-cron --help` before writing the draft.
-Preview has no automatic clock. For the example above, run:
+The host chooses which version runs automatically. If available, use
+`ws-app-cron status ID` to check live activation. To test the draft, run
 
 ```sh
 ws-app-cron list
