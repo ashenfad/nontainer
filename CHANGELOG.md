@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## 0.30.0 - 2026-12-15
+
 - Inspect a pinned workspace with `ws.files.attachment_info(at)`. Hosts can
   verify a conversation mount without loading its contents.
 

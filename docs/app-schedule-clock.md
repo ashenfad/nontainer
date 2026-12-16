@@ -1,10 +1,13 @@
-# Clock for published apps
+# Clock for scheduled apps
 
 Use `AppScheduleClock` to run the [daily rollup](roadmap/app-schedules.md#what-the-app-author-writes)
-or another published automation. The host chooses each deployment's active
+or another scheduled automation. The host chooses each deployment's active
 version, grants and tick frequency. Only the lifecycle owner calls
 [`registry.bind`](app-schedule-registry.md). Every replica can watch that
-version and tick against the same store.
+version and tick against the same store. A host can select a frozen
+working revision before publication and the served version afterwards.
+Give each distinct source its own version identifier. Keep the deployment
+ID stable so pauses, interval anchors and claims survive the switch.
 
 This example assumes a publication `pub`, deployment database `db` and a
 host shutdown event `stop`. Start the clock after binding the deployment.

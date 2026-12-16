@@ -31,13 +31,13 @@ usage: ws-app-cron list
        ws-app-cron test ID DUE
        ws-app-cron simulate [ID] --for DURATION [--from ISO_TIME]{status}
 
-Draft: app/api/_cron.py (test environment: {env}). Preview has no running clock.
+Draft: app/api/_cron.py (test environment: {env}). Draft commands never enable live schedules.
 Choose one timing field:
   every "7m" or "1h30m"   elapsed from activation, first due after one period
   cron "0 9 * * *"        five fields, one minute minimum, no seconds, optional IANA tz
   at "2030-01-02T02:00Z"  One-shot with offset, seconds allowed
 Minimum every: {live} live, {test} in tests. No tz on every or at.
-list validates the draft and prints JSON. Use next ID before publishing to
+list validates the draft and prints JSON. Use next ID before activation to
 check for test-only intervals and see nominal UTC times (default 3, -n 1 to
 100). Neither runs a POST or checks live activation.
 test dispatches one POST immediately. Use --next or an exact ISO timestamp
@@ -406,7 +406,7 @@ def register_schedule_test(
         status = live_status if ws is home or own_call else None
         help_text = _HELP.format(
             status=(
-                "\n       ws-app-cron status ID\n\nRead this workspace's published schedule as JSON. No draft execution or live changes."
+                "\n       ws-app-cron status ID\n\nRead this workspace's live schedule as JSON. No draft execution or live changes."
                 if status is not None
                 else ""
             ),
