@@ -7,7 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
-- Configure the workspace `ws-cron --every` minimum with `Store(schedule_min_interval=5)` in whole seconds. The default remains 60. `ws-cron --help` reports the active minimum.
+## 0.30.1 - 2026-12-15
+
+- Set the minimum workspace `ws-cron add --every` interval in whole seconds with `Store(schedule_min_interval=5)`. The default remains 60 seconds. `ws-cron --help` reports the active minimum.
+- Keep short-interval schedules from being marked lost by another worker before their first heartbeat. The SDK now renews leases early enough for one-second intervals.
 
 ## 0.30.0 - 2026-12-15
 
