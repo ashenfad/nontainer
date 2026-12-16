@@ -809,3 +809,48 @@ def test_failure_notice_recovers_after_settlement_before_inbox(tmp_path, monkeyp
         )
         assert repeat.state == "failed" and not repeat.wake
         assert "auto-paused" in registry.hold("home", "build", None).reason
+
+
+def test_short_interval_renews_before_another_table_can_reap_it(monkeypatch):
+    from queue import Queue
+    from types import SimpleNamespace
+
+    from nontainer import calltable
+
+    # Drive the first watcher round without depending on real thread timing.
+    watcher = Queue()
+    monkeypatch.setattr(
+        calltable,
+        "_watch_while_running",
+        lambda ref, delay: watcher.put((ref(), delay)),
+    )
+
+    with Store(memory=True, schedule_min_interval=1) as store, store.open("home") as ws:
+        _define(ws, "echo done > out.txt", when="@every 1s", options="writes=true")
+        observer = store.calls("home")
+
+        def opened(session, fire):
+            owner, delay = watcher.get(timeout=5)
+            row = observer.get(fire.id)
+            expiry = row.beat + row.fire["lease"]
+            assert observer.lapsed(row, now=expiry)
+            assert 0 < delay <= row.fire["lease"] / 3
+            with monkeypatch.context() as patch:
+                now = owner._beaten + delay + 0.001
+                patch.setattr(calltable, "time", SimpleNamespace(time=lambda: now))
+                assert owner._tick()
+                now = expiry
+                observer.reconcile()
+                assert observer.get(fire.id).running
+            return nullcontext(ws)
+
+        result = fires.run_fire(
+            store,
+            "home",
+            "build",
+            registry=ScheduleRegistry(store),
+            open=opened,
+            manual=True,
+        )
+        assert result.state == "ok", result
+        assert ws.files.read("out.txt") == b"done\n"
