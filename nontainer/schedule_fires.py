@@ -324,18 +324,20 @@ def run_fire(
         return FireResult("skipped", error="occurrence is not yet due", missed=missed)
 
     fire = _occurrence(session, name, due, now, spec, manual=manual, missed=missed)
-    table = store.calls(session)
+    lease = (
+        90.0
+        if spec is None or spec.shortest_gap is None
+        else min(90.0, spec.shortest_gap / 2)
+    )
+    # The watcher sleeps before its first renewal. Its regular poll period
+    # can be as long as the entire lease for a one-second interval.
+    table = store.calls(session, beat_every=lease / 3)
     verdict, waiting = _decision(store, fire, spec, invalid, registry, skip=skip)
     wall_started = time.time()
     if verdict is None:
         state, finished = "running", None
     else:
         state, finished = ("waiting", None) if waiting else ("skipped", wall_started)
-    lease = (
-        90.0
-        if spec is None or spec.shortest_gap is None
-        else min(90.0, spec.shortest_gap / 2)
-    )
     row = Call(
         id=fire.id,
         tool="ws-cron",
