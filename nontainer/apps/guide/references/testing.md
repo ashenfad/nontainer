@@ -22,7 +22,10 @@ from a file, use `ws-curl --json @fixture.json` with the target URL.
 {selection}A request can touch live host objects. If the workspace provides
 a `store` binding and an isolated `fake`, substitute the latter throughout a check:
 
-- Use `call("items", store=fake)` inside a test with `fake` in scope.
+- Use `call("items", store=fake)` with a mock built in the test.
+  In the default local sandbox this also covers `store` method calls in
+  imported helpers. Check the mock's calls. Values cached at import
+  time persist across requests.
 - Use `ws-curl{curl_env} --bind store=fake "$APP_ORIGIN/api/items"` for a request.
 - Use `bind={"store":"fake"}` in `test_app` for page interactions.
 

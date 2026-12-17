@@ -296,14 +296,48 @@ call(module, method="GET", path=None, *, params=None, body=None,
   (`import host` then `host.db` works too.) Anything not named binds
   as dispatch would, so a test that fakes nothing talks to the real
   objects. A name the session injects nothing under has no real one to
-  fall back to, so `call` asks for it; a keyword the handler never
-  reads is an error, because a fake nothing reads proves nothing.
+  fall back to, so `call` asks for it. A keyword with no matching
+  dependency is an error before the handler runs.
 - The return is the **response**, not the handler's raw return:
   `resp.status`, `resp.json`, `resp.text`, `resp.headers`, `resp.ok`.
   Liberal returns are normalized, and `raise HttpError(404, ...)` comes
   back as `resp.status == 404` rather than as an exception. Testing the
   envelope is the point of the helper; testing a function is what a
   plain call is for.
+
+### When a helper imports the database
+
+With the default local executor and policy, the same `db=fake` keyword
+also reaches public method calls in imported workspace helpers. For
+example, if the handler imports `report` and `report.py` imports `db`
+from `host`, use a fake created in the test:
+
+```python
+from host import call
+from unittest.mock import MagicMock
+
+def test_report():
+    fake = MagicMock()
+    fake.rows.return_value = ["Ann"]
+    assert call("report", db=fake).json == ["Ann"]
+    fake.rows.assert_called_once()
+```
+
+The override starts before the handler imports its helpers. It ends on
+return or error, including for a saved method such as `read = db.rows`.
+Nested calls inherit the override and may temporarily replace it.
+Module state and patches survive. A result computed once at import time
+(`snapshot = db.rows()`) stays cached. Read mutable data inside functions.
+
+Validation follows ordinary workspace imports within a bounded scan.
+A conditional import can qualify even if the handler takes another
+branch, so assert the expected mock calls. Dynamic imports and unusually
+large import graphs can escape detection. Pass the dependency explicitly
+in those cases. Helper overrides cover live resource methods only.
+Use a test-local fake for those methods. Another registered resource
+cannot serve as a method override. Copied data, cache operations, Dud,
+and custom policies retain direct handler substitution only. Use a test
+environment for isolation across service calls.
 
 One asymmetry: **`call` does not reproduce the read-only
 filesystem a real GET runs under** (and every handler, under

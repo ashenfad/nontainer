@@ -1095,3 +1095,224 @@ def test_call_hands_the_handler_the_headers_serving_would(ws):
         "    assert resp.json['headers'] == ['accept', 'x-tenant']\n",
     )
     assert report.ok, report.outcomes
+
+
+@pytest.mark.parametrize("isolation", ["none", "process"])
+def test_request_scoped_fakes_follow_cached_methods_and_keep_module_state(isolation):
+    class Database:
+        def __init__(self):
+            self.reads = 0
+
+        def query(self):
+            self.reads += 1
+            return ["real"]
+
+    db = Database()
+    cfg = PythonConfig(isolation=isolation, host_objects={"db": db})
+    with Workspace(
+        KvgitProvider.open(None, session="helpers"), python=cfg
+    ) as workspace:
+        enable_apps(workspace)
+        workspace.files.write("project/__init__.py", "")
+        workspace.files.write(
+            "project/storage.py",
+            "from host import db as database\n"
+            "read = database.query\n"
+            "history = []\n"
+            "def load():\n"
+            "    history.append(read())\n"
+            "    return history[-1]\n",
+        )
+        workspace.files.write("project/reports.py", "from .storage import load\n")
+        workspace.files.write(
+            "app/api/report.py",
+            "from project import reports\ndef get(req):\n    return reports.load()\n",
+        )
+        workspace.files.write(
+            "app/api/mixed.py",
+            "from host import db\nfrom project import storage\n"
+            "def get(req):\n    return [db.query(), storage.read()]\n",
+        )
+        report = run(
+            workspace,
+            """
+from unittest.mock import MagicMock, patch
+from host import call
+from project import storage, reports
+
+def test_scope():
+    first, second = MagicMock(), MagicMock()
+    first.query.return_value = ["first"]
+    second.query.return_value = ["second"]
+    assert call("report", db=first).json == ["first"]
+    assert call("report", db=second).json == ["second"]
+    assert storage.history == [["first"], ["second"]]
+    with patch.object(reports, "load", return_value=["patched"]):
+        assert call("report", db=first).json == ["patched"]
+    assert first.query.call_count == 1
+
+    def nested():
+        assert call("mixed", db=second).json == [["second"], ["second"]]
+        return storage.read()
+    with patch.object(reports, "load", nested):
+        assert call("report", db=first).json == ["first"]
+    second.query.side_effect = ValueError("failed")
+    try:
+        call("report", db=second)
+    except ValueError as exc:
+        assert str(exc) == "failed"
+    else:
+        assert False
+    assert call("report").json == ["real"]
+""",
+        )
+        assert report.ok, report.outcomes
+        assert db.reads == 1
+
+
+def test_first_import_in_request_keeps_values_but_restores_method_routing(ws):
+    ws.files.write(
+        "backend.py",
+        "import host as h\nread = h.db.query\nsnapshot = read()\n",
+    )
+    ws.files.write(
+        "app/api/report.py",
+        "import backend\ndef get(req):\n    return [backend.snapshot, backend.read()]\n",
+    )
+    report = run(
+        ws,
+        """
+from unittest.mock import MagicMock
+
+def test_import():
+    fake = MagicMock()
+    fake.query.return_value = ["fake"]
+    assert call("report", db=fake).json == [["fake"], ["fake"]]
+    assert call("report").json == [["fake"], ["real"]]
+    assert fake.query.call_count == 2
+""",
+    )
+    assert report.ok, report.outcomes
+
+
+def test_unrelated_import_cannot_silence_a_bad_fake_or_run_the_handler(ws):
+    ws.files.write("marker.py", "events = []\n")
+    ws.files.write(
+        "app/api/effect.py",
+        "import marker\nmarker.events.append(1)\ndef get(req):\n    return []\n",
+    )
+    report = run(
+        ws,
+        """
+import marker
+from unittest.mock import MagicMock
+
+def test_wrong():
+    try:
+        call("effect", db=MagicMock())
+    except Exception as exc:
+        assert "substitutes what the handler does not use" in str(exc)
+    else:
+        assert False
+    assert marker.events == []
+""",
+    )
+    assert report.ok, report.outcomes
+
+
+def test_direct_substitution_can_still_use_another_live_resource():
+    class Alternate:
+        def query(self):
+            return ["alternate"]
+
+    cfg = PythonConfig(host_objects={"db": FakeDb(), "alternate": Alternate()})
+    with Workspace(KvgitProvider.open(None, session="direct"), python=cfg) as workspace:
+        enable_apps(workspace)
+        workspace.files.write("app/api/_lib.py", LIB)
+        workspace.files.write("app/api/scores.py", SCORES)
+        report = run(
+            workspace,
+            """
+from host import alternate
+
+def test_alternate():
+    assert call("scores", db=alternate).json == {"scores": ["ALTERNATE"]}
+""",
+        )
+        assert report.ok, report.outcomes
+
+
+def test_helper_validation_uses_the_selected_package_root(tmp_path):
+    from contextlib import closing
+
+    from nontainer import Store
+    from nontainer.commons import Commons
+
+    cfg = PythonConfig(host_objects={"db": FakeDb()})
+    with (
+        Store(tmp_path / "store") as store,
+        closing(Commons(store, sessions=(), viewer="owner")) as view,
+        store.open("owner", python=cfg, mounts=view.mounts, root="/work") as workspace,
+    ):
+        view.register(workspace)
+        enable_apps(workspace)
+        workspace.files.write("shared/reports/__init__.py", "from .backend import read")
+        workspace.files.write(
+            "shared/reports/backend.py", "from host import db\nread = db.query"
+        )
+        workspace.files.write(
+            "app/api/report.py",
+            "from reports import read\ndef get(req):\n    return read()",
+        )
+        source = """
+from unittest.mock import MagicMock
+
+def test_library():
+    fake = MagicMock()
+    fake.query.return_value = ["mocked"]
+    assert call("report", db=fake).json == ["mocked"]
+"""
+        workspace.files.write("tests/test_imports.py", source)
+        report = run_pytest(workspace)
+        assert report.ok and report.passed == 1, report
+        workspace.files.write("reports/__init__.py", "def read():\n    return []")
+        report = run_pytest(workspace)
+        assert report.failed == 1
+        assert "substitutes what the handler does not use" in report.outcomes[0].message
+
+
+def test_method_override_policy_is_confined_to_the_test_view(ws):
+    from nontainer import ViewSpec
+    from nontainer.executor import _view_key
+
+    executor = ws.runtime.executor
+    normal, testing = ViewSpec(), ViewSpec(allow_method_overrides=True)
+    assert _view_key(normal) != _view_key(testing)
+    policy = executor._build_sandbox(normal).policy
+    assert policy is not executor._build_sandbox(testing).policy
+    assert policy is executor._build_sandbox(normal).policy
+
+
+def test_scan_limit_cannot_split_a_mixed_request_between_fake_and_real(ws):
+    ws.files.write(
+        "large.py",
+        "#" + "x" * (512 * 1024) + "\nfrom host import db\nread = db.query",
+    )
+    ws.files.write(
+        "app/api/report.py",
+        "import large\nfrom host import db\n"
+        "def get(req):\n    return [db.query(), large.read()]",
+    )
+    report = run(
+        ws,
+        """
+from unittest.mock import MagicMock
+
+def test_both_paths():
+    fake = MagicMock()
+    fake.query.return_value = ["mock"]
+    assert call("report", **{"db": fake}).json == [["mock"], ["mock"]]
+    assert fake.query.call_count == 2
+""",
+    )
+    assert report.ok, report.outcomes

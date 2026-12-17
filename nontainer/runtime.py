@@ -306,6 +306,11 @@ class Runtime:
         return self._python_config
 
     @property
+    def module_roots(self) -> tuple[str, ...]:
+        """Workspace Python import roots in order, including mounted libraries."""
+        return (self._ws.root, *self._ws._library_roots)
+
+    @property
     def cache_enabled(self) -> bool:
         """Whether the agent-facing ``cache`` exists for these
         executions. A workspace-construction choice (``cache=False``),
