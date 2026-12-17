@@ -1558,7 +1558,12 @@ def _view(ws: Any) -> Any:
     from .apps.testing import CONTRACT
     from .protocol import ViewSpec
 
-    return ViewSpec(extra_classes=(*HANDLER_CONTRACT, *CONTRACT))
+    return ViewSpec(
+        extra_classes=(*HANDLER_CONTRACT, *CONTRACT),
+        allow_method_overrides=bool(
+            getattr(ws.runtime.executor, "method_override_names", ())
+        ),
+    )
 
 
 def _usage_report(message: str) -> TestReport:
@@ -1832,8 +1837,10 @@ In a test, beyond plain Python:
       into the session's db or depend on its state — under either
       spelling the handler reads it by, `from host import db` (what a
       handler should write) or the bare `db` dispatch also binds. A
-      keyword the handler never reads is an error, because a fake
-      nothing reads proves nothing.
+      test-local fake also handles public methods on live resources
+      imported by workspace helpers with the default local executor
+      and policy. Cached values persist. Check the fake's calls.
+      A keyword with no matching dependency is an error.
 
   Request, Response, HttpError
       Bare names, no import: in the test, and in every handler module

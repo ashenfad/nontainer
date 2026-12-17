@@ -49,7 +49,7 @@ import ast
 from dataclasses import dataclass, field
 from typing import Any
 
-from ..executor import HOST_MODULE
+from ..executor import HOST_MODULE, flatten_grants
 from .contract import HttpError, make_request, normalize
 
 
@@ -124,7 +124,7 @@ class Call:
                 f"the test runs, so the name cannot be computed), and check "
                 f"that app/api/{module}.py exists"
             )
-        maker, injectable, required = entry
+        maker, injectable, required, methods = entry
         absent = [name for name in required if name not in objects]
         if absent:
             named = ", ".join(f"{name}=" for name in absent)
@@ -134,45 +134,61 @@ class Call:
                 "name — a request would fail on it too. Pass a fake, or fix "
                 "the name in the handler."
             )
-        unknown = [name for name in objects if name not in injectable]
+        unknown = objects.keys() - set(injectable) - set(methods)
         if unknown:
             named = ", ".join(sorted(unknown))
-            reads = ", ".join(injectable) or "nothing outside itself"
+            reads = (
+                ", ".join(sorted(set(injectable).union(methods)))
+                or "nothing outside itself"
+            )
             raise CallError(
                 f"call({module!r}, {named}=...) substitutes what the handler "
                 f"does not use: it reads {reads}. A fake nothing reads proves "
                 "nothing, so this is an error rather than a pass."
             )
 
-        verb = method.lower()
-        # What the handler's own `host` module shows: the session's
-        # names with the test's substitutions over them, handed in
-        # under a name no module can bind.
-        resolved = {**(session or {}), **objects}
-        verbs = maker(**objects, **{OBJECTS: resolved})
-        fn = verbs.get(verb)
-        if fn is None:
-            return Call._error(405, f"{method.upper()} not supported by {module}")
+        # Start before executing the handler body. A first import can
+        # call a method too. Keep cached helpers and bound methods intact.
+        from contextlib import ExitStack
 
-        url = path if path is not None else f"/api/{module}"
-        if json is not None:
-            body = _json.dumps(json).encode()
-            headers = {**(headers or {}), "content-type": "application/json"}
-        elif isinstance(body, str):
-            body = body.encode()
-        elif isinstance(body, (dict, list)):
-            body = _json.dumps(body).encode()
-        if params:
-            sep = "&" if "?" in url else "?"
-            url = f"{url}{sep}{urlencode(params)}"
-        request = make_request(
-            method.upper(), url, body=body or b"", headers=dict(headers or {})
-        )
-        try:
-            wire = normalize(fn(request), request.headers.get("accept"))
-        except HttpError as e:
-            return Call._error(e.status, e.message)
-        return TestResponse(wire.status, wire.content, wire.content_type, wire.headers)
+        overrides = {k: v for k, v in objects.items() if k in methods}
+        with ExitStack() as scope:
+            if overrides:
+                from sandtrap import override_methods
+
+                scope.enter_context(override_methods(overrides))
+            verb = method.lower()
+            # What the handler's own `host` module shows: the session's
+            # names with the test's substitutions over them, handed in
+            # under a name no module can bind.
+            resolved = {**(session or {}), **objects}
+            direct = {k: v for k, v in objects.items() if k in injectable}
+            verbs = maker(**direct, **{OBJECTS: resolved})
+            fn = verbs.get(verb)
+            if fn is None:
+                return Call._error(405, f"{method.upper()} not supported by {module}")
+
+            url = path if path is not None else f"/api/{module}"
+            if json is not None:
+                body = _json.dumps(json).encode()
+                headers = {**(headers or {}), "content-type": "application/json"}
+            elif isinstance(body, str):
+                body = body.encode()
+            elif isinstance(body, (dict, list)):
+                body = _json.dumps(body).encode()
+            if params:
+                sep = "&" if "?" in url else "?"
+                url = f"{url}{sep}{urlencode(params)}"
+            request = make_request(
+                method.upper(), url, body=body or b"", headers=dict(headers or {})
+            )
+            try:
+                wire = normalize(fn(request), request.headers.get("accept"))
+            except HttpError as e:
+                return Call._error(e.status, e.message)
+            return TestResponse(
+                wire.status, wire.content, wire.content_type, wire.headers
+            )
 
     @staticmethod
     def _error(status: int, message: str) -> TestResponse:
@@ -354,8 +370,11 @@ def _call_bindings(tree: ast.AST) -> set[str]:
     return names
 
 
-def called_modules(source: str) -> tuple[str, ...]:
-    """The handler names a test file passes to ``call``, in order.
+def called_modules(source: str) -> dict[str, set[str | None]]:
+    """Handler names in order and the keywords potentially substituted.
+
+    A ``None`` keyword means **kwargs. Only inspect a helper import tree
+    when a call might actually substitute a live resource.
 
     A literal is the only spelling that can work: the handler is
     composed before the test runs, so a name the test computes is not
@@ -365,9 +384,9 @@ def called_modules(source: str) -> tuple[str, ...]:
     try:
         tree = ast.parse(source)
     except SyntaxError:
-        return ()
+        return {}
     helpers = _call_bindings(tree)
-    found: list[str] = []
+    found: dict[str, set[str | None]] = {}
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
@@ -378,9 +397,8 @@ def called_modules(source: str) -> tuple[str, ...]:
             continue
         first = node.args[0]
         if isinstance(first, ast.Constant) and isinstance(first.value, str):
-            if first.value not in found:
-                found.append(first.value)
-    return tuple(found)
+            found.setdefault(first.value, set()).update(k.arg for k in node.keywords)
+    return found
 
 
 def bound_names(source: str) -> frozenset[str]:
@@ -455,6 +473,10 @@ def host_names(source: str) -> tuple[str, ...]:
         tree = ast.parse(source)
     except SyntaxError:
         return ()
+    return _host_names(tree)
+
+
+def _host_names(tree: ast.AST) -> tuple[str, ...]:
     held = {
         alias.asname or alias.name
         for node in ast.walk(tree)
@@ -654,8 +676,99 @@ def _refuse_unindentable(source: str, module: str) -> None:
             )
 
 
+def _imports(tree: ast.AST, package: tuple[str, ...]):
+    """Possible module paths, including packages imported for their initializers."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                yield tuple(alias.name.split("."))
+        elif isinstance(node, ast.ImportFrom):
+            if node.level > len(package) + 1:
+                continue
+            base = package[: len(package) + 1 - node.level] if node.level else ()
+            if node.module:
+                base += tuple(node.module.split("."))
+                yield base
+            for alias in node.names:
+                if alias.name != "*":
+                    yield (*base, alias.name)
+
+
+def _helper_root(fs: Any, roots: tuple[str, ...], top: str) -> str | None:
+    """Anchor the entire package at its first concrete root, then namespace."""
+    namespace = None
+    for root in roots:
+        stem = root.rstrip("/") + "/" + top
+        if fs.exists(stem + "/__init__.py") or fs.exists(stem + ".py"):
+            return root
+        if namespace is None and fs.isdir(stem):
+            namespace = root
+    return namespace
+
+
+def _helper_names(
+    ws: Any, source: str, candidates: set[str], direct: tuple[str, ...]
+) -> set[str]:
+    """Check for plausible indirect fakes before any handler side effects.
+
+    Follow literal imports only. Never execute a module or walk the workspace
+    to validate a keyword. Bound both path probes and source bytes. An
+    indirect-only keyword we cannot establish keeps the usual rejection.
+    """
+    fs = ws.files.fs
+    roots = ws.runtime.module_roots
+    origins: dict[str, str | None] = {HOST_MODULE: None}
+    for grant in flatten_grants(ws.runtime.python_config):
+        origins[grant.name or grant.module.__name__] = None
+    # If inspection exhausts its budget, a direct keyword will still
+    # be accepted. Route it through helpers too so a large dependency
+    # cannot silently call the original resource alongside the fake.
+    fallback = candidates.intersection(direct)
+    max_origins = len(origins) + 128
+    found: set[str] = set()
+    seen: set[tuple[str, ...]] = set()
+    remaining = 512 * 1024
+    todo = [(ast.parse(source), ())]
+    while todo:
+        tree, package = todo.pop()
+        for target in _imports(tree, package):
+            top = target[0]
+            if top not in origins:
+                if len(origins) >= max_origins:
+                    return found | fallback
+                origins[top] = _helper_root(fs, roots, top)
+            root = origins[top]
+            if root is None:
+                continue
+            for i in range(1, len(target) + 1):
+                parts = target[:i]
+                if parts in seen:
+                    continue
+                if len(seen) >= 128:
+                    return found | fallback
+                seen.add(parts)
+                stem = root.rstrip("/") + "/" + "/".join(parts)
+                init = stem + "/__init__.py"
+                path = init if fs.exists(init) else stem + ".py"
+                try:
+                    data = fs.read(path, 0, remaining + 1)
+                    remaining -= len(data)
+                    if remaining < 0:
+                        return found | fallback
+                    child = ast.parse(data.decode("utf-8"))
+                except (OSError, SyntaxError, UnicodeError, RecursionError):
+                    # A from-import may name an attribute, and a conditional
+                    # import may never run. Leave diagnostics to execution.
+                    continue
+                found.update(candidates.intersection(_host_names(child)))
+                if found == candidates:
+                    return found
+                todo.append((child, parts if path == init else parts[:-1]))
+    return found
+
+
 def compose(
-    ws: Any, modules: Any, app_root: str
+    ws: Any, modules: dict[str, set[str | None]], app_root: str
 ) -> tuple[str, list[tuple[str, int, int]]]:
     """The preamble a test program carries: one closure per handler the
     tests name, plus ``call``.
@@ -664,6 +777,7 @@ def compose(
     line count)`` — so a frame inside a handler names the handler's own
     file and line.
     """
+    live = set(getattr(ws.runtime.executor, "method_override_names", ()))
     available = set(ws.runtime.python_config.host_objects)
     if ws.runtime.cache_enabled:
         available.add("cache")
@@ -671,7 +785,7 @@ def compose(
     lines: list[str] = []
     spans: list[tuple[str, int, int]] = []
     registry: list[str] = []
-    for module in modules:
+    for module, keywords in modules.items():
         path = f"{app_root}/api/{module}.py"
         rel = path[len(ws.root) + 1 :] if ws.root != "/" else path.lstrip("/")
         if not fs.exists(path):
@@ -684,6 +798,15 @@ def compose(
                 name for name in dict.fromkeys(reads) if name not in LEXICAL
             )
             verbs = verb_names(source)
+            # Keep direct-only substitutions on the existing path. In
+            # particular a handler can take another live host object as
+            # its fake, which is not a valid Sandtrap method override.
+            candidates = live if None in keywords else live.intersection(keywords)
+            methods = (
+                _helper_names(ws, source, candidates, injectable)
+                if candidates
+                else set()
+            )
             source = substitute_host(source)
         except SyntaxError as e:
             raise CallError(f"{rel} does not parse: {e.msg} (line {e.lineno})") from e
@@ -705,7 +828,9 @@ def compose(
             lines.append(f"    {line}" if line.strip() else "")
         verb_map = ", ".join(f'"{v}": {v}' for v in verbs)
         lines.append(f"    return {{{verb_map}}}")
-        registry.append(f'"{module}": ({wrapper}, {injectable!r}, {required!r})')
+        registry.append(
+            f'"{module}": ({wrapper}, {injectable!r}, {required!r}, {tuple(sorted(methods))!r})'
+        )
     lines.append(f"{REGISTRY} = {{{', '.join(registry)}}}")
     lines.append(
         f"{SESSION} = {{{', '.join(f'{name!r}: {name}' for name in sorted(available))}}}"

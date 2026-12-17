@@ -1118,6 +1118,11 @@ class ViewSpec:
     ``view_deadline = True`` (``Runtime.view_deadline``). LocalExecutor
     keeps it under process or kernel isolation, by killing the worker."""
 
+    allow_method_overrides: bool = False
+    """Let a trusted helper temporarily redirect live resource methods
+    within this execution. Only executors exposing method_override_names
+    support this. No override is installed by merely enabling the view."""
+
 
 def keep_names(keep: Collection[str] | None) -> frozenset[str] | None:
     """``keep`` as a frozenset of names, or ``None`` for every binding.

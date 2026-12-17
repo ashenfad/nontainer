@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- With Sandtrap 0.9.0, a `ws-pytest` fake such as `call("report", db=fake)`
+  also handles public method calls through imported workspace helpers.
+  Each request restores the previous methods and keeps module state intact.
+
 ## 0.30.1 - 2026-12-15
 
 - Set the minimum workspace `ws-cron add --every` interval in whole seconds with `Store(schedule_min_interval=5)`. The default remains 60 seconds. `ws-cron --help` reports the active minimum.

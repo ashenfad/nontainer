@@ -543,6 +543,7 @@ def _view_key(view: ViewSpec) -> tuple:
         view.timeout,
         view.tick_limit,
         tuple(view.extra_classes),
+        view.allow_method_overrides,
     )
 
 
@@ -1222,7 +1223,7 @@ class LocalExecutor:
         symmetry rule) — a view never overrides it.
 
         The built ``Policy`` is memoized per ``(timeout, tick_limit,
-        extra_classes)`` — the registration loop is the expensive part,
+        extra_classes, allow_method_overrides)``. Registration is expensive,
         and the config is frozen, so a fresh sandbox per handler call is
         cheap (a COW worker fork over a memoized policy). The memo is
         race-tolerant: a duplicate build is wasted work, not corruption.
@@ -1242,11 +1243,15 @@ class LocalExecutor:
         timeout = view.timeout if view else None
         tick_limit = view.tick_limit if view else None
         extra_classes = tuple(view.extra_classes) if view else ()
-        key = (timeout, tick_limit, extra_classes)
+        allow_method_overrides = bool(view and view.allow_method_overrides)
+        key = (timeout, tick_limit, extra_classes, allow_method_overrides)
         policy = self._policy_memo.get(key)
         if policy is None:
             policy = self._build_policy(
-                timeout=timeout, tick_limit=tick_limit, extra_classes=extra_classes
+                timeout=timeout,
+                tick_limit=tick_limit,
+                extra_classes=extra_classes,
+                allow_method_overrides=allow_method_overrides,
             )
             self._policy_memo[key] = policy
 
@@ -1362,12 +1367,24 @@ class LocalExecutor:
 
         return prepare
 
+    @property
+    def method_override_names(self) -> tuple[str, ...]:
+        """Live resources whose methods ws-pytest can redirect in this executor."""
+        cfg = self._require_ctx().python_config
+        if cfg.policy is not None:
+            # The supplied policy may also run ordinary code. Never opt it in.
+            return ()
+        return tuple(
+            name for name, entry in cfg.host_objects.items() if not _by_value(entry)
+        )
+
     def _build_policy(
         self,
         *,
         timeout: float | None,
         tick_limit: int | None,
         extra_classes: tuple[type, ...],
+        allow_method_overrides: bool,
     ) -> Any:
         """One policy build: registration loop + extra classes + live
         host objects + the kernel-degradation warning."""
@@ -1444,6 +1461,9 @@ class LocalExecutor:
                 policy.cls(entry.stub, name=name)
             elif cfg.isolation == "none" and not _by_value(entry):
                 policy.cls(type(_value(entry)), name=name, host_time=True)
+
+        if allow_method_overrides and (names := self.method_override_names):
+            policy.allow_method_overrides(*names, module=HOST_MODULE)
 
         # Loud construction-time warning when a kernel sandbox's policy
         # degrades a kernel restriction (seccomp/Landlock are monotonic).
