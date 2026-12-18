@@ -111,8 +111,10 @@ a missing session raises `WorkspaceError` and leaves storage untouched.
 The provider owns its storage and the caller manages its lifetime.
 Omit `path`, `kv`, `memory=True`, `provider_factory` and any non-default
 backend. This store ignores `NONTAINER_KV`. Optional operations such as
-`tags`, `scratch`, `delete` and `clean` raise `NotSupportedError` unless
-the provider implements them. There is no fallback repository.
+`tags`, `scratch`, `delete`, `clean`, `changes`, `calls`, `inbox` and `publish`
+raise `NotSupportedError` unless the provider implements the corresponding
+[storage hooks](../extending.md#optional-lifecycle-operations).
+There is no fallback repository.
 
 For conditional cleanup, save `generation = ws.generation` before closing
 the handle, then call `store.delete(name, expect_generation=generation)`.
