@@ -748,7 +748,10 @@ class Workspace:
                     "store holds a shared inbox for it. Open it from a Store, "
                     "or use an in-memory Inbox()."
                 )
-            inbox = self._store.inbox(self.session, root=self.root)
+            if self._store._store_provider is not None:
+                inbox = self._store._provider_inbox(self.session, self.generation)
+            else:
+                inbox = self._store.inbox(self.session, root=self.root)
             if self._mount_refresh:
 
                 def refresh() -> None:

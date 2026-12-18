@@ -27,7 +27,7 @@ import os
 import threading
 import weakref
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
@@ -588,7 +588,8 @@ class Store(_Publishing, _Changes):
         notes, with an attempt of its own (``ws.inbox()`` keeps one per
         workspace).
 
-        Needs the kvgit backend and the store's own layout: an
+        A custom StoreProvider can supply a generation-bound inbox_store.
+        Otherwise this needs the store's own kvgit layout. An
         ``agentfs`` store, or one built with a ``provider_factory``,
         raises :class:`~nontainer.NotSupportedError`; use an in-memory
         ``Inbox()``, or one over an :class:`~nontainer.inbox.InboxStore`
@@ -596,6 +597,8 @@ class Store(_Publishing, _Changes):
         """
         from ..inbox import Inbox, KvInboxStore
 
+        if self._store_provider is not None:
+            return self._provider_inbox(session, **settings)
         kv = self._shared_kv("inbox", session, "shared inbox", "an in-memory Inbox()")
 
         def schedule_origins():
@@ -606,6 +609,34 @@ class Store(_Publishing, _Changes):
 
         settings.setdefault("schedule_origins", schedule_origins)
         return Inbox(store=KvInboxStore(kv, session), **settings)
+
+    def _live_generation(self, session: str) -> str:
+        validate_session_id(session)
+        with closing(self.provider.open(session, create=False)) as handle:
+            token = getattr(handle, "generation", None)
+            if (
+                handle.frozen
+                or handle.session != session
+                or not isinstance(token, str)
+                or not token
+            ):
+                raise NotSupportedError(
+                    "Shared records require a live session generation"
+                )
+            return token
+
+    def _provider_inbox(
+        self, session: str, generation: str | None = None, /, **settings: Any
+    ) -> "Inbox":
+        from ..inbox import Inbox
+
+        factory = self._extension("inbox_store")
+        records = factory(
+            session, generation=generation or self._live_generation(session)
+        )
+        if not records.shared:
+            raise NotSupportedError("inbox_store must supply shared records")
+        return Inbox(store=records, **settings)
 
     def calls(self, session: str, **settings: Any) -> "CallTable":
         """The session's shared call table: the terminal and python
@@ -626,12 +657,23 @@ class Store(_Publishing, _Changes):
         ``beat_every``, ``orphan_after``, ``poll_every``). Each call
         returns a new table on the same calls, with an owner of its own.
 
-        Needs the kvgit backend and the store's own layout, as
-        :meth:`inbox` does; elsewhere it raises
+        Custom StoreProviders can supply call_store and inbox_store
+        bound to the same session generation. Otherwise this needs
+        the store's kvgit layout. Unsupported stores raise
         :class:`~nontainer.NotSupportedError`, and the toolset's default
         in-memory table is the one to use.
         """
         from ..calltable import CallTable, KvCallStore
+
+        if self._store_provider is not None:
+            factory = self._extension("call_store")
+            self._extension("inbox_store")
+            generation = self._live_generation(session)
+            records = factory(session, generation=generation)
+            if not records.shared:
+                raise NotSupportedError("call_store must supply shared records")
+            inbox = self._provider_inbox(session, generation)
+            return CallTable(records, store=self, inbox=inbox, **settings)
 
         kv = self._shared_kv(
             "calls", session, "shared call table", "an in-memory CallTable()"
