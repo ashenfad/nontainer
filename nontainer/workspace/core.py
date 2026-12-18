@@ -663,6 +663,14 @@ class Workspace:
         return self._provider.session
 
     @property
+    def generation(self) -> str:
+        """Opaque session lifetime token for guarded cleanup, stable across commits."""
+        token = getattr(self._provider, "generation", None)
+        if self.frozen or not isinstance(token, str) or not token:
+            raise NotSupportedError("This workspace has no live session generation")
+        return token
+
+    @property
     def environment_context(self) -> EnvironmentContext | None:
         """The host resource selection this worker opened with, if any."""
         return self._environment_context
