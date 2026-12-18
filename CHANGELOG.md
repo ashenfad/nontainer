@@ -7,21 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
-- Support publishing selected files through a custom store with atomic activation and shared version state.
+## 0.31.0 - 2026-12-18
 
-- Let custom stores supply shared call and inbox records bound to a session generation.
-
-- Allow exact commit inspection independently of merge and delegate bounded `Store.changes` to custom stores.
-
-- Custom stores can offer scratch sessions, guarded deletion, collection and durable tags (#524).
-
-- Supply a `StoreProvider` with `Store(provider=...)` to open and list
-  sessions, resolve frozen session refs and resume Agno conversations
-  on a custom backend (#524, #526).
-
+- Pass `Store(provider=...)` a `StoreProvider` with `open`, `heads` and
+  `snapshot` to discover sessions and read committed states. The Agno
+  adapter can list and resume conversations on custom stores (#524, #526).
+- Custom stores can offer scratch sessions, generation-guarded deletion,
+  collection and durable tags (#524).
+- Inspect exact commits independently of merge with `caps.inspect` and
+  use `Store.changes` to bound comparisons by entry count and bytes (#525).
+- Publish selected files through custom stores with atomic registry updates.
+  Providers can reuse immutable files without reading their contents on
+  the host (#527).
+- Keep shared calls and inboxes outside workspace history with optional
+  storage hooks bound to a session generation (#528).
 - With Sandtrap 0.9.0, a `ws-pytest` fake such as `call("report", db=fake)`
   also handles public method calls through imported workspace helpers.
-  Each request restores the previous methods and keeps module state intact.
+  Each request restores the previous methods and keeps module state intact
+  (#523).
 
 ## 0.30.1 - 2026-12-15
 
