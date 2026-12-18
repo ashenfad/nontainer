@@ -9,7 +9,7 @@ import importlib.util
 
 import pytest
 
-from nontainer import workspace
+from nontainer import Store, workspace
 from nontainer.errors import NotSupportedError
 
 pytest.importorskip("agno")
@@ -41,7 +41,11 @@ class Registry:
     def open(self, session_id):
         ws = self.live.get(session_id)
         if ws is None:
-            ws = self.live[session_id] = workspace(session_id, store=self.store)
+            ws = self.live[session_id] = (
+                self.store.open(session_id)
+                if isinstance(self.store, Store)
+                else workspace(session_id, store=self.store)
+            )
         return ws
 
     def close(self):
@@ -515,3 +519,83 @@ def test_the_listing_follows_a_checkout_and_a_deleted_branch(registry, tmp_path)
     assert [r["session_id"] for r in db.get_sessions(deserialize=False)[0]] == [
         "chat-1"
     ]
+
+
+def test_custom_store_discovery_and_resume(tmp_path, monkeypatch):
+    from dict_provider import DictStore, DictWorkspace
+
+    histories = {}
+    reader = DictStore(histories)
+    a = Registry(Store(provider=DictStore(histories)))
+    b = Registry(Store(provider=reader))
+    try:
+        _, one, agent = build(a, tmp_path, "one", user_id="ann")
+        first = run_turn(agent, write_turn("a.txt", "A"))
+        _, _, other = build(a, tmp_path, "two", user_id="bob")
+        run_turn(other, write_turn("b.txt", "B"))
+        # A raw copy shares the parent's head and still names its conversation.
+        histories["copy"] = histories["one"].copy()
+        db = KvgitStoreDb(b.store, open=b.open, db_path=str(tmp_path / "reader"))
+        assert db.get_session("absent") is None
+        assert "absent" not in histories
+        with monkeypatch.context() as m:
+            # Neither the summary nor the selected page needs a filesystem.
+            m.setattr(DictWorkspace, "fs", property(lambda _: pytest.fail("read fs")))
+            rows, total = db.get_sessions(
+                deserialize=False, include_runs=False, page=2, limit=1
+            )
+            assert total == 2 and len(rows) == 1 and rows[0]["runs"] is None
+            [row] = db.get_sessions(user_id="ann")
+            assert row.session_id == "one" and row.runs[0].run_id == first.run_id
+            assert len(db.get_runs(deserialize=False)[0]) == 2
+        assert not b.live
+        assert all(s._closed for s in reader.snapshots)
+
+        old = one.ref
+        db, resumed, agent = build(b, tmp_path, "one", user_id="ann")
+        assert db.get_run(first.run_id, deserialize=False)["session_id"] == "one"
+        second = run_turn(agent, write_turn("new.txt", "new"))
+        with a.store.resolve(resumed.ref) as snapshot:
+            assert snapshot.files.read("new.txt") == b"new"
+            assert conversation.index_of(snapshot).runs == (first.run_id, second.run_id)
+        assert resumed.log(limit=1, kind="all")[0].parents == (old.commit,)
+        resumed.checkout(old.commit)
+        assert not resumed.files.exists("new.txt")
+        assert len(db.get_session("one").runs) == 1
+        assert db.delete_session("one")
+        assert [s.session_id for s in db.get_sessions()] == ["two"]
+        assert b.store.exists("one")
+    finally:
+        a.close()
+        b.close()
+
+
+def test_page_reads_the_filtered_commit_after_another_turn(tmp_path, monkeypatch):
+    from dict_provider import DictStore
+
+    data = {}
+    a = Registry(Store(provider=DictStore(data)))
+    provider = DictStore(data)
+    b = Registry(Store(provider=provider))
+    try:
+        _, ws, agent = build(a, tmp_path, "chat")
+        first = run_turn(agent, write_turn("one.txt", "one"))
+        before = ws.ref
+        db = KvgitStoreDb(b.store, open=b.open, db_path=str(tmp_path / "reader"))
+        read_rows = db._listed_rows
+
+        def advance_after_selection():
+            selected = read_rows()
+            run_turn(agent, write_turn("two.txt", "two"))
+            return selected
+
+        with monkeypatch.context() as m:
+            m.setattr(db, "_listed_rows", advance_after_selection)
+            [session] = db.get_sessions()
+        assert ws.ref != before
+        assert [r.run_id for r in session.runs] == [first.run_id]
+        assert len(db.get_sessions()[0].runs) == 2
+        assert all(s._closed for s in provider.snapshots)
+    finally:
+        a.close()
+        b.close()

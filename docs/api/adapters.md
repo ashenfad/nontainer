@@ -984,6 +984,12 @@ tk = WorkspaceTools(ws, commit="turn", session_db=db)
 agent = Agent(model=..., db=db, session_id="chat-42", tools=[tk])
 ```
 
+A versioned [`StoreProvider`](../extending.md#storeprovider) works here
+too. Pass `Store(provider=backend)` and have the registry open live
+sessions through that store. Listing reads each selected record and
+its runs at the same sampled commit. Forking requires support from
+the workspace provider.
+
 Every session call is routed to a `KvgitSessionDb` over the workspace
 `open` returns, so the commit trigger and the guards are the same.
 `open` must return the live workspace for an open session and resume

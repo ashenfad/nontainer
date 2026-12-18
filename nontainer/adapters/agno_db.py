@@ -50,7 +50,8 @@ from __future__ import annotations
 
 import copy
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -60,8 +61,9 @@ from agno.session import AgentSession, Session
 from .. import conversation
 from ..compaction import is_ours
 from ..conversation import Index
-from ..errors import NotSupportedError, WorkspaceError
+from ..errors import CommitNotFoundError, NotSupportedError, WorkspaceError
 from ..planes import COMPACTION_PREFIX, CONVERSATION_RUN_PREFIX
+from ..store import Ref
 from ..workspace import Workspace
 from . import _agno_calls
 
@@ -1056,10 +1058,11 @@ def fork_session(
 
 
 class KvgitStoreDb(JsonDb):
-    """agno ``BaseDb`` over a whole kvgit store: one branch per session.
+    """agno ``BaseDb`` over a Store with versioned session snapshots.
 
     The embedder owns the workspaces, so this db is built from the
-    store path — the same ``store=`` the embedder passes to
+    Store (including one with a custom StoreProvider) or a store
+    path — the same ``store=`` the embedder passes to
     ``workspace()`` — plus its ``open(session_id) -> Workspace``.
     ``open`` must return the LIVE workspace for a session that is open
     (the one its toolkit writes through — a second ``Workspace`` over
@@ -1071,17 +1074,18 @@ class KvgitStoreDb(JsonDb):
 
     - ``get_sessions`` lists the store's branches, reading each
       committed head without opening it. It filters, sorts and counts
-      on a small row per head, kept by commit hash so that only heads
+      on a small row per head, kept by exact ref so that only heads
       that moved since the last listing are read again, and reads
       whole records only for the page it returns (and their runs,
       unless ``include_runs=False``). agno's cross-session features
       — ``search_past_sessions``, the AgentOS session routers — see
       every session in the store; with a store per user, that is the
       user's sessions.
-    - agno's own ``Agent.fork_session`` works. It writes a session
+    - On providers with fork support, agno's ``Agent.fork_session``
+      writes a session
       under a new id whose ``session_data["forked_from_session_id"]``
       names the parent; the store forks the parent's branch (files,
-      cache, in one kvgit operation) and seeds agno's copy of the
+      cache) and seeds agno's copy of the
       runs into it. That copy is agno's — every run under a fresh id —
       so the conversation is not shared by hash the way
       ``fork_session(ws, name)`` shares it. The files are.
@@ -1123,7 +1127,7 @@ class KvgitStoreDb(JsonDb):
         self._written: set[str] = set()
         # Listing rows by the commit they were read from (see
         # ``_listed_rows``); None for a commit holding no agno session.
-        self._listed: dict[str, dict[str, Any] | None] = {}
+        self._listed: dict[Ref, dict[str, Any] | None] = {}
 
     def owns(self, workspace: Workspace) -> bool:
         """Whether this db commits the turns of ``workspace``: true when
@@ -1133,24 +1137,29 @@ class KvgitStoreDb(JsonDb):
 
     # -- the store -----------------------------------------------------
 
-    def _kvgit(self) -> Any:
-        """The store's kvgit repository, shared with its workspaces."""
-        return self._store.repo
-
     def _branches(self) -> list[str]:
-        return list(self._kvgit().branches)
+        return self._store.sessions()
 
-    def _peek(self, branch: str) -> tuple[Any, dict[str, Any] | None]:
-        """A snapshot of a branch's committed head and the session it
-        holds, without opening the branch as a workspace: the snapshot
-        reads only the keys asked of it, and reading makes no branch, so
-        a name the store does not hold reads as ``(None, None)``. The
-        snapshot serves the session's runs too."""
-        repo = self._kvgit()
-        if branch not in repo.branches:
-            return None, None
-        snapshot = repo.snapshot(branch=branch)
-        return snapshot, _read_agno(snapshot)
+    def _refs(self) -> list[Ref]:
+        """Sample once. The exact ref travels with its row through pagination."""
+        refs = []
+        for session, head in self._store.provider.heads().items():
+            if head is None:
+                raise NotSupportedError("KvgitStoreDb requires versioned sessions")
+            refs.append(Ref(session, head))
+        return refs
+
+    @contextmanager
+    def _snapshot(self, ref: Ref) -> Iterator[Mapping[str, Any]]:
+        """Read only the sampled commit's KV, without building a Workspace."""
+        with closing(self._store.provider.snapshot(ref)) as handle:
+            if (
+                not handle.frozen
+                or handle.session != ref.session
+                or handle.head != ref.commit
+            ):
+                raise WorkspaceError(f"Expected a frozen snapshot of {ref}")
+            yield handle.kv
 
     def _exists(self, session_id: str) -> bool:
         return session_id in self._branches()
@@ -1174,8 +1183,8 @@ class KvgitStoreDb(JsonDb):
         for session_id in sorted(self._written):
             if self._exists(session_id):
                 # Only a branch whose record names it holds a session, as
-                # below: a plain Workspace.fork() carries its parent's
-                # record, run ids and all, and must not stand in for it.
+                # below. A raw scratch copy carries its parent's record,
+                # run ids and all, and must not stand in for it.
                 record, run_ids = self._view(session_id)._run_ids()
                 if (
                     record is not None
@@ -1183,10 +1192,12 @@ class KvgitStoreDb(JsonDb):
                     and rid in run_ids
                 ):
                     return session_id
-        for branch in self._branches():
+        for ref in self._refs():
+            branch = ref.session
             if branch in self._written:
                 continue
-            _, record = self._peek(branch)
+            with self._snapshot(ref) as snapshot:
+                record = _read_agno(snapshot)
             if (
                 isinstance(record, dict)
                 and record.get("session_id") == branch
@@ -1238,8 +1249,8 @@ class KvgitStoreDb(JsonDb):
         Filtering, sorting and the total read only each branch's listing
         row (see :meth:`_listed_rows`). Session records are read for the
         page returned, and runs too unless ``include_runs=False``."""
-        matched: list[tuple[str, dict[str, Any]]] = []
-        for head, row in self._listed_rows():
+        matched: list[tuple[Ref, dict[str, Any]]] = []
+        for ref, row in self._listed_rows():
             if not KvgitSessionDb._matches(
                 row,
                 user_id=user_id,
@@ -1255,7 +1266,7 @@ class KvgitStoreDb(JsonDb):
                 continue
             if end_timestamp is not None and created > end_timestamp:
                 continue
-            matched.append((head, row))
+            matched.append((ref, row))
 
         key = sort_by if sort_by in ("created_at", "updated_at") else "created_at"
         # Two stable sorts: session id first, so sessions with equal
@@ -1269,59 +1280,41 @@ class KvgitStoreDb(JsonDb):
             matched = matched[start : start + limit]
 
         found: list[dict[str, Any]] = []
-        for head, _row in matched:
+        for ref, _row in matched:
             # Read at the very commit the row came from, so the page
             # agrees with the filters even if a branch moved since.
-            snapshot = self._kvgit().snapshot(commit=head)
-            record = _read_agno(snapshot) or {}
-            data = {k: v for k, v in record.items() if k != "run_ids"}
-            if include_runs:
-                run_ids = record.get("run_ids") or []
-                held = conversation.read_runs(snapshot, run_ids)
-                data["runs"] = _runs_from(held, run_ids) or None
-            else:
-                data["runs"] = None
+            with self._snapshot(ref) as snapshot:
+                record = _read_agno(snapshot) or {}
+                data = {k: v for k, v in record.items() if k != "run_ids"}
+                if include_runs:
+                    run_ids = record.get("run_ids") or []
+                    held = conversation.read_runs(snapshot, run_ids)
+                    data["runs"] = _runs_from(held, run_ids) or None
+                else:
+                    data["runs"] = None
             found.append(data)
         if not deserialize:
             return found, total
         return [AgentSession.from_dict(data) for data in found]
 
-    def _listed_rows(self) -> list[tuple[str, dict[str, Any]]]:
-        """``(head commit, listing row)`` for every branch that holds its
-        own session.
-
-        A row is what a listing filters and sorts on (:func:`_listing_row`),
-        read from a branch's committed head and kept by that commit's
-        hash. A commit never changes, so a kept row is never stale: a
-        turn, a rename, a fork, a checkout or a deletion moves the branch
-        to another commit (or takes it away), and the next listing reads
-        that one. Only branches whose head has moved since the last
-        listing are read, and the rows kept are pruned to the current
-        heads, so they never outnumber the branches.
-
-        A plain Workspace.fork() — a published snapshot, say — inherits
-        its parent's record under the parent's id: only a branch whose
-        record names it holds a session. Such a fork shares its parent's
-        head commit until it moves, and with it the row.
-        """
-        repo = self._kvgit()
-        kept = self._listed
-        heads: dict[str, dict[str, Any] | None] = {}
-        out: list[tuple[str, dict[str, Any]]] = []
-        for branch in list(repo.branches):
-            try:
-                head = repo.branches[branch]
-            except KeyError:
-                continue  # deleted since the names were read
-            if head in heads:
-                row = heads[head]
-            elif head in kept:
-                row = kept[head]
+    def _listed_rows(self) -> list[tuple[Ref, dict[str, Any]]]:
+        """Cache only current listing rows. A commit ID can be local to
+        a session, so keep the session with it. A scratch copy holding
+        its parent's conversation still belongs to the parent."""
+        heads: dict[Ref, dict[str, Any] | None] = {}
+        out: list[tuple[Ref, dict[str, Any]]] = []
+        for ref in self._refs():
+            if ref in self._listed:
+                row = self._listed[ref]
             else:
-                row = _listing_row(_read_agno(repo.snapshot(commit=head)))
-            heads[head] = row
-            if row is not None and row["session_id"] == branch:
-                out.append((head, row))
+                try:
+                    with self._snapshot(ref) as snapshot:
+                        row = _listing_row(_read_agno(snapshot))
+                except CommitNotFoundError:
+                    continue  # session deleted since heads were sampled
+            heads[ref] = row
+            if row is not None and row["session_id"] == ref.session:
+                out.append((ref, row))
         self._listed = heads
         return out
 
@@ -1420,22 +1413,22 @@ class KvgitStoreDb(JsonDb):
         filtered, ordered and paginated as agno's own ``JsonDb`` does
         it. A session this db has written through is read live; the
         rest at their committed heads, as ``get_sessions`` reads them."""
-        if session_id is not None:
-            branches = [session_id] if self._exists(session_id) else []
-        else:
-            branches = self._branches()
         rows: list[dict[str, Any]] = []
-        for branch in branches:
+        for ref in self._refs():
+            branch = ref.session
+            if session_id is not None and session_id != branch:
+                continue
             if branch in self._written:
                 # filtered to its own session, as the committed path is
                 rows += self._view(branch)._rows(branch)
                 continue
-            snapshot, record = self._peek(branch)
-            if not isinstance(record, dict) or record.get("session_id") != branch:
-                continue
-            run_ids = [str(r) for r in record.get("run_ids") or []]
-            held = conversation.read_runs(snapshot, run_ids)
-            rows += _run_rows(record, held)
+            with self._snapshot(ref) as snapshot:
+                record = _read_agno(snapshot)
+                if record is None or record.get("session_id") != branch:
+                    continue
+                run_ids = [str(r) for r in record.get("run_ids") or []]
+                held = conversation.read_runs(snapshot, run_ids)
+                rows += _run_rows(record, held)
         return _select_runs(
             rows,
             user_id=user_id,

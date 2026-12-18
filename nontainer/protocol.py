@@ -17,9 +17,8 @@ A provider supplies three things:
    equivalence. A provider that can't fork says so; the toolkit layer
    degrades honestly instead of emulating badly.
 
-Providers are session-scoped: one provider instance == one session's
-world. Session resolution (e.g. "kvgit branch per session id") happens
-in the factory that builds the provider, not here.
+A WorkspaceProvider serves one session. A StoreProvider can open
+those handles, enumerate session heads and supply frozen snapshots.
 
 The two that ship, under ``nontainer.providers``:
 
@@ -29,7 +28,7 @@ The two that ship, under ``nontainer.providers``:
   via its Python SDK. sql_audit=True, fuse_mount=True (opt-in);
   versioning is not wired, so the commit verbs raise there too.
 
-Concurrency note: providers are NOT thread-safe, and don't need to
+Concurrency note: workspace providers are NOT thread-safe, and don't need to
 be — ``Workspace`` owns the single-writer invariant: its mutating
 public methods hold an internal ``RLock``, so a harness that threads
 parallel tool calls onto one session (not hypothetical: agno's
@@ -51,6 +50,7 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
 from .errors import WorkspaceError
 
 if TYPE_CHECKING:
+    from .store import Ref
     from .workspace import PythonConfig, PythonResult, TerminalResult
 
 # Session ids become branch names / storage paths / db filenames.
@@ -406,6 +406,37 @@ class WorkspaceStatus:
     last commit (every one, before the first commit)."""
     removed: tuple[str, ...] = ()
     """Of the staged and unstaged paths, those deleted since it."""
+
+
+@runtime_checkable
+class StoreProvider(Protocol):
+    """Session discovery and access for Store(provider=...).
+
+    The caller owns this object. Each successful open or snapshot returns
+    an independent WorkspaceProvider that the consumer closes.
+    """
+
+    def open(self, session: str, *, create: bool = True) -> WorkspaceProvider:
+        """Resume a session, creating it only if requested. With create=False
+        a missing session raises WorkspaceError without writing anything,
+        even if deletion races the open."""
+        ...
+
+    def heads(self) -> Mapping[str, str | None]:
+        """A sample of real session IDs and their full committed IDs.
+        Use None for an unversioned session. Omit internal names and tags."""
+        ...
+
+    def snapshot(self, ref: Ref) -> WorkspaceProvider:
+        """Freeze an exact session commit without creating a session.
+
+        Resolve short IDs on that session's own line. Refuse a missing
+        session or a commit outside its history with CommitNotFoundError.
+        The handle must report frozen=True and the full head. Later commits
+        cannot change its reads. Retention after deletion is backend-specific.
+        Unversioned stores raise NotSupportedError.
+        """
+        ...
 
 
 class WorkspaceProvider(Protocol):

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- Supply a `StoreProvider` with `Store(provider=...)` to open and list
+  sessions, resolve frozen session refs and resume Agno conversations
+  on a custom backend (#524, #526).
+
 - With Sandtrap 0.9.0, a `ws-pytest` fake such as `call("report", db=fake)`
   also handles public method calls through imported workspace helpers.
   Each request restores the previous methods and keeps module state intact.

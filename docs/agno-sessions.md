@@ -320,11 +320,10 @@ turns; in per-turn mode that is exactly when the workspace is clean.
 
 A `KvgitSessionDb` is a view over one branch, which is the right
 building block and a narrower object than agno expects a db to be.
-`KvgitStoreDb` is the agno-shaped face over it: one db per kvgit
-store, one branch per session, built from the embedder's `Store` (or
-its path) and its `open(session_id) -> Workspace`. Given the `Store`,
-the db reads the repository that store's workspaces write through,
-whatever backend it is on.
+`KvgitStoreDb` covers a versioned store. Pass the embedder's `Store`
+(or its path) and its `open(session_id) -> Workspace`. With a custom
+[`StoreProvider`](extending.md#storeprovider), the db discovers sessions
+through `heads()` and reads their conversation keys through `snapshot(ref)`.
 
 ```python
 from nontainer.adapters.agno_db import KvgitStoreDb
@@ -352,7 +351,7 @@ store adds:
   lands.
   - Filtering, sorting and the total use a small row per head (session
     id, user, agent, name, created and updated times). Rows are kept by
-    commit hash, which never changes, so a later listing reads only
+    session and commit ID, so a later listing reads only
     the branches whose heads have moved since: a turn, a rename, a
     fork, a checkout or a deletion. Nothing has to keep the rows in
     step, and a store written before them needs nothing done.

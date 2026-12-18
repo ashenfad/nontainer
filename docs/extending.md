@@ -7,14 +7,57 @@ extending it, the [API reference](api.md) is the page you want; why
 the seams are drawn here is in the
 [design notes](design.md#three-seams-and-where-a-session-ends).
 
-The three contracts live in one module, `nontainer.protocol`, so an
+The contracts live in one module, `nontainer.protocol`, so an
 implementer of any of them reads one file:
 
 | seam | what it decides | the workspace-side face |
 |---|---|---|
+| `StoreProvider` | how to find and open sessions | `Store` |
 | `WorkspaceProvider` | where state lives | `Workspace` |
 | `Executor` | where code runs against it | `Runtime` (`ws.runtime`) |
 | `SessionRunner` | how an agent turn runs | `nontainer.sessions.Sessions` |
+
+## StoreProvider
+
+Supply a `StoreProvider` when your backend knows the session inventory
+and can open committed states. For a callable that only opens a live
+workspace, keep using `Store(provider_factory=...)`.
+
+```python
+class StoreProvider(Protocol):
+    def open(self, session: str, *, create: bool = True) -> WorkspaceProvider: ...
+    def heads(self) -> Mapping[str, str | None]: ...
+    def snapshot(self, ref: Ref) -> WorkspaceProvider: ...
+```
+
+- `open` returns a fresh live handle. With `create=False`, look up and
+  open an existing session in one operation. A missing session raises
+  `WorkspaceError` without creating anything, even during a concurrent
+  deletion.
+- `heads` samples the full committed ID for each session. Exclude
+  private records and tags. An unversioned session has a `None` head.
+  Within a session, a commit ID must always identify the same state.
+- `snapshot` opens an independent frozen handle at a session ref. Resolve
+  a short ID on the named session's own history. Raise `CommitNotFoundError`
+  for a missing session or a commit outside that history, and
+  `NotSupportedError` on an unversioned store. Report the full ID as
+  `head`. Later commits must leave the snapshot unchanged. Document
+  how deletion and garbage collection affect open snapshots. Keep KV
+  reads lazy so a conversation listing can read just the keys it needs.
+
+```python
+with Store(provider=backend) as store:
+    with store.open("chat", create=False) as ws:
+        ref = ws.ref
+    with store.resolve(ref) as frozen:
+        print(frozen.files.read("notes.txt"))
+```
+
+The caller owns `backend`. Each workspace closes its own handle.
+Adapters can use `store.provider` on custom and built-in stores. The
+Agno adapter borrows snapshot handles directly and closes them after
+reading. See [the in-memory example](../tests/dict_provider.py)
+and [its contract tests](../tests/test_store_provider.py).
 
 ## `WorkspaceProvider` — the substrate
 
