@@ -118,6 +118,38 @@ scratch fork. Delete the records with that generation. Delayed writes
 through old handles must fail or affect only detached records. See
 [the two-handle tests](../tests/test_provider_coordination.py).
 
+### Publication storage
+
+Supply three hooks together for publishing. They use the existing
+`snapshot(ref)` reader and the same tag names as `store.tags`.
+
+```python
+def publication_registry() -> bytes | None: ...
+def stage_publication(files: Mapping[str, bytes], *, info: dict) -> ContextManager[str]: ...
+def compare_publications(expected: bytes | None, updated: bytes,
+                         *, versions: Mapping[str, Ref]) -> bool: ...
+```
+
+Nontainer reads a committed snapshot and passes only selected files
+at absolute paths. Store a self-contained tree with its commit info.
+Yield its ID and protect the tree from collection until context exit.
+A staged tree is private. A failed or interrupted attempt must eventually
+release its hold. Plan for processes that die without running cleanup.
+
+Treat the registry as opaque bytes, initially absent. Compare the
+stored value to `expected`. Return false on mismatch without changing
+anything. On success replace it and the complete set of published
+tag-to-ref bindings in one transaction. Validate new roots, protect
+unrelated tags, and release roots removed by unpublish. Retain any
+state that an open snapshot still needs. A snapshot of a publication
+must check that the exact reserved ref is still active as it acquires
+the read handle.
+
+Nontainer owns reservations, validation, version numbering and the
+current pointer. A provider unable to guarantee atomic activation
+and reader retention should omit the hooks. See
+[the publication tests](../tests/test_provider_publications.py).
+
 ## `WorkspaceProvider` — the substrate
 
 One provider instance is one session's world. Session resolution

@@ -11,6 +11,7 @@ import re
 import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import ExitStack, closing
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
@@ -823,13 +824,11 @@ class _Publishing:
                 name behind, an unpublish cleared this call's
                 reservation before its record landed, or the derived
                 commit did not land.
-            NotSupportedError: This store cannot publish at all: a
-                backend without branches and tags, a
-                ``provider_factory`` layout the store does not own, or
-                a provider that keeps no commits.
+            NotSupportedError: The store lacks publication storage
+                hooks or a built-in kvgit layout, or its workspace
+                keeps no commits.
         """
-        self._require_own_layout("publish")
-        self._require_kvgit("publish")
+        self._require_publishing("publish")
         self._require_own_workspace(ws, "publish")
         _validate_publication_name(name)
         reserved = sorted(set(info or ()) & set(_RESERVED_INFO_KEYS))
@@ -885,6 +884,7 @@ class _Publishing:
         chosen = self._reserve_version(
             name, version, attempt, token, create_only=create_only
         )
+        staged = ExitStack()
         try:
             tag = f"{name}/{chosen}"
             branch = f"{_PUB_BRANCH_PREFIX}{name}/{chosen}"
@@ -898,15 +898,29 @@ class _Publishing:
                 _IGNORE_INFO_KEY: ignore,
                 **(info or {}),
             }
-            commit, landed = self._land_version(
-                ws,
-                head,
-                branch=branch,
-                tag=tag,
-                paths=paths,
-                exclude=exclude,
-                commit_info=commit_info,
-            )
+            if self._store_provider is not None:
+                files = self._selected_files(published_from, ws.root, paths, exclude)
+                commit = staged.enter_context(
+                    self._extension("stage_publication")(files, info=commit_info)
+                )
+                if (
+                    not isinstance(commit, str)
+                    or not commit
+                    or "@" in commit
+                    or ":" in commit
+                ):
+                    raise WorkspaceError("Expected a publication commit ID")
+                landed = commit_info
+            else:
+                commit, landed = self._land_version(
+                    ws,
+                    head,
+                    branch=branch,
+                    tag=tag,
+                    paths=paths,
+                    exclude=exclude,
+                    commit_info=commit_info,
+                )
             # The record describes the commit that is there, and an
             # adopted commit carries the info the attempt that wrote it
             # was given. A row built from this call's arguments would
@@ -940,6 +954,40 @@ class _Publishing:
             # unpublish (see the docstring).
             self._release_quietly(name, chosen, token)
             raise
+        finally:
+            staged.close()
+
+    def _require_publishing(self, op: str) -> None:
+        if self._store_provider is None:
+            self._require_own_layout(op)
+            self._require_kvgit(op)
+            return
+        for hook in (
+            "publication_registry",
+            "compare_publications",
+            "stage_publication",
+        ):
+            self._extension(hook)
+
+    def _selected_files(
+        self, source: Ref, root: str, paths: Sequence[str], exclude: Sequence[str]
+    ) -> dict[str, bytes]:
+        """Read only selected files from a committed, mount-free tree."""
+        handle, _ = self._custom_snapshot(source)
+        with closing(handle):
+            fs = handle.fs
+            files = {}
+            for relative in fs.list("/", recursive=True):
+                path = "/" + relative.lstrip("/")
+                if (
+                    _under(path, paths, root)
+                    and not _under(path, exclude, root)
+                    and fs.isfile(path)
+                ):
+                    files[path] = fs.read(path)
+            if not files:
+                raise ValueError(f"Nothing to publish from {source} under {paths!r}")
+            return files
 
     def publications(self) -> dict[str, Publication]:
         """Every publication on the store, by name: one registry read."""
@@ -1059,19 +1107,23 @@ class _Publishing:
         ``min_age`` is also the orphan sweep's grace period in seconds,
         as for :meth:`delete`.
         """
-        self._require_own_layout("unpublish")
-        self._require_kvgit("unpublish")
+        self._require_publishing("unpublish")
         token = uuid.uuid4().hex
         claim = self._claim_for_unpublish(name, version, token, min_age=min_age)
         try:
-            if claim.row is not None:
+            # Custom stores release version roots in the registry CAS itself.
+            if claim.row is not None and self._store_provider is None:
                 self._remove_version_state(
                     claim.row.get("tag") or f"{name}/{version}",
                     f"{_PUB_BRANCH_PREFIX}{name}/{version}",
                     min_age=min_age,
                 )
             elif (
-                not self._clear_stranded_attempt(name, version, min_age=min_age)
+                claim.row is None
+                and (
+                    self._store_provider is not None
+                    or not self._clear_stranded_attempt(name, version, min_age=min_age)
+                )
                 and not claim.took_over
             ):
                 if not claim.live:
@@ -1184,6 +1236,8 @@ class _Publishing:
         publish (:meth:`publish` needs the store's own layout), so its
         registry holds only what is written to it directly.
         """
+        if self._store_provider is not None:
+            return self._extension("publication_registry")()
         if self._provider_factory is not None:
             return self._memory_registry
         if self._backend != "kvgit":
@@ -1196,6 +1250,16 @@ class _Publishing:
         (``None``: nothing stored); False, with nothing written, when
         another writer changed them first."""
         raw = _encode_registry(registry)
+        if self._store_provider is not None:
+            # Pass the complete live set so storage never has to decode the registry.
+            versions = {
+                row["tag"]: Ref.parse(row["ref"])
+                for record in registry.values()
+                for row in record["versions"].values()
+            }
+            return self._extension("compare_publications")(
+                expected, raw, versions=versions
+            )
         if self._provider_factory is not None:
             with self._memory_registry_lock:
                 if self._memory_registry != expected:
@@ -1542,7 +1606,8 @@ class _Publishing:
                 )
             entry = pending.get(version)
             if entry is None or not (
-                entry.get("token") == token or _same_attempt(entry, attempt)
+                entry.get("token") == token
+                or (self._store_provider is None and _same_attempt(entry, attempt))
             ):
                 raise WorkspaceError(
                     f"{name}/{version} was cleared before this publish could "
@@ -1790,22 +1855,26 @@ class _Publishing:
         state, and a snapshot of a session is a legitimate thing to
         run code against whatever its tree holds.
         """
-        self._require_own_layout("Publication.open")
-        self._require_kvgit("Publication.open")
+        self._require_publishing("Publication.open")
         row = self._registry_row(version.name, version.version)
         gone = WorkspaceError(
             f"No longer published: {version.name}/{version.version} — "
             "it was unpublished after this Publication was fetched. "
             f"Re-read it with store.publication({version.name!r})."
         )
-        if row is None:
+        if row is None or (
+            self._store_provider is not None and Ref.parse(row["ref"]) != version.ref
+        ):
             raise gone
         ref = Ref.parse(row["ref"])
         root = row.get("root")
         from kvgit import KvgitError
 
         try:
-            provider = self._provider_at_commit(ref.session, ref.commit)
+            if self._store_provider is not None:
+                provider = self._checked_snapshot(ref)
+            else:
+                provider = self._provider_at_commit(ref.session, ref.commit)
         except (WorkspaceError, KvgitError):
             # Its branch went after the row was read, before or while
             # the open walked it: an unpublish landed in between, and
@@ -1813,19 +1882,23 @@ class _Publishing:
             if self._registry_row(version.name, version.version) is None:
                 raise gone from None
             raise
-        if not execute and not _has_handlers(provider.fs, root or _DEFAULT_ROOT):
-            from ..executor import NoExecutor
+        try:
+            if not execute and not _has_handlers(provider.fs, root or _DEFAULT_ROOT):
+                from ..executor import NoExecutor
 
-            settings["executor"] = NoExecutor(
-                f"{version.name}/{version.version} opened static: its "
-                f"published tree holds no handler under {_HANDLER_DIR}/, so "
-                "it was opened with no executor and nothing here can run "
-                "code. Serving its files needs none; to run code against "
-                f"this tree, open its ref instead — store.resolve({str(ref)!r})."
+                settings["executor"] = NoExecutor(
+                    f"{version.name}/{version.version} opened static: its "
+                    f"published tree holds no handler under {_HANDLER_DIR}/, so "
+                    "it was opened with no executor and nothing here can run "
+                    "code. Serving its files needs none; to run code against "
+                    f"this tree, open its ref instead — store.resolve({str(ref)!r})."
+                )
+            return self._frozen_workspace(
+                provider, root=root, recorded_ignore=_recorded_ignore(row), **settings
             )
-        return self._frozen_workspace(
-            provider, root=root, recorded_ignore=_recorded_ignore(row), **settings
-        )
+        except BaseException:
+            provider.close()
+            raise
 
     def _registry_row(self, name: str, version: str) -> dict[str, Any] | None:
         """One version's live record, or ``None``: one registry read."""

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- Support publishing selected files through a custom store with atomic activation and shared version state.
+
 - Let custom stores supply shared call and inbox records bound to a session generation.
 
 - Allow exact commit inspection independently of merge and delegate bounded `Store.changes` to custom stores.

@@ -1355,7 +1355,7 @@ class Store(_Publishing, _Changes):
     def _custom_snapshot(
         self, ref: Ref
     ) -> tuple[WorkspaceProvider, tuple[str, ...] | None]:
-        """Validate a session or durable tag before handing out its snapshot."""
+        """Validate a session, publication or durable tag before opening it."""
         ignore = None
         if ref.tag is not None:
             tag = self.tags.info(ref.tag)
@@ -1363,9 +1363,21 @@ class Store(_Publishing, _Changes):
                 raise WorkspaceError(f"Store tag no longer names {ref}")
             ignore = _recorded_ignore(tag.info)
         elif self._is_publication_branch(ref.session):
-            raise NotSupportedError("This StoreProvider has no publications")
+            row = self._require_registered(ref, any_commit=True)
+            current = Ref.parse(row["ref"])
+            if current.commit != ref.commit and not (
+                SHORT_ID_RE.fullmatch(ref.commit)
+                and current.commit.startswith(ref.commit)
+            ):
+                raise WorkspaceError(f"No longer published: {ref}")
+            ref = current
+            ignore = _recorded_ignore(row)
         else:
             validate_session_id(ref.session)
+        return self._checked_snapshot(ref), ignore
+
+    def _checked_snapshot(self, ref: Ref) -> WorkspaceProvider:
+        """Open a validated ref and check the returned handle before use."""
         if not ref.commit:
             raise ValueError("A snapshot needs a commit")
         handle = self.provider.snapshot(ref)
@@ -1374,13 +1386,14 @@ class Store(_Publishing, _Changes):
                 raise WorkspaceError(f"Expected a frozen snapshot of {ref}")
             if handle.head != ref.commit and not (
                 ref.tag is None
+                and not self._is_publication_branch(ref.session)
                 and SHORT_ID_RE.fullmatch(ref.commit)
                 and handle.head.startswith(ref.commit)
             ):
                 raise WorkspaceError(
                     f"Expected a snapshot of {ref}, got {handle.head!r}"
                 )
-            return handle, ignore
+            return handle
         except BaseException:
             handle.close()
             raise
@@ -1786,7 +1799,9 @@ class Store(_Publishing, _Changes):
                 repo.branches.create(_ANCHOR_BRANCH)  # at the empty root
         return _ANCHOR_BRANCH
 
-    def _require_registered(self, ref: Ref, *, any_commit: bool = False) -> None:
+    def _require_registered(
+        self, ref: Ref, *, any_commit: bool = False
+    ) -> dict[str, Any]:
         """A publication ref names a version the registry still holds,
         at the commit the ref carries (``any_commit``: at whatever
         commit, for a ref whose commit is not spelled whole yet).
@@ -1806,6 +1821,7 @@ class Store(_Publishing, _Changes):
                 f"{version!r} of {name!r}, which this store's publication "
                 "registry does not hold."
             )
+        return row
 
     def _require_branch(self, name: str, op: str) -> None:
         """Refuse to open a branch that is not there.
