@@ -93,6 +93,7 @@ _KVGIT_CAPS = Capabilities(
     fuse_mount=False,
     tags=True,
     land=True,
+    inspect=True,
 )
 
 # A key an apply removes, in its plan (see KvgitProvider._plan_applied).

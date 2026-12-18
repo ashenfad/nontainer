@@ -88,6 +88,21 @@ deletion and implement `snapshot(Ref.at_tag(name, commit))` even with zero
 sessions. Check the tag still names that commit at open. See
 [the test provider](../tests/provider_backend.py).
 
+### Inspecting and landing work
+
+A workspace with `caps.inspect` implements `commit_at(id, session=...)`
+even when `caps.merge` is false. Check `branch_head(session)` separately
+for freshness. A historical commit can still belong to that session.
+Use `caps.land` and pass `expect_head` to guard the destination write.
+
+For bounded comparisons a store may implement
+`changes(base, theirs, *, max_entries, max_bytes) -> StateChanges`.
+Both arguments are exact refs. Use an index of sizes and fingerprints
+to enforce both limits before fetching bodies. Raise `ChangesTooLarge`
+on overflow. Report files, cache and bookkeeping separately. The host
+checks parents and request metadata and decides whether to land.
+See [the inspection tests](../tests/test_provider_inspection.py).
+
 ## `WorkspaceProvider` — the substrate
 
 One provider instance is one session's world. Session resolution
@@ -206,6 +221,7 @@ with it False, `commit` / `checkout` / `history` / `fork` all raise
 | `versioned` | `commit`, `checkout`, `history`, `fork` |
 | `staging` | writes accumulate until `commit()`; `discard()` drops them. False means writes are durable immediately and `discard()` raises |
 | `cheap_fork` | fork is O(1) with shared storage. False but versioned still forks — just expensively, by copy |
+| `inspect` | Exact `commit_at` by ID, optionally restricted to one session. Also implied by `merge`. |
 | `merge` | `merge`, the `apply` primitive behind `ws.index.apply` and ws-git's `revert` / `cherry-pick`, and the `commit_at` lookup that names the commits an apply resolves between — three verbs, not one |
 | `land` | `land`: the change between two commits of any session, applied as one framework commit that carries files and cache and leaves the session's bookkeeping alone. Refuses rather than merges where both sides changed a key, and guards on an expected head through the commit's own compare-and-swap |
 | `tags` | `tag` / `tags` / `tag_info` / `delete_tag` / `at_tag`. Not `diff`, which is versioning's: a name is one way to reach a commit, not what makes two comparable |
