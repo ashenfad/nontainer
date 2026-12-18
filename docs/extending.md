@@ -103,6 +103,21 @@ on overflow. Report files, cache and bookkeeping separately. The host
 checks parents and request metadata and decides whether to land.
 See [the inspection tests](../tests/test_provider_inspection.py).
 
+### Shared calls and inboxes
+
+A store can supply `inbox_store(session, *, generation) -> InboxStore`
+and, for shared calls, `call_store(session, *, generation) -> CallStore`.
+Both return records with `shared = True`. Nontainer handles delivery,
+leases, cancellation, and orphan notices. `Store.calls` binds both sets
+of records to one live generation. `ws.inbox()` uses the workspace's
+original generation even on its first access.
+
+Check the generation atomically when binding. Keep records separate
+from version history. A new session gets empty records, including a
+scratch fork. Delete the records with that generation. Delayed writes
+through old handles must fail or affect only detached records. See
+[the two-handle tests](../tests/test_provider_coordination.py).
+
 ## `WorkspaceProvider` — the substrate
 
 One provider instance is one session's world. Session resolution
