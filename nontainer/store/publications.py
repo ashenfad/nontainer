@@ -10,7 +10,7 @@ import random
 import re
 import time
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, closing
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -662,6 +662,38 @@ def _published_rows(
     return out
 
 
+class _SelectedFiles(Mapping[str, bytes]):
+    """A frozen tree's selected paths. Only value lookups fetch bodies."""
+
+    def __init__(
+        self, fs: Any, root: str, paths: Sequence[str], exclude: Sequence[str]
+    ):
+        self._read = fs.read
+        self._paths: dict[str, None] = {}
+        for relative in fs.list("/", recursive=True):
+            path = "/" + relative.lstrip("/")
+            if (
+                _under(path, paths, root)
+                and not _under(path, exclude, root)
+                and fs.isfile(path)
+            ):
+                self._paths[path] = None
+
+    def __len__(self) -> int:
+        return len(self._paths)
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._paths)
+
+    def __contains__(self, path: object) -> bool:
+        return path in self._paths
+
+    def __getitem__(self, path: str) -> bytes:
+        if path not in self:
+            raise KeyError(path)
+        return self._read(path)
+
+
 class _Publishing:
     """The publications a :class:`~nontainer.store.Store` serves apps
     from: ``publish``, ``unpublish`` and the registry of versions.
@@ -899,7 +931,14 @@ class _Publishing:
                 **(info or {}),
             }
             if self._store_provider is not None:
-                files = self._selected_files(published_from, ws.root, paths, exclude)
+                # ExitStack releases the stage before closing its source snapshot.
+                source, _ = self._custom_snapshot(published_from)
+                staged.enter_context(closing(source))
+                files = _SelectedFiles(source.fs, ws.root, paths, exclude)
+                if not files:
+                    raise ValueError(
+                        f"Nothing to publish from {published_from} under {paths!r}"
+                    )
                 commit = staged.enter_context(
                     self._extension("stage_publication")(files, info=commit_info)
                 )
@@ -968,26 +1007,6 @@ class _Publishing:
             "stage_publication",
         ):
             self._extension(hook)
-
-    def _selected_files(
-        self, source: Ref, root: str, paths: Sequence[str], exclude: Sequence[str]
-    ) -> dict[str, bytes]:
-        """Read only selected files from a committed, mount-free tree."""
-        handle, _ = self._custom_snapshot(source)
-        with closing(handle):
-            fs = handle.fs
-            files = {}
-            for relative in fs.list("/", recursive=True):
-                path = "/" + relative.lstrip("/")
-                if (
-                    _under(path, paths, root)
-                    and not _under(path, exclude, root)
-                    and fs.isfile(path)
-                ):
-                    files[path] = fs.read(path)
-            if not files:
-                raise ValueError(f"Nothing to publish from {source} under {paths!r}")
-            return files
 
     def publications(self) -> dict[str, Publication]:
         """Every publication on the store, by name: one registry read."""

@@ -10,7 +10,7 @@ from dict_provider import DictWorkspace
 from monkeyfs import VirtualFS
 from provider_backend import Backend, Data
 
-from nontainer import CommitInfo, NotSupportedError, Store, TagInfo, WorkspaceError
+from nontainer import CommitInfo, NotSupportedError, Ref, Store, TagInfo, WorkspaceError
 
 
 class PublishedData(Data):
@@ -78,6 +78,109 @@ class Publishing(Backend):
             for commit in unused:
                 del self.data.trees[commit]
             return len(unused)
+
+
+class Reusing(Publishing):
+    """Model a backend linking immutable blobs by source ref and absolute path."""
+
+    def snapshot(self, ref):
+        self.source = super().snapshot(ref)
+        return self.source
+
+    @contextmanager
+    def stage_publication(self, files, *, info):
+        ref = Ref.parse(info["published_from"])
+        handle = self.source
+        assert ref == Ref(handle.session, handle.head)
+        assert not handle._closed
+        assert "/workspace/app/data.bin" in files
+        assert len(files) == (3 if info["name"] == "candidate" else 2)
+        excluded = (
+            "/workspace/app/private.txt"
+            if info["name"] == "candidate"
+            else "/workspace/app/review.txt"
+        )
+        assert excluded not in files.keys()
+        with pytest.raises(KeyError):
+            files[excluded]
+
+        # Link the selected immutable blobs from the exact source commit.
+        with self.data.lock:
+            history = (
+                self.data.trees[ref.commit]
+                if ref in self.data.versions.values()
+                else self.histories[ref.session]
+            )
+            state = history[ref.commit][1]
+            blobs = {path: state[handle.fs._encode_path(path)] for path in files.keys()}
+        with super().stage_publication(blobs, info=info) as commit:
+            yield commit
+            assert not handle._closed
+
+
+def test_promote_without_host_body_reads(monkeypatch):
+    def refuse_read(fs, path, *args, **kwargs):
+        pytest.fail(f"Host read a file body during publication: {path}")
+
+    data = PublishedData()
+    payload = b"x" * (16 * 1024 * 1024)
+    with Store(provider=Reusing(data)) as a, Store(provider=Reusing(data)) as b:
+        with a.open("author") as ws:
+            ws.files.write("app/index.html", "hello")
+            ws.files.write("app/data.bin", payload)
+            ws.files.write("app/private.txt", "secret")
+            ws.files.write("app/review.txt", "candidate only")
+            with monkeypatch.context() as patch:
+                patch.setattr(VirtualFS, "read", refuse_read)
+                candidate = a.publish(ws, "candidate", exclude="app/private.txt")
+            assert a.provider.source._closed
+        with b.publication("candidate").open() as frozen:
+            assert frozen.files.exists("app/review.txt")
+            assert not frozen.files.exists("app/private.txt")
+            with monkeypatch.context() as patch:
+                patch.setattr(VirtualFS, "read", refuse_read)
+                release = b.publish(frozen, "release", exclude="app/review.txt")
+            assert b.provider.source._closed
+            assert (
+                release.current_version.published_from == candidate.current_version.ref
+            )
+
+        a.delete("author")
+        b.unpublish("candidate", "v1")
+        a.clean(min_age=0)
+        assert not data.histories
+        assert set(data.trees) == {release.current_version.ref.commit}
+        with a.publication("release").open() as view:
+            assert view.files.read("app/index.html") == b"hello"
+            assert view.files.read("app/data.bin") == payload
+            assert not view.files.exists("app/private.txt")
+            assert not view.files.exists("app/review.txt")
+
+
+def test_lazy_value_lookup_and_failed_stage_close_the_source(monkeypatch):
+    data = PublishedData()
+    with Store(provider=Publishing(data)) as store, store.open("author") as ws:
+        ws.files.write("app/a", "one")
+        ws.files.write("app/b", "two")
+        reads = []
+        read = VirtualFS.read
+
+        def observe(fs, path, *args, **kwargs):
+            reads.append(path)
+            return read(fs, path, *args, **kwargs)
+
+        def interrupt(files, *, info):
+            assert not reads
+            assert files["/workspace/app/b"] == b"two"
+            assert reads == ["/workspace/app/b"]
+            raise InterruptedError
+
+        monkeypatch.setattr(VirtualFS, "read", observe)
+        monkeypatch.setattr(store.provider, "stage_publication", interrupt)
+        with pytest.raises(InterruptedError):
+            store.publish(ws, "web")
+        assert store.provider.snapshots[-1]._closed
+        assert store.publication("web") is None
 
 
 def test_selection_current_and_reader_lifetime():

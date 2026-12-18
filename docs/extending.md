@@ -130,8 +130,20 @@ def compare_publications(expected: bytes | None, updated: bytes,
                          *, versions: Mapping[str, Ref]) -> bool: ...
 ```
 
-Nontainer reads a committed snapshot and passes only selected files
-at absolute paths. Store a self-contained tree with its commit info.
+Nontainer holds the committed source snapshot open through the end of
+the staging context. `files` is a lazy, read-only mapping of selected
+absolute paths. Iterating keys, testing membership and checking its
+length fetch no file bodies. Looking up a selected key reads its bytes
+on demand. Unselected keys raise `KeyError`. Consume the mapping within
+the staging context.
+
+A provider can copy the bytes via `files.items()` or reuse immutable
+objects at `Ref.parse(info["published_from"])` for the paths in
+`files.keys()`. Use that exact commit even if the session advances.
+Retain only the selected files and their parent directories. The new
+tree must survive deletion of the source and collection of its history.
+
+Store a self-contained tree with its commit info.
 Yield its ID and protect the tree from collection until context exit.
 A staged tree is private. A failed or interrupted attempt must eventually
 release its hold. Plan for processes that die without running cleanup.
