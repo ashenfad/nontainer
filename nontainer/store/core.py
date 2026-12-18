@@ -36,6 +36,7 @@ from ..errors import NotSupportedError, WorkspaceError
 from ..protocol import (
     SESSION_ID_RE,
     SHORT_ID_RE,
+    StoreProvider,
     TagInfo,
     WorkspaceProvider,
     expand_commit,
@@ -92,6 +93,9 @@ class Store(_Publishing, _Changes):
             yours to close. The publication registry is kept in that
             backend too, so every process and host sharing it shares
             the registry.
+        provider: A caller-owned StoreProvider for opening sessions,
+            discovering heads and resolving frozen session snapshots.
+            Operations requiring a built-in layout remain unavailable.
         provider_factory: Bring your own substrate — a callable taking
             a session id and returning a
             :class:`~nontainer.protocol.WorkspaceProvider`. When given
@@ -127,6 +131,7 @@ class Store(_Publishing, _Changes):
         *,
         backend: Backend = "kvgit",
         kv: Any = None,
+        provider: StoreProvider | None = None,
         provider_factory: "Callable[[str], WorkspaceProvider] | None" = None,
         memory: bool = False,
         traces: "Mapping[str, TraceSource] | None" = None,
@@ -144,6 +149,17 @@ class Store(_Publishing, _Changes):
                     "read(body) method returning a TraceRun"
                 )
         self._traces: Mapping[str, TraceSource] = MappingProxyType(dict(traces or {}))
+        if provider is not None and (
+            path is not None
+            or kv is not None
+            or provider_factory is not None
+            or memory
+            or backend != "kvgit"
+        ):
+            raise ValueError(
+                "provider supplies its own storage. Omit path, kv, provider_factory, "
+                "memory=True and non-default backend."
+            )
         if memory:
             given = [
                 name
@@ -171,7 +187,7 @@ class Store(_Publishing, _Changes):
         self._memory_backend: Any = None
         self._path: Path | None = (
             None
-            if memory
+            if memory or provider is not None
             else Path(path).expanduser()
             if path
             else Path.home() / ".nontainer"
@@ -182,7 +198,8 @@ class Store(_Publishing, _Changes):
                 "default 'kvgit' backend (on disk, or PostgreSQL with kv=), "
                 "or 'agentfs'"
             )
-        self._backend = backend
+        self._backend = "custom" if provider is not None else backend
+        self._store_provider = provider
         self._provider_factory = provider_factory
         self._kv = kv
         # The one kvgit repository every session and verb of this store
@@ -216,9 +233,18 @@ class Store(_Publishing, _Changes):
     # ------------------------------------------------------------------
 
     @property
+    def provider(self) -> StoreProvider:
+        """Low-level session access for adapters. Close each returned handle.
+        A legacy provider_factory only supports Store.open()."""
+        if self._store_provider is not None:
+            return self._store_provider
+        self._require_own_layout("provider")
+        return _BuiltinStoreProvider(self)
+
+    @property
     def path(self) -> Path | None:
         """The store directory. Layout underneath is the backend's.
-        ``None`` for a memory store, which has none."""
+        ``None`` for a memory store or a supplied StoreProvider."""
         return self._path
 
     @property
@@ -258,6 +284,8 @@ class Store(_Publishing, _Changes):
         return self._kvgit_repo(create=True)
 
     def __repr__(self) -> str:
+        if self._store_provider is not None:
+            return f"Store(provider={self._store_provider!r})"
         if self._provider_factory is not None:
             return f"Store(provider_factory={self._provider_factory!r})"
         if self._memory:
@@ -286,9 +314,9 @@ class Store(_Publishing, _Changes):
     ) -> "Workspace":
         """Open (or create) a session's :class:`Workspace`.
 
-        On kvgit, create=False only opens an existing branch, including
-        when deletion races this open. By default a new id starts an empty
-        session; an existing id resumes
+        On kvgit and with a StoreProvider, create=False only opens an
+        existing session, including when deletion races this open. By
+        default a new id starts an empty session and an existing id resumes
         it. ``session`` is validated against ``SESSION_ID_RE`` unless
         this store was built with a ``provider_factory``, which brings
         its own naming rules.
@@ -341,6 +369,10 @@ class Store(_Publishing, _Changes):
         except LegacyLayoutError as e:
             provider.close()
             raise e.for_store(self) from None
+        except BaseException:
+            if self._store_provider is not None:
+                provider.close()
+            raise
         ws._store = self
         if profile is not None:
             ws.runtime.env.update(profile.variables)
@@ -417,6 +449,8 @@ class Store(_Publishing, _Changes):
         (a published snapshot, say), because from the store's side
         that is exactly what they are.
         """
+        if self._store_provider is not None:
+            return sorted(self._store_provider.heads())
         self._require_own_layout("sessions")
         base = self._path
         if self._backend == "kvgit":
@@ -437,6 +471,8 @@ class Store(_Publishing, _Changes):
         """Whether this session has state on the store. A session that
         was never opened, or one that was deleted, is absent — opening
         it would create it."""
+        if self._store_provider is not None:
+            return session in self._store_provider.heads()
         return session in set(self.sessions())
 
     def delete(self, sessions: str | Iterable[str], *, min_age: float = 3600) -> None:
@@ -746,7 +782,11 @@ class Store(_Publishing, _Changes):
         long as the tag names it. The tag's own ref is the spelling to
         keep.
 
-        HOW LONG A REF READS. Heads only move forward (a checkout
+        A custom StoreProvider handles session refs and determines how
+        long a snapshot survives session deletion. Store tags and
+        publication refs require the built-in layout.
+
+        HOW LONG A KVGIT REF READS. Heads only move forward (a checkout
         appends a restoring commit), so a commit on a session's line
         resolves for as long as that session exists. Deleting it ends
         that: ``resolve`` raises ``WorkspaceError`` (no such session),
@@ -785,9 +825,31 @@ class Store(_Publishing, _Changes):
         objects a handler calls, so an embedder that runs code against
         a resolved state supplies them here.
         """
-        self._require_own_layout("resolve")
+        if self._store_provider is None:
+            self._require_own_layout("resolve")
         _check_frozen_settings("Store.resolve()", settings)
         parsed = Ref.parse(ref)
+        if self._store_provider is not None:
+            if parsed.tag is not None or self._is_publication_branch(parsed.session):
+                raise NotSupportedError("StoreProvider snapshots require a session ref")
+            validate_session_id(parsed.session)
+            if not parsed.commit:
+                raise ValueError("A session ref needs a commit")
+            handle = self.provider.snapshot(parsed)
+            try:
+                if not handle.frozen or handle.session != parsed.session:
+                    raise WorkspaceError(f"Expected a frozen snapshot of {parsed}")
+                if handle.head != parsed.commit and not (
+                    SHORT_ID_RE.fullmatch(parsed.commit)
+                    and handle.head.startswith(parsed.commit)
+                ):
+                    raise WorkspaceError(
+                        f"Expected a snapshot of {parsed}, got {handle.head!r}"
+                    )
+                return self._frozen_workspace(handle, root=root, **settings)
+            except BaseException:
+                handle.close()
+                raise
         if self._backend != "kvgit":
             raise NotSupportedError(
                 f"The {self._backend!r} backend is not versioned, so it has no "
@@ -1093,6 +1155,10 @@ class Store(_Publishing, _Changes):
         """Refuse a store-level verb when a ``provider_factory`` owns
         session resolution. The factory decides where state lives, so
         this store cannot list, delete or sweep it."""
+        if self._store_provider is not None:
+            raise NotSupportedError(
+                f"{op}() is unavailable with a custom StoreProvider"
+            )
         if self._provider_factory is not None:
             raise NotSupportedError(
                 f"{op}() needs the store's own layout, but this Store was "
@@ -1269,6 +1335,9 @@ class Store(_Publishing, _Changes):
     ) -> WorkspaceProvider:
         """The provider for one session — the resolution
         :func:`nontainer.workspace` used to do inline."""
+        if self._store_provider is not None:
+            validate_session_id(session)
+            return self._store_provider.open(session, create=create)
         if not create:
             self._require_own_layout("open(create=False)")
             self._require_kvgit("open(create=False)")
@@ -1364,6 +1433,8 @@ class Store(_Publishing, _Changes):
         makes no branch by being read, so every admin read goes through
         here as well as every session.
         """
+        if self._store_provider is not None:
+            raise NotSupportedError("A custom StoreProvider has no kvgit repository")
         if self._kvgit is not None:
             return self._kvgit
         with self._kvgit_lock:
@@ -1396,6 +1467,8 @@ class Store(_Publishing, _Changes):
         yield self._kvgit_repo(create=create)
 
     def _branches(self) -> list[str]:
+        if self._store_provider is not None:
+            return list(self._store_provider.heads())
         with self._repo() as repo:
             return [] if repo is None else list(repo.branches)
 
@@ -1588,18 +1661,22 @@ class Store(_Publishing, _Changes):
         )
 
     def _provider_at_commit(self, session: str, commit: str) -> WorkspaceProvider:
+        self._require_branch(session, f"read at {session}@{commit}")
+        repo = self._kvgit_repo(create=True)
+        commit = self._commit_on(session, commit)
+        return self._frozen_commit(repo, session, commit)
+
+    @staticmethod
+    def _frozen_commit(repo: Any, session: str, commit: str) -> WorkspaceProvider:
         from kvgit import UnknownCommitError
 
         from ..errors import CommitNotFoundError
         from ..providers.kvgit import KvgitProvider
 
-        self._require_branch(session, f"read at {session}@{commit}")
-        repo = self._kvgit_repo(create=True)
-        commit = self._commit_on(session, commit)
         try:
             snapshot = repo.snapshot(commit=commit)
         except UnknownCommitError:
-            raise CommitNotFoundError(self._no_commit_on(session, commit)) from None
+            raise CommitNotFoundError(Store._no_commit_on(session, commit)) from None
         return KvgitProvider(
             repo,
             snapshot,
@@ -1609,7 +1686,7 @@ class Store(_Publishing, _Changes):
             owns_repo=False,
         )
 
-    def _commit_on(self, session: str, commit: str) -> str:
+    def _commit_on(self, session: str, commit: str, *, legacy_tags: bool = True) -> str:
         """``commit`` spelled whole, and on ``session``'s own line of
         history — or :class:`~nontainer.errors.CommitNotFoundError`.
 
@@ -1624,7 +1701,7 @@ class Store(_Publishing, _Changes):
         commit merged in from another session is that session's, and
         its ref names that session.
 
-        One spelling is read off the line: a whole commit id that a
+        With legacy_tags, one spelling is read off the line: a commit ID a
         store tag names. A store tag's snapshot used to quote
         ``<the branch it borrowed>@<commit>`` as its ref, and publish
         recorded that as a version's ``published_from``, so refs of
@@ -1651,7 +1728,7 @@ class Store(_Publishing, _Changes):
             repo.get_commit(whole)
         except UnknownCommitError:
             raise CommitNotFoundError(self._no_commit_on(session, commit)) from None
-        if whole in set(self.tags.list().values()):
+        if legacy_tags and whole in set(self.tags.list().values()):
             return whole  # the spelling a store tag's snapshot quoted
         raise CommitNotFoundError(not_on_session(session, commit))
 
@@ -1744,11 +1821,60 @@ class Store(_Publishing, _Changes):
         )
 
 
+class _BuiltinStoreProvider:
+    """Expose the same three session operations over the built-in layouts."""
+
+    def __init__(self, store: Store) -> None:
+        self._store = store
+
+    def open(self, session: str, *, create: bool = True) -> WorkspaceProvider:
+        return self._store._session_provider(session, create=create)
+
+    def heads(self) -> Mapping[str, str | None]:
+        store = self._store
+        if store.backend != "kvgit":
+            return dict.fromkeys(store.sessions())
+        repo = store._kvgit_repo()
+        if repo is None:
+            return {}
+        return {
+            name: head
+            for name in repo.branches
+            if store._is_session_name(name)
+            and (head := repo.branches.get(name)) is not None
+        }
+
+    def snapshot(self, ref: Ref) -> WorkspaceProvider:
+        from kvgit import UnknownBranchError
+
+        from ..errors import CommitNotFoundError
+
+        store = self._store
+        store._require_kvgit("snapshot")
+        validate_session_id(ref.session)
+        repo = store._kvgit_repo()
+        head = None if repo is None else repo.branches.get(ref.session)
+        if head is None:
+            raise CommitNotFoundError(f"No such session: {ref.session!r}")
+        # The usual listing read is still at the tip. Only a moved head
+        # or a historical ref needs to walk the session's history.
+        try:
+            commit = (
+                head
+                if head == ref.commit
+                else store._commit_on(ref.session, ref.commit, legacy_tags=False)
+            )
+        except UnknownBranchError:
+            raise CommitNotFoundError(str(ref)) from None
+        return store._frozen_commit(repo, ref.session, commit)
+
+
 def store(
     path: str | Path | None = None,
     *,
     backend: Backend = "kvgit",
     kv: Any = None,
+    provider: StoreProvider | None = None,
     provider_factory: "Callable[[str], WorkspaceProvider] | None" = None,
     memory: bool = False,
     traces: "Mapping[str, TraceSource] | None" = None,
@@ -1759,6 +1885,7 @@ def store(
         path,
         backend=backend,
         kv=kv,
+        provider=provider,
         provider_factory=provider_factory,
         memory=memory,
         traces=traces,

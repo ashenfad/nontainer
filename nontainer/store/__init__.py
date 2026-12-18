@@ -6,6 +6,7 @@ naming a frozen state, and :mod:`.layout` where a store keeps things.
 Everything is importable from here.
 """
 
+from .. import protocol
 from . import changes, publications, refs
 from .changes import CacheChange, FileChange, StateChanges
 from .core import Store, store
@@ -26,6 +27,7 @@ from .refs import Ref, StoreTags
 # would cycle. Bound here, once everything is loaded, so that
 # typing.get_type_hints resolves them.
 changes.Store = publications.Store = refs.Store = Store
+protocol.Ref = Ref  # StoreProvider.snapshot names Ref across the same cycle
 
 __all__ = [
     "KV_ENV",

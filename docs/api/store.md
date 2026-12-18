@@ -13,13 +13,14 @@ Store(
     *,
     backend: "kvgit" | "agentfs" = "kvgit",
     kv: KVStore | str | None = None,      # kvgit: where its data lives (below)
+    provider: StoreProvider | None = None,
     provider_factory: Callable[[str], WorkspaceProvider] | None = None,
     memory: bool = False,                 # everything in this process (below)
     traces: Mapping[str, TraceSource] | None = None,   # by harness name (below)
 )
 nontainer.store(...)                      # the same, as sugar
 
-store.open(session, *, python=, mounts=, commands=, cache=, autocommit=,
+store.open(session, *, create=True, python=, mounts=, commands=, cache=, autocommit=,
            max_observation=, executor_factory=, root=, ignore=, profile=) -> Workspace
 store.sessions() -> list[str]             # session ids on the store
 store.exists(session) -> bool
@@ -39,9 +40,10 @@ store.clean(*, min_age=3600) -> int       # sweep unreachable commits
 store.migrate_layout(sessions=None, *, dry_run=False)
     -> dict[str, LayoutMigration]         # pre-monkeyfs-0.1.10 heads
 store.tags -> StoreTags                   # store-scoped tags (below)
+store.provider -> StoreProvider           # low-level access for adapters
 store.repo -> kvgit.Repo                  # kvgit: the repository (power tool)
-store.path -> Path | None                 # None for a memory store
-store.backend -> str                      # "kvgit" or "agentfs"
+store.path -> Path | None                 # None for a memory or custom store
+store.backend -> str                      # "kvgit", "agentfs" or "custom"
 store.memory -> bool
 store.traces -> Mapping[str, TraceSource] # read-only
 store.close() -> None                     # also a context manager
@@ -101,9 +103,22 @@ repository — one connection pool, not one per call; `store.repo` is
 that repository. The publication registry is kept in that backend
 too, so every process and host pointed at it reads and writes one
 registry.
-`provider_factory` replaces all of that for `open` (bring your own
-substrate); the store-level verbs then refuse, because the layout is
-the factory's and guessing it would be worse than saying so.
+
+**Custom storage.** Pass `Store(provider=...)` a
+[`StoreProvider`](../extending.md#storeprovider) to use `open`,
+`sessions`, `exists` and `resolve` on its sessions. With `create=False`,
+a missing session raises `WorkspaceError` and leaves storage untouched.
+The provider owns its storage and the caller manages its lifetime.
+Omit `path`, `kv`, `memory=True`, `provider_factory` and any non-default
+backend. This store ignores `NONTAINER_KV`. Operations requiring a
+built-in layout, including `repo`, `tags`, `scratch`, `delete` and `clean`,
+raise `NotSupportedError`.
+
+For low-level access, `store.provider` returns the supplied object or the
+built-in backend's implementation. Close the handles its `open` and
+`snapshot` methods return. The older `provider_factory` callable still
+supports only live opens and raises `NotSupportedError` for
+`store.provider`, `open(create=False)` and session discovery.
 
 `sessions()` lists session ids only: kvgit's `refs/tags/` tag refs,
 the `@` store namespace (where the publication branches and the store's
