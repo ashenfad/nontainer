@@ -59,6 +59,35 @@ Agno adapter borrows snapshot handles directly and closes them after
 reading. See [the in-memory example](../tests/dict_provider.py)
 and [its contract tests](../tests/test_store_provider.py).
 
+### Optional lifecycle operations
+
+Implement these hooks on the same object. The three required methods
+stay unchanged. Unsupported operations raise `NotSupportedError`.
+
+```python
+def scratch(ref: Ref, name: str) -> WorkspaceProvider: ...
+def delete(session: str, *, expect_generation: str | None,
+           expect_head: str | None, min_age: float) -> bool: ...
+def clean(*, min_age: float) -> int: ...
+def tags() -> Mapping[str, TagInfo]: ...
+def tag(ref: Ref, name: str, *, info: dict | None) -> str: ...
+def delete_tag(name: str) -> None: ...
+```
+
+Scratch requires delete. Atomically create a new live session at the
+exact ref and return its handle with a nonempty string `generation`.
+Every live open of that session reports the same token across commits.
+Always issue a fresh token on recreation. Delete checks both supplied
+guards in the removal transaction and returns whether it removed the
+session. Failed scratch setup uses both guards. Keep any active snapshot
+readable through collection until close.
+
+Tag creation must verify the source and claim an unused immutable name
+atomically. Return its commit ID. Keep the state reachable after session
+deletion and implement `snapshot(Ref.at_tag(name, commit))` even with zero
+sessions. Check the tag still names that commit at open. See
+[the test provider](../tests/provider_backend.py).
+
 ## `WorkspaceProvider` — the substrate
 
 One provider instance is one session's world. Session resolution

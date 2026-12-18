@@ -110,9 +110,15 @@ registry.
 a missing session raises `WorkspaceError` and leaves storage untouched.
 The provider owns its storage and the caller manages its lifetime.
 Omit `path`, `kv`, `memory=True`, `provider_factory` and any non-default
-backend. This store ignores `NONTAINER_KV`. Operations requiring a
-built-in layout, including `repo`, `tags`, `scratch`, `delete` and `clean`,
-raise `NotSupportedError`.
+backend. This store ignores `NONTAINER_KV`. Optional operations such as
+`tags`, `scratch`, `delete` and `clean` raise `NotSupportedError` unless
+the provider implements them. There is no fallback repository.
+
+For conditional cleanup, save `generation = ws.generation` before closing
+the handle, then call `store.delete(name, expect_generation=generation)`.
+Optionally supply `expect_head` too. The operation returns a boolean for
+one session. A mismatch or missing session leaves storage untouched.
+Backends without generation support, including kvgit, refuse this guard.
 
 For low-level access, `store.provider` returns the supplied object or the
 built-in backend's implementation. Close the handles its `open` and

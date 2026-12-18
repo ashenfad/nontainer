@@ -116,8 +116,7 @@ class StoreTags:
     Session-scoped tags are reached by name alone and take no such
     rule.
 
-    Reached as ``store.tags``; kvgit only, since it is the one backend
-    with tags.
+    Reached as ``store.tags`` on kvgit and providers with store tags.
     """
 
     def __init__(self, store: "Store") -> None:
@@ -167,6 +166,23 @@ class StoreTags:
                 "a workspace records that workspace's ignore patterns there, "
                 "and store.tags.at opens with what it holds"
             )
+        if self._store._store_provider is not None:
+            add = self._store._extension("tag")
+            if not isinstance(name, str) or not name or "@" in name or ":" in name:
+                raise ValueError("Store tags need a nonempty name without @ or :")
+            if isinstance(source, Workspace):
+                self._require_own(source)
+                with source.lock:
+                    source._check_open()
+                    source._check_writable("tag")
+                    if self.info(name) is not None:
+                        raise WorkspaceError(f"Tag already exists: {name!r}")
+                    if source.ignore:
+                        info = {**(info or {}), _IGNORE_INFO_KEY: list(source.ignore)}
+                    if source.uncommitted:
+                        source.commit({"tool": "tag", "name": name})
+                    return add(source.ref, name, info=info)
+            return add(self._store._exact_ref(source, "tagging"), name, info=info)
         if isinstance(source, Workspace):
             self._require_own(source)
             if source.ignore:
@@ -191,6 +207,8 @@ class StoreTags:
 
     def list(self) -> dict[str, str]:
         """Tag name → commit id, for every store-scoped tag."""
+        if self._store._store_provider is not None:
+            return {name: tag.id for name, tag in self.list_info().items()}
         prefix = self._store._store_tag_prefix()
         return {
             stored[len(prefix) :]: commit
@@ -207,6 +225,8 @@ class StoreTags:
         the commit ids are wanted — it reads the tag table and nothing
         per tag.
         """
+        if self._store._store_provider is not None:
+            return dict(self._store._extension("tags")())
         return self._store._raw_tag_infos()
 
     def info(self, name: str) -> TagInfo | None:
@@ -218,12 +238,17 @@ class StoreTags:
         would create that branch. Describing several tags at once goes
         through :meth:`list_info`, which pays that open once.
         """
+        if self._store._store_provider is not None:
+            return self.list_info().get(name)
         return self._store._raw_tag_info(name)
 
     def delete(self, name: str) -> None:
         """Drop a store-scoped tag, then sweep commits nothing else
         reaches. What it named survives only while something else
         still reaches it — a branch, or another tag."""
+        if self._store._store_provider is not None:
+            self._store._extension("delete_tag")(name)
+            return
         self._store._delete_store_tag(name)
 
     def at(self, name: str, **settings: Any) -> "Workspace":
@@ -264,6 +289,11 @@ class StoreTags:
         for the commit that must outlive its session.
         """
         _check_frozen_settings("StoreTags.at()", settings)
+        if self._store._store_provider is not None:
+            tag = self.info(name)
+            if tag is None:
+                raise WorkspaceError(f"No such store tag: {name!r}")
+            return self._store.resolve(Ref.at_tag(name, tag.id), **settings)
         return self._store._frozen_workspace(
             self._store._provider_at_store_tag(name),
             store_tag=name,

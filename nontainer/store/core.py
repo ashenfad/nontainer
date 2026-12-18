@@ -475,8 +475,20 @@ class Store(_Publishing, _Changes):
             return session in self._store_provider.heads()
         return session in set(self.sessions())
 
-    def delete(self, sessions: str | Iterable[str], *, min_age: float = 3600) -> None:
+    def delete(
+        self,
+        sessions: str | Iterable[str],
+        *,
+        min_age: float = 3600,
+        expect_generation: str | None = None,
+        expect_head: str | None = None,
+    ) -> bool | None:
         """Delete one or more sessions' entire stored state.
+
+        Custom providers may support a single conditional deletion.
+        Both supplied guards must match atomically. Returns True on
+        removal and False on mismatch or absence. Ordinary deletion
+        returns None. Unsupported guards raise NotSupportedError.
 
         The teardown counterpart to :meth:`open`, resolving the same
         per-backend layout:
@@ -519,9 +531,26 @@ class Store(_Publishing, _Changes):
         anything a caller keeps *beside* the workspace store (an app's
         own db files, transcripts) — that bookkeeping is the caller's.
         """
-        self._require_own_layout("delete")
+        guarded = expect_generation is not None or expect_head is not None
+        if guarded and not isinstance(sessions, str):
+            raise ValueError("Conditional deletion requires one session name")
+        if guarded and self._store_provider is None:
+            raise NotSupportedError("This backend cannot condition session teardown")
         names = {sessions} if isinstance(sessions, str) else set(sessions)
         self._require_session_names(names)
+        if self._store_provider is not None:
+            remove = self._extension("delete")
+            for name in names:
+                removed = remove(
+                    name,
+                    expect_generation=expect_generation,
+                    expect_head=expect_head,
+                    min_age=min_age,
+                )
+                if guarded:
+                    return removed
+            return None
+        self._require_own_layout("delete")
         if self._backend == "kvgit":
             from ..providers.kvgit import KvgitProvider
 
@@ -643,6 +672,8 @@ class Store(_Publishing, _Changes):
         swept out from under. Backends that store a session as a whole
         file have nothing to sweep and return 0.
         """
+        if self._store_provider is not None:
+            return self._extension("clean")(min_age=min_age)
         self._require_own_layout("clean")
         if self._backend != "kvgit":
             return 0
@@ -782,9 +813,7 @@ class Store(_Publishing, _Changes):
         long as the tag names it. The tag's own ref is the spelling to
         keep.
 
-        A custom StoreProvider handles session refs and determines how
-        long a snapshot survives session deletion. Store tags and
-        publication refs require the built-in layout.
+        Custom stores can support durable tag refs as well as session refs.
 
         HOW LONG A KVGIT REF READS. Heads only move forward (a checkout
         appends a restoring commit), so a commit on a session's line
@@ -830,23 +859,15 @@ class Store(_Publishing, _Changes):
         _check_frozen_settings("Store.resolve()", settings)
         parsed = Ref.parse(ref)
         if self._store_provider is not None:
-            if parsed.tag is not None or self._is_publication_branch(parsed.session):
-                raise NotSupportedError("StoreProvider snapshots require a session ref")
-            validate_session_id(parsed.session)
-            if not parsed.commit:
-                raise ValueError("A session ref needs a commit")
-            handle = self.provider.snapshot(parsed)
+            handle, ignore = self._custom_snapshot(parsed)
             try:
-                if not handle.frozen or handle.session != parsed.session:
-                    raise WorkspaceError(f"Expected a frozen snapshot of {parsed}")
-                if handle.head != parsed.commit and not (
-                    SHORT_ID_RE.fullmatch(parsed.commit)
-                    and handle.head.startswith(parsed.commit)
-                ):
-                    raise WorkspaceError(
-                        f"Expected a snapshot of {parsed}, got {handle.head!r}"
-                    )
-                return self._frozen_workspace(handle, root=root, **settings)
+                return self._frozen_workspace(
+                    handle,
+                    root=root,
+                    store_tag=parsed.tag,
+                    recorded_ignore=ignore,
+                    **settings,
+                )
             except BaseException:
                 handle.close()
                 raise
@@ -949,8 +970,12 @@ class Store(_Publishing, _Changes):
         from ..errors import CommitNotFoundError
         from ..workspace import _profile_fields
 
-        self._require_own_layout("scratch")
-        if self._backend != "kvgit":
+        if self._store_provider is not None:
+            create_scratch = self._extension("scratch")
+            remove = self._extension("delete")
+        else:
+            self._require_own_layout("scratch")
+        if self._store_provider is None and self._backend != "kvgit":
             raise NotSupportedError(
                 f"The {self._backend!r} backend is not versioned, so it has no "
                 "commits to create a session at. Use the kvgit backend."
@@ -960,7 +985,7 @@ class Store(_Publishing, _Changes):
             raise ValueError(f"{name!r} is reserved by the store, not a session id")
         # A profile passed with one of its own fields is refused before
         # the session exists, as Store.fork refuses it.
-        _profile_fields(
+        fields = _profile_fields(
             settings.get("profile"),
             **{
                 field: settings.get(field)
@@ -976,6 +1001,52 @@ class Store(_Publishing, _Changes):
         )
         parsed = self._exact_ref(ref, f"creating {name!r} at")
         commit = parsed.commit
+        if self._store_provider is not None:
+            from inspect import signature
+
+            from ..workspace import Workspace
+
+            signature(self.open).bind(name, **settings)
+            handle = create_scratch(parsed, name)
+            generation = None
+            try:
+                if handle.session == name:
+                    generation = getattr(handle, "generation", None)
+                if (
+                    not generation
+                    or handle.session != name
+                    or handle.frozen
+                    or handle.head != commit
+                ):
+                    raise WorkspaceError(
+                        "Scratch requires a fresh live generation at the exact ref"
+                    )
+                if not handle.fs.isdir(fields["root"]):
+                    raise ValueError(
+                        f"Scratch has no tree under root {fields['root']!r}"
+                    )
+                options = {
+                    k: v
+                    for k, v in settings.items()
+                    if k not in fields and k not in ("profile", "create")
+                }
+                ws = Workspace(handle, **fields, **options)
+            except BaseException:
+                try:
+                    handle.close()
+                finally:
+                    if generation:
+                        remove(
+                            name,
+                            expect_generation=generation,
+                            expect_head=commit,
+                            min_age=3600,
+                        )
+                raise
+            ws._store = self
+            if settings.get("profile") is not None:
+                ws.runtime.env.update(settings["profile"].variables)
+            return ws
         repo = self._kvgit_repo(create=True)
         try:
             repo.branches.create(name, at=commit)
@@ -1035,6 +1106,9 @@ class Store(_Publishing, _Changes):
     @property
     def tags(self) -> StoreTags:
         """Store-scoped tags — see :class:`StoreTags`."""
+        if self._store_provider is not None:
+            self._extension("tags")
+            return StoreTags(self)
         self._require_own_layout("tags")
         if self._backend != "kvgit":
             raise NotSupportedError(
@@ -1151,6 +1225,13 @@ class Store(_Publishing, _Changes):
             "the store nothing."
         )
 
+    def _extension(self, name: str) -> Callable[..., Any]:
+        """An optional store operation. Never guess a backing layout."""
+        method = getattr(self._store_provider, name, None)
+        if not callable(method):
+            raise NotSupportedError(f"This StoreProvider does not support {name}()")
+        return method
+
     def _require_own_layout(self, op: str) -> None:
         """Refuse a store-level verb when a ``provider_factory`` owns
         session resolution. The factory decides where state lives, so
@@ -1229,6 +1310,39 @@ class Store(_Publishing, _Changes):
             self._require_registered(whole)
             raise
 
+    def _custom_snapshot(
+        self, ref: Ref
+    ) -> tuple[WorkspaceProvider, tuple[str, ...] | None]:
+        """Validate a session or durable tag before handing out its snapshot."""
+        ignore = None
+        if ref.tag is not None:
+            tag = self.tags.info(ref.tag)
+            if tag is None or tag.id != ref.commit:
+                raise WorkspaceError(f"Store tag no longer names {ref}")
+            ignore = _recorded_ignore(tag.info)
+        elif self._is_publication_branch(ref.session):
+            raise NotSupportedError("This StoreProvider has no publications")
+        else:
+            validate_session_id(ref.session)
+        if not ref.commit:
+            raise ValueError("A snapshot needs a commit")
+        handle = self.provider.snapshot(ref)
+        try:
+            if not handle.frozen or (ref.tag is None and handle.session != ref.session):
+                raise WorkspaceError(f"Expected a frozen snapshot of {ref}")
+            if handle.head != ref.commit and not (
+                ref.tag is None
+                and SHORT_ID_RE.fullmatch(ref.commit)
+                and handle.head.startswith(ref.commit)
+            ):
+                raise WorkspaceError(
+                    f"Expected a snapshot of {ref}, got {handle.head!r}"
+                )
+            return handle, ignore
+        except BaseException:
+            handle.close()
+            raise
+
     def _exact_ref(self, ref: "str | Ref", doing: str) -> Ref:
         """The exact state a ref names, validated as :meth:`resolve`
         validates one, with its commit spelled whole: a store tag's ref
@@ -1238,6 +1352,12 @@ class Store(_Publishing, _Changes):
         from kvgit import KvgitError
 
         parsed = Ref.parse(ref)
+        if self._store_provider is not None:
+            handle, _ = self._custom_snapshot(parsed)
+            try:
+                return Ref(parsed.session, handle.head)
+            finally:
+                handle.close()
         if parsed.tag is not None:
             self._require_tag_at(parsed.tag, parsed)
             return parsed
