@@ -1611,6 +1611,17 @@ class Workspace:
         # not evidence that the word was never a commit id.
         if self._provider.caps.versioned and not HASH_RE.fullmatch(whole):
             raise CommitNotFoundError(self._not_a_ref(session, commit))
+        caps = self._provider.caps
+        if caps.land and not (caps.inspect or caps.merge):
+            # Older land-only providers can prove a tip directly. Historical
+            # refs need either the store snapshot or a walk of this session.
+            if self._provider.branch_head(session) != whole:
+                if self._store is not None and self._store._store_provider is not None:
+                    return self._store._exact_ref(Ref(session, whole), "reading").commit
+                if session != self.session or not any(
+                    row.id == whole for row in self._provider.history()
+                ):
+                    raise CommitNotFoundError(not_on_session(session, commit))
         if self._elsewhere(whole, session):
             raise CommitNotFoundError(not_on_session(session, commit))
         return whole
@@ -1630,12 +1641,14 @@ class Workspace:
         A commit the store does not hold at all is not elsewhere: the
         read that follows refuses it in its own words. Neither is a
         word that is not a commit id, nor anything on a provider that
-        keeps no commit records (no ``caps.merge``) to check against.
+        keeps no commit records to check against.
         """
         from ..agentgit import HASH_RE
 
         caps = self._provider.caps
-        if not (caps.versioned and caps.merge) or not HASH_RE.fullmatch(commit):
+        if not (
+            caps.versioned and (caps.merge or caps.inspect)
+        ) or not HASH_RE.fullmatch(commit):
             return False
         if self._provider.commit_at(commit, session=session) is not None:
             return False
@@ -1657,6 +1670,9 @@ class Workspace:
             return
         store = getattr(self, "_store", None)
         if store is None:
+            return
+        if not to_open and store._provider_factory is not None:
+            self._provider.branch_head(name)
             return
         held = set(store.sessions()) if to_open else set(store._branches())
         if name in held:

@@ -198,7 +198,7 @@ class Capabilities:
     """This branch can merge another branch's HEAD (CAS + key-level
     three-way merge with conflict markers). The same engine is what
     applies one commit's change to this tree (``apply``), so the flag
-    gates both verbs and the ``commit_at`` lookup that names the
+    implies both verbs and the ``commit_at`` lookup that names the
     commits an apply resolves between."""
 
     sql_audit: bool = False
@@ -232,8 +232,11 @@ class Capabilities:
     """``land`` applies the change between two commits of any session
     here as one framework commit: files and cache, with the
     session's own bookkeeping left as it is (see ``Workspace.land``).
-    When False, ``land`` raises ``NotSupportedError``. Appended last,
-    as ``index`` was."""
+    When False, ``land`` raises ``NotSupportedError``."""
+
+    inspect: bool = False
+    """Exact commit_at lookup, including session membership, independent
+    of three-way merge. Existing merge providers already supply it."""
 
 
 @dataclass(frozen=True)
@@ -784,7 +787,7 @@ class WorkspaceProvider(Protocol):
     def commit_at(
         self, commit: str, *, session: str | None = None
     ) -> CommitInfo | None:
-        """One commit's record by id (requires ``caps.merge``);
+        """One commit's record by id (requires caps.inspect or caps.merge);
         ``None`` when there is no such commit to read.
 
         ``history()`` walks one session's branch. This answers for any

@@ -1856,9 +1856,9 @@ class Store(_Publishing, _Changes):
         """:meth:`_commit_on`'s rule, asked through a provider open on
         the ref's session — for a store whose sessions may come from a
         ``provider_factory``. A provider with no commit records to read
-        (no ``caps.merge``) has no line to check against, and the read
+        has no line to check against, and the read
         that follows judges the commit."""
-        if not provider.caps.merge:
+        if not (provider.caps.merge or provider.caps.inspect):
             return
         if provider.commit_at(ref.commit, session=ref.session) is not None:
             return

@@ -136,8 +136,11 @@ class _Changes:
         from ..migrate import legacy_keys
         from ..providers.kvgit import _row, bookkeeping_kind, state_kind
 
-        self._require_own_layout("changes")
-        if self._backend != "kvgit":
+        if self._store_provider is not None:
+            describe = self._extension("changes")
+        else:
+            self._require_own_layout("changes")
+        if self._store_provider is None and self._backend != "kvgit":
             raise NotSupportedError(
                 f"The {self._backend!r} backend is not versioned, so it has no "
                 "commits to compare. Use the kvgit backend."
@@ -147,6 +150,21 @@ class _Changes:
                 raise ValueError(f"{name} must be a whole number of 0 or more")
         base_ref = self._exact_ref(base, "describing changes from")
         theirs_ref = self._exact_ref(theirs, "describing changes to")
+        if self._store_provider is not None:
+            result = describe(
+                base_ref, theirs_ref, max_entries=max_entries, max_bytes=max_bytes
+            )
+            if (result.base, result.theirs) != (base_ref, theirs_ref):
+                raise WorkspaceError("Change description names different commits")
+            if (max_entries is not None and result.entries > max_entries) or (
+                max_bytes is not None and result.stored_bytes > max_bytes
+            ):
+                raise ChangesTooLarge(
+                    "Provider returned an over-budget change",
+                    entries=result.entries,
+                    stored_bytes=result.stored_bytes,
+                )
+            return result
         repo = self._kvgit_repo(create=True)
         sides = {
             which: repo.snapshot(commit=ref.commit)

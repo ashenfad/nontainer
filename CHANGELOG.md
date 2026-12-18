@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- Allow exact commit inspection independently of merge and delegate bounded `Store.changes` to custom stores.
+
 - Custom stores can offer scratch sessions, guarded deletion, collection and durable tags (#524).
 
 - Supply a `StoreProvider` with `Store(provider=...)` to open and list
