@@ -40,6 +40,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Literal, overload
 
 from .protocol import DrainResult, ExecutionContext, StagedDiff, ViewSpec, keep_names
+from .virtual_process import terminal_env
 from .workspace import (
     Mount,
     PythonConfig,
@@ -569,8 +570,6 @@ class Runtime:
         # sandbox's own module name would skip every `if __name__ ==
         # "__main__": main()` guard, and the script would exit 0 having
         # done nothing.
-        from .virtual_process import terminal_env
-
         token = terminal_env.set((self._ws, ctx.env))
         try:
             result = self.exec_python(

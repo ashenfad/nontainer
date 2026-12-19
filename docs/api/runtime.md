@@ -402,7 +402,7 @@ Writing an executor of your own is
 class PythonConfig:
     modules: Sequence[ModuleType | ModuleGrant | Sequence[...]] = ()
     stdlib: bool = True                     # curated safe-stdlib set
-    subprocess_commands: tuple[str, ...] = ()  # selected workspace commands
+    subprocess: bool = False                # workspace terminal from Python
     host_objects: Mapping[str, Any | HostObject] = {}   # read-only once built
     network: bool = False
     isolation: "none" | "process" | "kernel" = "none"
@@ -449,7 +449,7 @@ class PythonConfig:
   for cleanup and flush a named file before reopening it by name.
   `stdlib=False` gives a bare cell.
 - [Workspace subprocesses](#workspace-subprocesses) let ordinary scripts
-  invoke specific terminal commands and read workspace environment variables.
+  invoke terminal commands and read workspace environment variables.
 - `pickle` is intentionally excluded: deserialization executes
   attacker-selected reducers outside the sandbox's normal call gating,
   and serialization can invoke object reduction hooks. Trusted
@@ -731,9 +731,13 @@ class PythonConfig:
 
 ### Workspace subprocesses
 
-Set `PythonConfig(subprocess_commands=("ws-curl", "ws-env"))` to let
-ordinary `run_python` and terminal Python scripts call those commands.
-Register the commands as usual. For example, enable apps with a
+Set `PythonConfig(subprocess=True)` to let ordinary `run_python` and
+terminal Python scripts run Termish builtins and the workspace's registered
+commands. This includes commands the embedder adds later through
+`ws.runtime.register_command`. Inside a script, use
+`subprocess.check_output(["help"], text=True)` to discover commands.
+
+For example, enable apps with a
 [test environment](../apps.md) called `test`. A script can then check
 the same preview records that the browser and `ws-pytest` see.
 
@@ -752,19 +756,29 @@ assert status == "200", response.stderr
 lessons = json.loads(body)
 ```
 
-**Granting `ws-curl` permits live requests.** Pass `--env test` on each
+**Commands retain their normal effects.** When apps are enabled,
+`ws-curl` can make live requests. Pass `--env test` on each
 preview request. `ws-env reset test` clears the test data without
 changing the default for later requests.
 
-The grant defaults to empty. Use `LocalExecutor` with the standard Python
+The option defaults to `False`. Use `LocalExecutor` with the standard Python
 policy. Frozen snapshots, app handlers and other restricted views do not
 receive the injected module or the environment. Dud uses its own shell
-and refuses this option. The supported command names are
+and refuses this option.
 
-- `echo`, `printf`, `cat`, `grep`, `wc`, `sort`, `head`, `tail`, `tee`, `jq`,
-  `pwd`, `ls`, `true`, `false`, and `ws-curl`
-- `ws-env` (reset), `ws-git` (ls and ls-tree), `ws-service` (ls) and
-  `ws-lib` (outdated). Grant the command name alone.
+Commands share workspace files. A child command's `cd` lasts for that
+command only. Two constraints apply even through `command`, `find -exec`
+and `xargs`.
+
+- The active Python worker cannot run a second script. The `python` and
+  `python3` bridges are absent. Commands such as `ws-pytest` and `ws-curl`
+  can still use their separate execution views.
+- The outer call owns the commit. For example, `ws-git add`, `status` and
+  `diff` work. Run `ws-git commit`, merges, history restores and stash
+  push or pop directly in the terminal. An embedder command can write
+  files with `ws.files.write`. Those writes join the outer call. Avoid
+  calling `ws.commit()`, `ws.terminal()` or `ws.run_python()` on the
+  active workspace.
 
 `subprocess.run` and `check_output` take a list or tuple of literal
 strings. Termish runs one command in the current workspace directory.
@@ -775,7 +789,8 @@ call owns the workspace commit. Each call gets a copy of workspace
 variables in `os.environ` and `os.getenv`, including `HOME` and `PWD`.
 Changes to that copy stay in Python. Nested commands use workspace values.
 
-Each Python call can dispatch up to 32 commands. Each command accepts
+Each Python call can issue up to 32 subprocess requests. A request
+such as `xargs` can itself run multiple commands. Each request accepts
 up to 4,096 arguments including its name and 1 MiB of arguments plus stdin.
 The 1 MiB combined output limit is checked after capture, so a failed
 call may already have written data. The time check runs before dispatch

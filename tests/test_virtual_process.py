@@ -5,8 +5,6 @@ import pytest
 from nontainer import PythonConfig, Store
 from nontainer.apps import AppsConfig, enable_apps
 
-COMMANDS = ("ws-curl", "ws-env", "echo", "cat", "tee", "false", "pwd")
-
 
 class Rows:
     def __init__(self):
@@ -25,7 +23,7 @@ def author(request):
     live = Rows()
     cfg = PythonConfig(
         isolation=request.param,
-        subprocess_commands=COMMANDS,
+        subprocess=True,
         environments={
             "live": lambda _: {"db": live},
             "test": lambda ctx: {"db": ctx.scope.resource(ctx.target, Rows)},
@@ -174,7 +172,7 @@ def test_refusals_and_call_limit(author):
     ws, _ = author
     r = ws.run_python("""
 import subprocess
-for command in (["python","-c","pass"],["/bin/echo","hi"],["ws-env","run","ls"],["ws-git","status"],["ls"]):
+for command in (["python","-c","pass"],["/bin/echo","hi"],["python3","-c","pass"]):
     try:
         subprocess.run(command)
     except (PermissionError,FileNotFoundError):
@@ -197,18 +195,16 @@ def test_default_stays_closed():
     with Store(memory=True) as store, store.open("plain") as ws:
         assert ws.run_python("import subprocess").error
         assert ws.run_python("import os; print(os.environ)").error
-    with pytest.raises(ValueError):
-        PythonConfig(subprocess_commands=("python",))
+    with pytest.raises(TypeError, match="bool"):
+        PythonConfig(subprocess=("ls",))
     with pytest.raises(ValueError, match="standard Python policy"):
-        PythonConfig(stdlib=False, subprocess_commands=("cat",))
+        PythonConfig(stdlib=False, subprocess=True)
 
 
 def test_refuse_conflicting_module():
     from types import ModuleType
 
-    cfg = PythonConfig(
-        modules=(ModuleType("subprocess"),), subprocess_commands=("cat",)
-    )
+    cfg = PythonConfig(modules=(ModuleType("subprocess"),), subprocess=True)
     with (
         Store(memory=True) as store,
         pytest.raises(ValueError, match="subprocess grant"),
@@ -227,7 +223,7 @@ def test_dud_refuses_virtual_commands():
     ):
         store.open(
             "guest",
-            python=PythonConfig(subprocess_commands=("cat",)),
+            python=PythonConfig(subprocess=True),
             executor_factory=lambda: DudExecutor(backend="subprocess"),
         )
 
@@ -267,11 +263,14 @@ def test_commons_discovery_from_python():
     from nontainer.commons import Commons
     from nontainer.wsgit import register_wsgit
 
-    cfg = PythonConfig(
-        isolation="process", subprocess_commands=("ws-git", "ws-service", "ws-lib")
-    )
+    cfg = PythonConfig(isolation="process", subprocess=True)
     with Store(memory=True) as store, store.open("calendar") as provider:
         provider.files.write("events.py", "pass")
+        provider.files.write("shared/slots/ABOUT.md", "Calendar slots")
+        provider.files.write("shared/slots/__init__.py", "SLOT = 30")
+        provider.files.write(
+            "shared/slots/pyproject.toml", '[project]\nname="slots"\nversion="1.0.0"\n'
+        )
         provider.commit()
         with (
             closing(
@@ -287,12 +286,9 @@ import json
 assert "events.py" in check_output(["ws-git","ls","calendar"],text=True)
 assert json.loads(check_output(["ws-service","ls","--json"]))==[]
 assert json.loads(check_output(["ws-lib","outdated","--json"]))==[]
-for verb in (["ws-git","commit"],["ws-lib","install"],["ws-service","use"]):
-    try:
-        check_output(verb)
-    except PermissionError:
-        continue
-    assert False
+assert check_output(["ws-git", "status"], text=True) == ""
+check_output(["ws-lib", "install", "slots"])
+assert "slots" in check_output(["ws-lib", "ls"], text=True)
 """)
             assert not r.error, r
 
@@ -303,7 +299,7 @@ def test_capabilities_and_environment_are_per_call(author):
     ws, _ = author
     tools = Toolset(ws, schedules=False)
     note = tools.description("run_python")
-    assert "subprocess.run" in note and "ws-env reset" in note
+    assert "subprocess.run" in note and "help" in note
     assert "ws-git" not in note
     ws.files.write(
         "vars.py",
@@ -316,3 +312,118 @@ def test_capabilities_and_environment_are_per_call(author):
     ws.runtime.env["APP_ORIGIN"] = "http://second.local"
     r = ws.run_python("from vars import origin; print(origin())")
     assert not r.error and r.stdout.count("http://second.local") == 2, r
+
+
+def test_live_registry_and_termish_dispatch(author):
+    ws, _ = author
+    assert ws.run_python("from subprocess import run; run(['greet'])").error
+
+    def greet(ctx):
+        ctx.stdout.write("hello " + " ".join(ctx.args))
+
+    ws.runtime.register_command("greet", greet)
+    result = ws.run_python(r"""
+from subprocess import check_output, run
+import os
+def output(*args, data=None):
+    return check_output(list(args), input=data, text=True)
+
+assert "greet" in output("help")
+assert output("which", "greet").strip() == "greet"
+assert output("greet", "a b", "*") == "hello a b *"
+assert output("command","greet","there") == "hello there"
+assert output("xargs","greet",data="world") == "hello world"
+assert output("find","app","-name","lessons.py","-exec","greet","{}",";").startswith("hello ")
+assert output("sed", "s/blue/red/", data="blue\n") == "red\n"
+start = os.getcwd()
+run(["mkdir", "child"], check=True)
+run(["cd", "child"], check=True)
+assert output("pwd").strip() == start == os.getcwd()
+assert "child" in output("ls")
+""")
+    assert not result.error, result
+
+
+def test_nested_history_and_python_calls(author):
+    from nontainer.wsgit import register_wsgit
+
+    ws, _ = author
+    register_wsgit(ws)
+    assert ws.terminal("ws-git commit -m base")
+    before = len(list(ws.log()))
+    result = ws.run_python(r"""
+from subprocess import run
+with open("draft", "w") as f:
+    f.write("pending")
+run(["ws-git", "add", "draft"], check=True)
+for args in (["commit","-m","inner"], ["checkout","HEAD"], ["stash"], ["stash","pop"],
+             ["merge","other"], ["revert","HEAD"], ["branch","other"]):
+    p = run(["ws-git", *args], capture_output=True, text=True)
+    assert p.returncode and "active Python call" in p.stderr, p
+for args in (["command","ws-git","commit","-m","inner"],
+             ["xargs","ws-git","commit","-m"],
+             ["which","python"], ["command","python3","-c","pass"],
+             ["xargs","python","-c"]):
+    assert run(args, input="pass", capture_output=True, text=True).returncode, args
+# find treats -exec failure as a false predicate. The diagnostic is on stderr.
+p = run(["find","draft","-exec","ws-git","commit","-m","{}",";"], capture_output=True, text=True)
+assert "active Python call" in p.stderr, p
+assert "draft" in run(["ws-git","status"], capture_output=True, text=True).stdout
+""")
+    assert not result.error, result
+    assert result.commit and len(list(ws.log())) == before + 1
+    assert ws.terminal("ws-git commit -m outer")
+
+
+def test_custom_command_cannot_reenter_author(author):
+    ws, _ = author
+
+    def nested(ctx):
+        ws.run_python("print(1)")
+
+    ws.runtime.register_command("nested", nested)
+    result = ws.run_python("""
+from subprocess import run
+p = run(["nested"], text=True, capture_output=True)
+assert p.returncode and "active Python call" in p.stderr, p
+""")
+    assert not result.error, result
+
+
+def test_custom_command_writes_belong_to_python(author):
+    ws, _ = author
+
+    def write(ctx):
+        ws.files.write("from-command", "one")
+
+    def commit(ctx):
+        ws.commit()
+
+    def checkpoint(ctx):
+        ws.index.commit("inner")
+
+    ws.runtime.register_command("write-it", write)
+    ws.runtime.register_command("commit-it", commit)
+    ws.runtime.register_command("checkpoint", checkpoint)
+    before = len(list(ws.log()))
+    result = ws.run_python("""
+from subprocess import run
+run(["write-it"], check=True)
+assert open("from-command").read() == "one"
+for name in ("commit-it", "checkpoint"):
+    p = run([name], text=True, capture_output=True)
+    assert p.returncode and "active Python call" in p.stderr, p
+""")
+    assert not result.error, result
+    assert result.commit and len(list(ws.log())) == before + 1
+
+
+def test_nested_pytest_uses_separate_view(author):
+    ws, _ = author
+    ws.files.write("tests/test_inner.py", "def test_one(): assert 1 + 1 == 2")
+    result = ws.run_python("""
+from subprocess import run
+p = run(["ws-pytest", "tests/test_inner.py"], capture_output=True, text=True)
+assert p.returncode == 0 and "1 passed" in p.stdout, p
+""")
+    assert not result.error, result

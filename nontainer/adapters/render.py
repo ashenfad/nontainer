@@ -798,22 +798,13 @@ def _env_notes(ws: Workspace) -> str:
     cfg = ws.runtime.python_config
     from ..host_objects import HostObject
 
-    if cfg.subprocess_commands and not ws.frozen:
-        from ..virtual_process import VERBS
-
-        commands = [
-            f"{name} {verb}".strip()
-            for name in cfg.subprocess_commands
-            if not name.startswith("ws-") or name in ws.runtime.commands
-            for verb in VERBS.get(name, ("",))
-        ]
-        if commands:
-            lines.append(
-                "- ordinary scripts can use subprocess.run(argv, capture_output=True, text=True) "
-                "and subprocess.check_output with literal workspace commands: "
-                + ", ".join(commands)
-                + ". os.environ contains workspace variables. Pass a list of arguments without shell expansion."
-            )
+    if cfg.subprocess and not ws.frozen:
+        lines.append(
+            "- Use subprocess.run(argv, capture_output=True, text=True) or "
+            "subprocess.check_output with a list of literal terminal arguments. "
+            "Run ['help'] to list commands. os.environ contains workspace variables. "
+            "Use the terminal directly for nested Python and Git history changes."
+        )
     data = sorted(
         name
         for name, entry in cfg.host_objects.items()

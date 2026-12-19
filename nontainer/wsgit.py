@@ -97,6 +97,7 @@ from typing import Any
 from .agentgit import HASH_RE, MERGE_TOOL, PICK_TOOL, AgentGit
 from .errors import CommitNotFoundError, NotSupportedError, WorkspaceError
 from .protocol import read_files
+from .virtual_process import require_outer
 from .wsverb import FerrySpec, abspath, tag
 
 _VERBS = (
@@ -874,6 +875,9 @@ def _stash(git: AgentGit, ws: Any, ctx: Any, rest: list[str]) -> Any:
             "stash", f"stash takes no {sub!r} (push, list, pop, drop, show)."
         )
     _stash_store(ws)
+    # Refuse before creating a stash branch or touching an existing one.
+    if sub in ("push", "pop"):
+        require_outer(ws, f"ws-git stash {sub}")
     if sub == "push":
         return _stash_push(git, ws, ctx, args)
     if len(args) > 1 or any(a.startswith("-") for a in args):
