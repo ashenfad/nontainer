@@ -13,7 +13,7 @@ with `ws.take(ref, paths)` and lands with `ws.index.merge`. The answer
 names a commit rather than carrying the work.
 
 For work another session may accept later, see the
-[proposed changes spike](roadmap/proposed-changes.md). It uses fixed
+[Forge review recipe](recipes.md#review-a-proposed-change). It uses fixed
 revisions and a disposable preview, with optional passive delivery.
 
 ## Session directory

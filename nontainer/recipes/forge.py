@@ -354,23 +354,24 @@ class Forge:
                     )
                 with self._lock:
                     result = self._run(ws, calls, merge, req)
+                    if (
+                        req.kind == "pr"
+                        and req.action == "view"
+                        and req.repo == ws.session
+                        and result["state"] == "open"
+                    ):
+                        result = {
+                            **result,
+                            "review": self._steps(ws, result, merge, pr_run),
+                        }
                 if req.structured:
                     ctx.stdout.write(json.dumps(result, ensure_ascii=False) + "\n")
                 elif req.action == "run":
                     ctx.stdout.write(result["stdout"])
                 else:
                     ctx.stdout.write(_render(result))
-                    if (
-                        pr_run
-                        and req.kind == "pr"
-                        and req.action == "view"
-                        and req.repo == ws.session
-                        and result["state"] == "open"
-                    ):
-                        ctx.stdout.write(
-                            f"After diff, probe the combined project with ws-gh pr run {req.number} -- python -\n"
-                            "Read the result before commenting or merging.\n"
-                        )
+                    if req.action == "view" and "review" in result:
+                        ctx.stdout.write(result["review"] + "\n")
                 if req.action == "run":
                     return CommandResult(
                         exit_code=result["exit_code"],
@@ -387,6 +388,23 @@ class Forge:
         ws.runtime.register_command(
             "ws-gh", tag(command, spec), rebind=_no_inheritance, in_place=True
         )
+
+    def _steps(self, ws, row, merge, pr_run):
+        if ws.uncommitted:
+            return "Review requires a clean revision. Save or discard your pending edits first."
+        number = row["number"]
+        receipt = self._reviews.get(row["tag"])
+        if not receipt or not self._fresh(receipt[0], _proposal(row), ws.ref):
+            step = f"Review the change with ws-gh pr diff {number}."
+        elif self.check is not None and receipt[1] is not self.check:
+            step = f"Verify the combined project with ws-gh pr checks {number}."
+        elif merge:
+            step = f"If you accept the change, run ws-gh pr merge {number}."
+        else:
+            step = "Host approval is required to merge."
+        if pr_run and isinstance(self.check, EnvironmentCheck):
+            step += f"\nAfter diff, probe the combined project with ws-gh pr run {number} -- python -"
+        return step
 
     def _visible(self):
         visible = set(self.sessions() if callable(self.sessions) else self.sessions)

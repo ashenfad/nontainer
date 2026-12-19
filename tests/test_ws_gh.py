@@ -652,3 +652,19 @@ def test_dud_probe_accepts_piped_input_without_dash(tmp_path):
         gh(owner, "pr diff 1")
         result = owner.terminal("printf 'example' | ws-gh pr run 1 -- cat")
         assert result.exit_code == 0 and result.stdout == "example", result
+
+
+def test_owner_view_tracks_the_next_review_step(flow):
+    forge, author, owner = flow
+    forge.check = lambda _: True
+    forge.register(owner, merge=True)
+    gh(author, CREATE)
+    assert "review" not in json.loads(gh(author, "pr view 1 -R calendar --json"))
+    assert "pr diff 1" in gh(owner, "pr view 1")
+    gh(owner, "pr diff 1")
+    assert "pr checks 1" in gh(owner, "pr view 1")
+    gh(owner, "pr checks 1")
+    assert "pr merge 1" in gh(owner, "pr view 1")
+    owner.files.write("more.txt", "later work")
+    owner.commit()
+    assert "pr diff 1" in gh(owner, "pr view 1")
