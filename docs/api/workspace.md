@@ -89,7 +89,7 @@ says which seam it belongs to:
 
 | | holds | |
 |---|---|---|
-| `ws.files` | the file surface | read / write / edit / remove / put / get / list / exists / read_artifact / attach / detach / attachments / export / fs |
+| `ws.files` | the file surface | read / describe_many / write / edit / remove / put / get / list / exists / read_artifact / attach / detach / attachments / export / fs |
 | `ws.index` | the agent's own git | stage / unstage / commit / status / discard / log / head / checkout / merge / apply |
 | `ws.index.tags` | the agent's own bookmarks | add / list / info / delete |
 | `ws.tags` | this session's tags | add / list / info / delete / at |
@@ -303,6 +303,7 @@ between, as the sandbox captures them, at most four observations' worth.
 
 ```python
 ws.files.read(path, offset=0, size=-1) -> bytes   # raises if absent
+ws.files.describe_many(paths) -> dict[str, FileDescription]  # frozen workspaces only
 ws.files.exists(path) -> bool
 ws.files.list(path=".", recursive=False) -> list[str]
     # files and directories, sorted, spelled the way `path` was —
@@ -334,6 +335,26 @@ ws.files.export() -> ContextManager[Path]    # the workspace at a real
                                              # path (FUSE providers only)
 ws.runtime.register_command(name, fn)          # add a termish command post-construction
 ```
+
+On a frozen workspace with a [file index](../extending.md#frozen-file-descriptions),
+build a manifest without downloading the files.
+
+```python
+with store.resolve(ref) as frozen:
+    rows = frozen.files.describe_many(["app/index.html", "app/data.bin"])
+    for path, file in rows.items():
+        print(path, file.size, file.sha256)
+```
+
+Keys keep the spelling you supplied. Relative paths use the same working
+directory as `read`. Missing paths, directories and files hidden by the
+sparse view are omitted. Empty files have size zero and the SHA-256 of
+empty bytes. Compare the returned keys as well as the descriptions when
+checking two manifests.
+
+Live workspaces and filesystems without this operation (including kvgit
+and the current mount composition) raise `NotSupportedError`. The caller
+can then decide whether to read and hash the files.
 
 Writes through `ws.files` are the same operation the file tools
 perform: the single-writer lock is held for the call and the commit

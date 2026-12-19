@@ -2,12 +2,10 @@
 
 termish and monkeyfs each declare a structural ``FileSystem``, and they
 declare the same one: sixteen methods with the same signatures, a
-``FileMetadata`` with the same fields, and a ``read`` that takes a byte
-range. Neither library imports the other — a shared package would cost
-both of them their zero-dependency line for twenty lines of
-``Protocol``, and there is no natural "below" between a shell over a
-filesystem and stdlib routing over a filesystem — so the agreement is a
-convention, and no assertion inside either library can enforce it.
+``FileMetadata`` with shared fields, and a ``read`` that takes a byte
+range. MonkeyFS 0.4 adds an optional file digest. Each library keeps its
+own zero-dependency protocol, so checking the agreement requires a
+project that installs both.
 
 nontainer is the first place both are installed at once, which makes it
 the only place that can. The rule this repository has for a convention
@@ -178,16 +176,19 @@ def test_read_takes_a_byte_range_on_both_sides():
         assert params["size"].default == -1, where
 
 
-def test_the_metadata_types_carry_the_same_fields():
-    """``stat()`` returns one library's ``FileMetadata`` to the other's
-    caller, so the two have to be the same record. Dataclass fields
-    only: monkeyfs's carries ``st_*`` properties on top so that
-    ``os.stat()`` can hand it back, and a property is not a field."""
+def test_metadata_fields_agree_except_for_the_optional_file_digest():
+    """Both stat records support the same positional fields. MonkeyFS
+    appends a digest that callers can omit when constructing a row."""
 
     def fields(cls: type) -> list[tuple[str, str]]:
         return [(f.name, str(f.type)) for f in dataclasses.fields(cls)]
 
-    assert fields(termish.fs.FileMetadata) == fields(monkeyfs.FileMetadata)
+    expected = fields(termish.fs.FileMetadata)
+    # MonkeyFS 0.3.x and 0.4.x are both supported here.
+    if hasattr(monkeyfs.FileMetadata, "sha256"):
+        expected.append(("sha256", "str | None"))
+        assert monkeyfs.FileMetadata(0, "", "", False).sha256 is None
+    assert fields(monkeyfs.FileMetadata) == expected
 
 
 # -- the conformance kits ------------------------------------------------

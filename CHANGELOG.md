@@ -50,6 +50,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Register a terminal command with `in_place=True` when it needs the
   original workspace even under forked tool calls.
 
+### Frozen file descriptions
+
+- Use `frozen.files.describe_many(paths)` to get file sizes and SHA-256
+  digests in a batch on filesystems with a content index. Unsupported
+  filesystems, including kvgit, raise `NotSupportedError` (#539).
+
 ## 0.32.0 - 2026-12-19
 
 - MonkeyFS 0.3.3 lets kvgit workspaces open and fork without scanning

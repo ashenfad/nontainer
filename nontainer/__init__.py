@@ -15,6 +15,7 @@ Public surface:
     PythonConfig        -- what sandboxed code may touch
     Profile             -- a session's world as one value: grants, mounts, ...
     TerminalResult, PythonResult, WriteOutcome, RemoveOutcome, EditOutcome
+    FileDescription     -- size and SHA-256 for a frozen file
     WorkspaceProvider   -- the substrate protocol (bring your own)
     Executor            -- the execution protocol (bring your own)
     ExecutionContext, StagedDiff, ViewSpec -- what its methods speak
@@ -115,6 +116,7 @@ from .store import (
 )
 from .workspace import (
     AttachmentInfo,
+    FileDescription,
     HostObject,
     ModuleGrant,
     Mount,
@@ -160,6 +162,7 @@ __all__ = [
     "TerminalResult",
     "PythonResult",
     "AttachmentInfo",
+    "FileDescription",
     "WriteOutcome",
     "RemoveOutcome",
     "EditOutcome",

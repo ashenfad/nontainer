@@ -9,9 +9,10 @@ from dataclasses import replace
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
-from ..errors import WorkspaceError
+from ..errors import NotSupportedError, WorkspaceError
 from ..protocol import CommitInfo, MergeOutcome, TagInfo, WorkspaceStatus
-from .results import AttachmentInfo, RemoveOutcome, WriteOutcome
+from ..views import describe_many
+from .results import AttachmentInfo, FileDescription, RemoveOutcome, WriteOutcome
 
 if TYPE_CHECKING:
     from ..agentgit import AgentGit
@@ -60,6 +61,24 @@ class WorkspaceFiles:
         """
         self._ws._check_open()
         return self._ws._fs.read(path, offset, size)
+
+    def describe_many(self, paths: Iterable[str]) -> dict[str, FileDescription]:
+        """Describe visible files on this frozen revision without fetching bodies.
+
+        Keys keep their input spelling. Omit missing paths, directories and
+        paths hidden by a sparse view. Empty files have a description.
+        The digest covers exactly the bytes returned by a full ``read``.
+
+        Raises NotSupportedError on live workspaces or when the filesystem
+        cannot supply descriptions. The caller decides whether to read files.
+        """
+        ws = self._ws
+        ws._check_open()
+        if not ws.frozen:
+            raise NotSupportedError("describe_many requires a frozen workspace")
+        if isinstance(paths, str):
+            paths = [paths]
+        return describe_many(ws._fs, paths)
 
     def exists(self, path: str) -> bool:
         """Whether anything (file or directory) is at ``path``."""

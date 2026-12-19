@@ -268,6 +268,25 @@ characters every ws-git line prints back into a whole id, and hands
 back anything it cannot expand unchanged — a prefix nothing matches
 included — so the read that follows refuses it in its own words.
 
+### Frozen file descriptions
+
+A frozen provider's filesystem can optionally implement
+`describe_many(paths) -> Mapping[str, FileDescription]`. This hook
+requires no change to either provider protocol. Nontainer sends a batch
+of distinct path strings through the workspace filesystem. Sparse views
+filter both names and resolved targets before forwarding the batch.
+
+Return a `nontainer.FileDescription(size, sha256)` for each visible file,
+keyed by the path as supplied. Resolve each path as `read` does at the
+frozen revision. Omit directories and missing paths. The size in bytes
+and lowercase SHA-256 hex digest must describe the whole file as read.
+A storage codec may change both the length and digest of its record.
+
+If the index lacks reliable metadata for any requested file, raise
+`NotSupportedError` for the batch. Omitting that file would report it
+as missing. Leave the decision to fetch bodies to the caller. See the
+[indexed test provider](../tests/test_file_descriptions.py).
+
 ### What each capability gates
 
 `Capabilities` is flags rather than promises: declare the difference

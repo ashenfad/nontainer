@@ -27,6 +27,7 @@ from .facades import WorkspaceFiles, WorkspaceIndex, WorkspaceIndexTags, Workspa
 from .fs import _frozen_fs
 from .results import (
     AttachmentInfo,
+    FileDescription,
     PythonResult,
     RemoveOutcome,
     TerminalResult,
@@ -44,6 +45,7 @@ environments.PythonConfig = host_objects.PythonConfig = PythonConfig
 
 __all__ = [
     "AttachmentInfo",
+    "FileDescription",
     "HostObject",
     "Isolation",
     "ModuleGrant",
