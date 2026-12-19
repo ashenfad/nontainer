@@ -68,6 +68,26 @@ still match its attempt token. A slow passing check cannot reapprove a
 newer failure. The ledger retains review state and its history, including
 probe invalidations. The guest's scratch files remain disposable.
 
+## Guarded workspace follow-up
+
+The original spike forced a conflict by writing a fresh value to one
+common cache key on every ledger update. This branch drops that key.
+Each attempt uses a private workspace and publishes its decision with
+`journal.commit(info, expect_head=journal.head)`. A stale attempt
+opens the ledger again and recomputes. The kvgit provider uses the same
+atomic branch operation as guarded landing. A clean guard only checks
+the tip. In particular, preparing a proposal pin creates no reservation.
+
+Simultaneous first opens exposed another race before any Forge writes.
+Each opener could try to merge its own root directory over newer work.
+The workspace now guards that initial commit on capable providers. A
+late opener with no pending user edits can adopt the winner's root.
+
+After a peer completes a merge, the original handle calls
+`ws.refresh()` if clean. This updates the existing filesystem and cache
+and invalidates a stale executor. Dirty handles keep their pending edits.
+Other open handles still need explicit refresh.
+
 ## Evidence and reproduction
 
 Use Python 3.13 with the locked dev, apps, dud, agno and mcp extras.
@@ -83,7 +103,7 @@ original writer on each side of the owner write and run a second Python
 process. A separate barrier test uses two threads with independent disk
 stores and coordinators. In 300 repetitions both workers returned the
 same decision with one owner commit, one pending notice and no pin.
-Thirty four-writer thread trials created 600 distinct issues.
+With frequent thread switches, 120 four-writer trials created 2,400 distinct issues.
 
 The [process benchmark](../../benchmarks/forge_coordination.py) uses a
 fresh temporary store, a start barrier and 25 submissions per worker.
@@ -93,38 +113,26 @@ under a burst. They do not predict production throughput.
 | Processes | Issues | Pending notices | Create conflicts | Acknowledgement conflicts |
 | ---: | ---: | ---: | ---: | ---: |
 | 1 | 25 | 25 | 0 | 0 |
-| 4 | 100 | 100 | 64 | 35 |
-| 8 | 200 | 200 | 96 | 197 |
+| 4 | 100 | 100 | 118 | 46 |
+| 8 | 200 | 200 | 147 | 188 |
 
 All numbers were contiguous. No submission failed and the outbox drained
-after recovery. The focused SDK run passed 316 tests. The offline lab
+after recovery. The focused Forge run passed 119 tests. The offline lab
 replay of Rounds 51–60 passed 41 and skipped two requiring the archived
 Round 55C prototype. No live models were used.
 
 ## What to change before shipping
 
-- **Ledger writes.** The public workspace API has guarded landing but
-  ordinary commits may merge disjoint edits. This spike writes a fresh
-  value to one common cache key on every ledger update to force conflicts.
-  That depends on kvgit's merge rules and makes unrelated projects and
-  acknowledgements compete. Prefer a provider capability for guarded
-  commits using the existing kvgit `on_moved="raise"` behavior. Consider
-  project-level records and a separate delivery queue if contention matters.
-- **Open workspaces.** After a helper landed, the original caller could
-  see success and still read old files. The spike refreshes a clean
-  merging handle under its existing workspace lock, then invalidates the
-  executor. Provider refresh discards staged work, so it must never run
-  on a dirty handle. A public refresh-if-clean operation could centralize
-  that rule and cover other hosts. Other open handles do not automatically
-  observe external edits.
+- **Contention.** All projects and delivery acknowledgements still
+  compete on one ledger head. Consider project-level records and a
+  separate delivery queue if retries become costly.
 - **Failure isolation.** There is still one outstanding decision per
   ledger. An inaccessible owner can delay other projects. Recovery scans
   tag names, and finding a landed decision can read the owner's history.
   Duplicate create or comment requests after an ambiguous transport
   failure still require inspection. A stable client request ID could
   address that independently.
-- **Provider coverage.** No storage or workspace APIs changed. The
-  spike relies on built-in kvgit conflict types and refresh semantics.
-  Custom providers, PostgreSQL, mixed-version deployments, full process
+- **Provider coverage.** Forge still uses kvgit for proposal retention.
+  Custom providers for Forge, PostgreSQL, mixed-version deployments, full process
   kills and live host resources remain unverified. Fault tests interrupt
   individual writes and reopen the disk store.
