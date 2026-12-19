@@ -787,17 +787,17 @@ wheels = [
 
 [[package]]
 name = "kvgit"
-version = "0.5.3"
+version = "0.5.4"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/20/e3/4f138f51eb14bceee9a1ca3d62ebff340169fd383cb1075a5638f93c8cef/kvgit-0.5.3.tar.gz", hash = "sha256:38e347f8b6fa074ad0d0a31549d4352d98c67a0100741325df11b39297e5677a", size = 359607, upload-time = "2026-12-09T05:33:51.318Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/42/01/17628e876f28441108d6ea42c1e6c9325bd39fa2a134a2074805918778eb/kvgit-0.5.4.tar.gz", hash = "sha256:8ba61150f4a09e5253f2626753abb314ed2425e61cff655439cfd02b5e73da2e", size = 359667, upload-time = "2026-12-19T08:30:47.01Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/e1/01/15546735e54b3aac1e1f3955b03e2cb222ab41f1418ff8103d1b3f4e6a2f/kvgit-0.5.3-cp310-abi3-macosx_10_12_x86_64.whl", hash = "sha256:557c8472da617514e123b2cd93090bdc7ad91362c1d45c31a7c2e1245fd7bb7c", size = 1176961, upload-time = "2026-12-09T05:33:40.923Z" },
-    { url = "https://files.pythonhosted.org/packages/03/da/a1730f6ab38d75ffdf4cf72fb25b45e61422fd7410605b7b9e2cf488ad4b/kvgit-0.5.3-cp310-abi3-macosx_11_0_arm64.whl", hash = "sha256:3348f16c9308ecdc892bdf4bf9241b0357fd1a1cd4ae2d241e445704498e8a0b", size = 1086132, upload-time = "2026-12-09T05:33:42.313Z" },
-    { url = "https://files.pythonhosted.org/packages/d6/44/d737ced1786c054fd48d2e91ec8034a27d6875bb5080110d833b25db8d67/kvgit-0.5.3-cp310-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:bbf1ba68d564f5bfec8a09cc1c7c714020430ff7512f4a2290dc512eeb236cf9", size = 1164560, upload-time = "2026-12-09T05:33:44.025Z" },
-    { url = "https://files.pythonhosted.org/packages/36/af/b6f77aa8cb4812a572cf262d929ccf98fe4dfe913ddbdcb4b3ffcd6e25c7/kvgit-0.5.3-cp310-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:31b9e00c52fd04c3ceb74f43285e5cb86d22f911bcd40596c57ba83ea0d8ec9d", size = 1235682, upload-time = "2026-12-09T05:33:45.506Z" },
-    { url = "https://files.pythonhosted.org/packages/45/b3/130fd9cfbb6b24c35ade99310b8d33f65951ced5783b12465ed05f4726e2/kvgit-0.5.3-cp310-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:e626b3cec2eff858c8476303b6bd7fadc514ce761fac0fa2ca64411461510157", size = 1342945, upload-time = "2026-12-09T05:33:46.998Z" },
-    { url = "https://files.pythonhosted.org/packages/40/90/11279954ec3f5d204deca1854671734862d2d1a955b034c4b1efc6dad209/kvgit-0.5.3-cp310-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:385b6dd8db4ff0358473c930379f7a1e5f54cd5eab06141a1048cd7a68fb94c1", size = 1455302, upload-time = "2026-12-09T05:33:48.576Z" },
-    { url = "https://files.pythonhosted.org/packages/58/8b/3ca8c3f006aa5de06c184c58bc71a902a2a04f78a0057e47d2508bdc7693/kvgit-0.5.3-cp310-abi3-win_amd64.whl", hash = "sha256:e5ab3442c76b571d60380a5cf535787195ead30d8b0ed12f5c8a2de1fe672a25", size = 1076207, upload-time = "2026-12-09T05:33:50.037Z" },
+    { url = "https://files.pythonhosted.org/packages/0a/99/1d6c177059c4441087f9d5f320c4db371b68d1ff0c4b5f06ef61a2324715/kvgit-0.5.4-cp310-abi3-macosx_10_12_x86_64.whl", hash = "sha256:666b3832dccbe02c7b6a6ce3ffdcec42126df474d286a8dda0b734fb479477cb", size = 1178491, upload-time = "2026-12-19T08:30:37.603Z" },
+    { url = "https://files.pythonhosted.org/packages/fc/d4/c950fce045d3945641eb0f368d9e1f486cadc6025a9ba20c1552c778d37e/kvgit-0.5.4-cp310-abi3-macosx_11_0_arm64.whl", hash = "sha256:a59571552999c9a7abc883e9e11e76815fef36fb9cdb2c156ff9d65351bb0820", size = 1086137, upload-time = "2026-12-19T08:30:39.386Z" },
+    { url = "https://files.pythonhosted.org/packages/a1/8d/7c35f1b22bc91b3fa431a0a96051d8b38bca822a344ecd075e529f807e02/kvgit-0.5.4-cp310-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:3e4b7a490eb03c54b243466a7f28207cfe3dfe65916efa437c0dec9bbcd5ccbe", size = 1164973, upload-time = "2026-12-19T08:30:40.699Z" },
+    { url = "https://files.pythonhosted.org/packages/fb/27/55c8dc6b846b8b0b1e767a38b8303008a9834030f8bed04cd8c0c26b5f1c/kvgit-0.5.4-cp310-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:32c791b4928a4386787cd0ab4ef2e0c516b15482c1bbdea4d5f29ded74c7e36b", size = 1235792, upload-time = "2026-12-19T08:30:42.003Z" },
+    { url = "https://files.pythonhosted.org/packages/0a/37/fc6d333dddc4e18d91f242d402a3d7ddc794793f8ef49183e78411b96a38/kvgit-0.5.4-cp310-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:627152b11e4647aaf9b2d0c519cc27fa6d69c695c326f6114c2093c26e5878a3", size = 1342527, upload-time = "2026-12-19T08:30:43.307Z" },
+    { url = "https://files.pythonhosted.org/packages/5e/31/a9820f2bcaf39a5c856701e14ecc9876803d85ed51c751d3bb122c932b8d/kvgit-0.5.4-cp310-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:a58154bf46cfaffc79f31490d4b9469f14b470844e02de7fdce1239ea9b07a1d", size = 1454832, upload-time = "2026-12-19T08:30:44.538Z" },
+    { url = "https://files.pythonhosted.org/packages/10/73/605bca145d14924574bd52141d466ee3008341366d26dd25112abbe8f795/kvgit-0.5.4-cp310-abi3-win_amd64.whl", hash = "sha256:028fba24ed45466500c79d436977876853ab5d1b585ed65c3a1d27d8f983a623", size = 1076342, upload-time = "2026-12-19T08:30:45.789Z" },
 ]
 
 [package.optional-dependencies]
@@ -984,8 +984,8 @@ requires-dist = [
     { name = "dud", marker = "extra == 'dud'", specifier = ">=0.4.4" },
     { name = "filetype", marker = "python_full_version >= '3.13' and extra == 'agno'", specifier = ">=1.2" },
     { name = "httpx2", marker = "extra == 'dev'" },
-    { name = "kvgit", specifier = ">=0.5.3,<0.6" },
-    { name = "kvgit", extras = ["postgres"], marker = "extra == 'postgres'", specifier = ">=0.5.3,<0.6" },
+    { name = "kvgit", specifier = ">=0.5.4,<0.6" },
+    { name = "kvgit", extras = ["postgres"], marker = "extra == 'postgres'", specifier = ">=0.5.4,<0.6" },
     { name = "matplotlib", marker = "extra == 'dev'" },
     { name = "mcp", marker = "extra == 'mcp'", specifier = ">=1.19,<2" },
     { name = "monkeyfs", specifier = ">=0.3.2" },

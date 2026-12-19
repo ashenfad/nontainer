@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Opening and forking a kvgit workspace now look up the workspace root
   directly when it has a directory entry. MonkeyFS 0.3.2 also keeps
   the directory cache across overwrites of existing files.
+- PostgreSQL workspaces use kvgit 0.5.4 or later for binary transfer
+  on reads and batch writes. Existing stores need no migration.
 - `PythonConfig(subprocess=True)` lets ordinary workspace Python run
   terminal commands, including embedder commands, with literal arguments. Termish
   0.9.0 supplies `run_argv` and Sandtrap 0.10.0 supplies a private copy
