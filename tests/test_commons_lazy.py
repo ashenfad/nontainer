@@ -164,7 +164,7 @@ def test_fires_recheck_grants_and_heads_without_moving_open_view(when):
             publish(store, "rival", session="a")
             grants.append("a")
             result = fire(1)
-            assert "kit-1\towner\tCalendar third" in result.output_tail
+            assert "/commons/kit-1/\towner\tCalendar third" in result.output_tail
             assert result.output_tail.endswith("rival")
             grants.clear()
             result = fire(2)

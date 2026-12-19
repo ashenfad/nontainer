@@ -32,6 +32,20 @@ def test_python_primer_lands_in_terminal_when_terminal_only():
     assert _TP in term and _PP in term  # both in the single terminal tool
 
 
+@pytest.mark.parametrize("split", [True, False])
+def test_git_discovery_follows_the_registered_verb(split):
+    from nontainer.wsgit import register_wsgit
+
+    with make_ws() as ws:
+        hint = "ws-git ls -r SESSION"
+        assert hint not in terminal_description(ws, split=split)
+        assert register_wsgit(ws)
+        terminal = terminal_description(ws, split=split)
+        assert terminal.count(hint) == 1
+        assert "ws-git show SESSION:PATH" in terminal
+        assert hint not in python_description(ws)
+
+
 def test_no_primer_is_unchanged():
     ws = make_ws()
     assert "NOTE" not in terminal_description(ws, split=True)

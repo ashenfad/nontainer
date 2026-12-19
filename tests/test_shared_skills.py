@@ -7,6 +7,7 @@ import pytest
 from examples.shared_skills import DATA, GUIDE, publish
 from nontainer import Store, skills
 from nontainer.calls import schedule_scratch
+from nontainer.commons import Commons
 from nontainer.shared_skills import SharedSkills
 
 POINT = "/shared-skills/physical-inventory"
@@ -116,6 +117,7 @@ def test_catalog_entry_and_character_limits(store):
             ws.files.write(f"shared-skills/a{i}/SKILL.md", marker(f"a{i}", "x" * 160))
     with closing(SharedSkills(store, sessions=["author"], viewer="reader")) as view:
         assert view.catalog().count("/SKILL.md") == 8
+        assert view.skill_catalog(limit=2) == view.catalog(limit=2)
         assert view.catalog(limit=2).count("/SKILL.md") == 2
         catalog = view.catalog(limit=20)
         assert len(catalog) <= 2048
@@ -180,8 +182,6 @@ def test_capture_lifetime_across_fork_schedule_and_inbox(store):
 
 
 def test_commons_and_shared_skills_refresh_independently(store):
-    from nontainer.commons import Commons
-
     def publish_both(text):
         with store.open("author") as owner:
             owner.files.write("shared/count/ABOUT.md", "Library")
@@ -223,3 +223,131 @@ def test_commons_and_shared_skills_refresh_independently(store):
             turn.end("completed")
         with ws.turn(inbox=ws.inbox()) as turn:
             assert not turn.opening(woken=False)
+
+
+def test_commons_skill_uses_the_view_alias_and_preserves_other_capabilities(store):
+    for author in ("a", "b"):
+        with store.open(author) as owner:
+            owner.files.write("shared/count/ABOUT.md", "Inventory")
+            owner.files.write(
+                "shared/count/SKILL.md", marker("count", f"Advice by {author}")
+            )
+            owner.files.write("shared/count/__init__.py", "answer=42")
+    with (
+        closing(Commons(store, sessions=["a", "b"], viewer="reader")) as view,
+        store.open("reader", mounts=view.mounts) as ws,
+    ):
+        view.register(ws)
+        assert Commons.skill_hint in Commons.primer
+        assert "Advice by" not in Commons.primer + skills.catalog(ws)
+        assert "python, skill" in ws.terminal("ws-commons ls").stdout
+        assert "Advice by a" in view.skill_catalog()
+        index = view.skill_catalog(authors={"b"})
+        assert "Advice by a" not in index
+        assert "/commons/count-1/SKILL.md (b:shared/count) Advice by b" in index
+        assert "Advice by b" in ws.terminal("cat /commons/count-1/SKILL.md").stdout
+        assert "Advice by a" in ws.terminal("cat /commons/count/SKILL.md").stdout
+        assert not ws.terminal("echo x > /commons/count/SKILL.md")
+        assert not ws.files.exists("/shared-skills")
+        with store.open("b") as owner:
+            owner.files.write("shared/count/SKILL.md", marker("count", "Revised"))
+        with store.open("a") as owner:
+            owner.files.write("shared/count/ABOUT.md", "")
+        assert view.skill_catalog(authors={"b"}) == index
+        with ws.turn(inbox=ws.inbox()) as turn:
+            turn.opening(woken=False)
+            updated = view.skill_catalog(authors={"b"})
+            assert "/commons/count/SKILL.md (b:shared/count) Revised" in updated
+            assert "Revised" in ws.terminal("cat /commons/count/SKILL.md").stdout
+            turn.end("completed")
+
+
+def test_commons_catalog_requires_about_and_valid_header(store):
+    with store.open("peer") as owner:
+        owner.files.write("shared/lone/SKILL.md", marker("lone"))
+        for name, text in [
+            ("empty", ""),
+            ("wrong", marker("other")),
+            ("long", marker("long", "x" * 5000)),
+            ("bad", b"\xff"),
+            ("valid", marker("valid", "line" + "x" * 400)),
+            ("later", marker("later")),
+        ]:
+            owner.files.write(f"shared/{name}/ABOUT.md", "Offer")
+            owner.files.write(f"shared/{name}/SKILL.md", text)
+    with closing(Commons(store, sessions=["peer"], viewer="reader")) as view:
+        index = view.skill_catalog()
+        assert index.count("/SKILL.md") == 2
+        assert "line" + "x" * 155 + "…" in index
+        assert "ls /commons" in view.skill_catalog(limit=1)
+        assert view.skill_catalog(authors={"other"}) == ""
+        with pytest.raises(ValueError):
+            view.skill_catalog(limit=-1)
+        with pytest.raises(TypeError):
+            view.skill_catalog(authors="peer")
+
+
+def test_commons_catalog_author_filter_precedes_header_reads(store, monkeypatch):
+    from monkeyfs import VirtualFS
+
+    def peers():
+        calls.append(1)
+        return ["a", "b"]
+
+    calls = []
+    for sid in peers():
+        with store.open(sid) as ws:
+            ws.files.write(f"shared/{sid}/ABOUT.md", "Offer")
+            ws.files.write(f"shared/{sid}/SKILL.md", marker(sid) + "x" * 50000)
+            ws.files.write(f"shared/{sid}/body", "payload")
+    calls.clear()
+    reads = []
+    original = VirtualFS.read
+
+    def observe(fs, path, *args, **kwargs):
+        if "/shared/" in path:
+            reads.append((path, kwargs.get("size")))
+        return original(fs, path, *args, **kwargs)
+
+    monkeypatch.setattr(VirtualFS, "read", observe)
+    with closing(Commons(store, sessions=peers, viewer="reader")) as view:
+        from nontainer.adapters.render import terminal_description
+
+        with store.open("reader", mounts=view.mounts) as ws:
+            view.register(ws)
+            assert Commons.skill_hint in terminal_description(
+                ws, split=True, primer=Commons.primer
+            )
+        assert not calls and not reads
+        assert view.skill_catalog(authors=[]) == ""
+        assert not calls
+        assert "/commons/b/SKILL.md" in view.skill_catalog(authors={"b"})
+        assert calls == [1]
+        assert [
+            (path, size) for path, size in reads if not path.endswith("/ABOUT.md")
+        ] == [("workspace/shared/b/SKILL.md", 4098)]
+
+
+def test_standalone_catalog_reads_only_header_and_accepts_boundary_crlf(
+    store, monkeypatch
+):
+    from monkeyfs import VirtualFS
+
+    header = marker("count").split("\nProcedure")[0].replace("\n", "\r\n")
+    header = header.replace("Count items", "Count items" + " " * (4096 - len(header)))
+    body = header + "\r\n" + "x" * 50000
+    with store.open("author") as ws:
+        ws.files.write("shared-skills/count/SKILL.md", body)
+    reads = []
+    original = VirtualFS.read
+
+    def observe(fs, path, *args, **kwargs):
+        if path.endswith("/SKILL.md"):
+            reads.append(kwargs.get("size"))
+        return original(fs, path, *args, **kwargs)
+
+    monkeypatch.setattr(VirtualFS, "read", observe)
+    with closing(SharedSkills(store, sessions=["author"], viewer="reader")) as view:
+        assert "Count items" in view.skill_catalog()
+        assert reads == [4098]
+        assert view.mounts["/shared-skills"].fs.read("/count/SKILL.md") == body.encode()

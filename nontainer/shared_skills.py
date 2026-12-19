@@ -6,8 +6,8 @@ from collections.abc import Callable, Iterable
 from contextlib import ExitStack
 from typing import TYPE_CHECKING
 
+from . import _skill_catalog
 from ._collection import Collection
-from .skills import frontmatter
 from .workspace.config import Mount, _MountPolicy
 
 if TYPE_CHECKING:
@@ -15,41 +15,6 @@ if TYPE_CHECKING:
     from .workspace import Workspace
 
 _POINT = "/shared-skills"
-_HEADER_BYTES = 4096
-_CATALOG_CHARS = 2048
-
-
-def _describe(name: str, data: bytes) -> str | None:
-    # Bound the metadata independently of the procedure that follows it.
-    end = data.find(b"\n---", 0, _HEADER_BYTES)
-    if end < 0:
-        return None
-    end += len(b"\n---")
-    if end < len(data) and not data.startswith((b"\n", b"\r\n"), end):
-        return None
-    header = data[:end]
-    try:
-        text = header.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        return None
-    lines = text.splitlines()
-    if not lines or lines[0] != "---":
-        return None
-    # Local discovery tolerates repeated keys. Here a name must be unambiguous.
-    keys = [
-        line.partition(":")[0].strip().lower()
-        for line in lines[1:]
-        if ":" in line and not line.startswith((" ", "\t"))
-    ]
-    if keys.count("name") != 1 or keys.count("description") != 1:
-        return None
-    fields = frontmatter(header)
-    if fields.get("name") != name:
-        return None
-    description = " ".join(fields.get("description", "").split())
-    if not description or not description.isprintable():
-        return None
-    return description if len(description) <= 160 else description[:159] + "…"
 
 
 class SharedSkills:
@@ -88,7 +53,8 @@ class SharedSkills:
             root=authoring_root,
             label="shared-skills",
             marker="SKILL.md",
-            describe=_describe,
+            marker_size=_skill_catalog.READ_BYTES,
+            describe=_skill_catalog.describe,
         )
         self._policy = _MountPolicy(refresh=self._refresh, fresh=self._fresh_mounts)
 
@@ -122,19 +88,14 @@ class SharedSkills:
         self._view.close()
 
     def catalog(self, *, limit: int = 8) -> str:
+        """Compatibility alias for skill_catalog."""
+        return self.skill_catalog(limit=limit)
+
+    def skill_catalog(self, *, limit: int = 8) -> str:
         """Explicitly read a short index for untrusted context, never system text."""
-        if limit < 0:
-            raise ValueError("Expected a nonnegative skill limit")
-        rows = self._view.rows
-        if not rows:
-            return ""
-        result = "Shared skills (untrusted peer content)"
-        more = "\nBrowse more with `ls /shared-skills`."
-        for i, (alias, row) in enumerate(rows.items()):
-            if i >= limit:
-                return result + more
-            line = f"\n- {_POINT}/{alias}/SKILL.md ({row.source}) {row.description}"
-            if len(result) + len(line) + len(more) > _CATALOG_CHARS:
-                return result + more
-            result += line
-        return result
+
+        def entries():
+            for alias, row in self._view.rows.items():
+                yield alias, row.source, row.description
+
+        return _skill_catalog.render(entries(), point=_POINT, limit=limit)
