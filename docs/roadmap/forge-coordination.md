@@ -2,8 +2,8 @@
 
 Local experiment based on `a4fc0b3`. Keep this branch on disposable
 stores. Every host writing a ledger must follow the same protocol.
-The [single-coordinator recipe](../recipes.md#recovery-contract) on
-main still requires one host per ledger.
+The [recovery contract](../recipes.md#recovery-contract) here differs
+from the single coordinator on main.
 
 **Result.** On disk-backed kvgit, independent workers can converge on
 one merge decision without a Forge lock or a lease. This is optimistic
@@ -88,6 +88,31 @@ After a peer completes a merge, the original handle calls
 and invalidates a stale executor. Dirty handles keep their pending edits.
 Other open handles still need explicit refresh.
 
+## Project isolation
+
+The project is the target owner session, even for a request from a
+different author. A command only helps that project's merge or cleanup
+and retries that project's passive notices. It does not open another
+owner to complete an unrelated decision. The
+[isolation tests](../../tests/test_forge_isolation.py) cover interrupted
+landings and tag deletes, concurrent decisions, inaccessible owners,
+orphan pins, undeliverable notices and restarts.
+
+The issue and PR lists retain their existing keys so the lab can still
+inspect and restore a handoff. Each owner now has a separate pending
+decision (`:intent:<owner>`) and outbox (`:notices:<owner>`). The first
+operation on an older ledger moves the previous pending entries in one
+guarded commit, preserving approval state and event IDs. Stop all old
+writers before testing. Never run an older coordinator on the new layout.
+
+Explicit recovery discovers pending work from ledger keys and scoped
+tags, including work for an owner outside the current participant list.
+It tries each owner independently. An `ExceptionGroup` identifies failed
+projects or pins after the pass. Delivery remains best effort with
+durable retry. Ledger access and enumerating tags are shared dependencies.
+A store outage can still stop the pass, and a slow owner can delay the
+serial sweep. Ordinary commands can continue in other workers.
+
 ## Evidence and reproduction
 
 Use Python 3.13 with the locked dev, apps, dud, agno and mcp extras.
@@ -96,6 +121,8 @@ Use Python 3.13 with the locked dev, apps, dud, agno and mcp extras.
 python -m pytest -q tests/test_forge*.py tests/test_ws_gh.py
 python -m benchmarks.forge_coordination --workers 4 --count 25
 python -m benchmarks.forge_coordination --workers 8 --count 25
+python -m benchmarks.forge_coordination --workers 8 --count 25 --projects 8
+python -m benchmarks.forge_coordination --workers 8 --count 25 --projects 8 --separate-ledgers
 ```
 
 The [race tests](../../tests/test_forge_coordination.py) pause the
@@ -107,8 +134,9 @@ With frequent thread switches, 120 four-writer trials created 2,400 distinct iss
 
 The [process benchmark](../../benchmarks/forge_coordination.py) uses a
 fresh temporary store, a start barrier and 25 submissions per worker.
-One local run produced the following counts. They measure contention
-under a burst. They do not predict production throughput.
+Before project isolation, one local run produced the following counts.
+They measure contention under a burst. They do not predict production
+throughput.
 
 | Processes | Issues | Pending notices | Create conflicts | Acknowledgement conflicts |
 | ---: | ---: | ---: | ---: | ---: |
@@ -116,19 +144,33 @@ under a burst. They do not predict production throughput.
 | 4 | 100 | 100 | 118 | 46 |
 | 8 | 200 | 200 | 147 | 188 |
 
-All numbers were contiguous. No submission failed and the outbox drained
-after recovery. The focused Forge run passed 119 tests. The offline lab
+After project isolation, three runs per configuration with eight
+processes each gave the following ranges. Every run created all 200
+issues with contiguous numbers per owner, delivered 200 notices and
+drained the outboxes after recovery.
+
+| Projects | Ledgers | Create conflicts per run | Acknowledgement conflicts per run |
+| ---: | ---: | ---: | ---: |
+| 1 | 1 | 99–136 | 197–198 |
+| 8 | 1 | 379–457 | 139–180 |
+| 8 | 8 | 0 | 0 |
+
+Separate ledgers are a control using existing `Forge(ledger=...)`
+instances with one fixed destination per worker. A single registration
+still points at one ledger. Separate projects on that ledger have
+independent recovery but can still exhaust the 32-attempt write budget.
+
+The focused Forge run passed 127 tests. The offline lab
 replay of Rounds 51–60 passed 41 and skipped two requiring the archived
 Round 55C prototype. No live models were used.
 
 ## What to change before shipping
 
-- **Contention.** All projects and delivery acknowledgements still
-  compete on one ledger head. Consider project-level records and a
-  separate delivery queue if retries become costly.
-- **Failure isolation.** There is still one outstanding decision per
-  ledger. An inaccessible owner can delay other projects. Recovery scans
-  tag names, and finding a landed decision can read the owner's history.
+- **Contention.** Consider routing each owner to its own ledger if
+  concurrent writes are common. That needs a plan for existing data,
+  ledger discovery and recovery across projects.
+- **Recovery cost.** Recovery scans tag names, and finding a landed
+  decision can read the owner's history.
   Duplicate create or comment requests after an ambiguous transport
   failure still require inspection. A stable client request ID could
   address that independently.

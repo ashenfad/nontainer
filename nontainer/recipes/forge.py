@@ -31,8 +31,8 @@ from ..wsverb import FerrySpec, tag
 from . import preview, proposals
 
 _LOG = logging.getLogger(__name__)
-_OUTBOX = ":notices"
-_INTENT = ":intent"
+_OUTBOX = ":notices:"
+_INTENT = ":intent:"
 _REVIEWS = ":reviews"
 
 
@@ -284,6 +284,28 @@ def _project_key(repo: str) -> str:
     return f":project:{repo}" if repo.startswith("__") else repo
 
 
+def _scope_pending(journal):
+    """Split a previous writer's pending work once, without replaying it."""
+    cache = journal.cache
+    if ":intent" not in cache and ":notices" not in cache:
+        return
+    intent = cache.pop(":intent", None)
+    if intent:
+        row = intent.get("release", intent)
+        # An interrupted pin withdrawal may only have the base ref.
+        repo = row.get("repo") or Ref.parse(row["base"]).session
+        if _INTENT + repo in cache:
+            raise WorkspaceError("Conflicting legacy Forge decision")
+        cache[_INTENT + repo] = intent
+    by_owner = {}
+    for event, entry in cache.pop(":notices", {}).items():
+        by_owner.setdefault(entry[1], {})[event] = entry
+    for repo, pending in by_owner.items():
+        key = _OUTBOX + repo
+        cache[key] = {**pending, **cache.get(key, {})}
+    _commit(journal, {"tool": "ws-gh", "action": "scope-pending"})
+
+
 class Forge:
     """Experimental multi-worker coordinator. Keep the ledger host-owned.
 
@@ -294,7 +316,8 @@ class Forge:
 
     Set the same review_policy ID only on hosts with equivalent checks and
     resources. Without it a fresh coordinator requires fresh review. A worker
-    may finish a durable owner decision while serving a later read. All
+    may finish a durable owner decision while serving a later read of
+    that project. Other projects recover independently. All
     writers must use this protocol. Reserve the ledger and its tag names.
     """
 
@@ -364,11 +387,13 @@ class Forge:
         self._check = value
         self._check_token = uuid4().hex
 
-    def _change(self, op):
+    def _change(self, repo, op):
         for _ in range(32):
             try:
                 with self.store.open(self.ledger, autocommit=False) as journal:
-                    self._reconcile(journal, self._visible())
+                    _scope_pending(journal)
+                    if repo is not None:
+                        self._reconcile(journal, repo, self._visible())
                     return op(journal)
             except _Retry:
                 continue
@@ -483,21 +508,21 @@ class Forge:
                 }
             return result
 
-        result = self._change(attempt)
+        result = self._change(req.repo, attempt)
         if req.action == "merge":
             # A peer can land the decision and drop its tag before this
             # workspace reaches land(). Never refresh over pending writes.
             with ws.lock:
                 if not ws.uncommitted:
                     ws.refresh()
-        self._send()
+        self._send(req.repo)
         return result
 
-    def _send(self):
+    def _send(self, repo):
         # Retrying an acknowledgement must never replay a user command.
         if self.notify:
             with self.store.open(self.ledger, autocommit=False) as journal:
-                self._deliver(journal, self._visible())
+                self._deliver(journal, repo, self._visible())
 
     def _execute(self, journal, ws, calls, merge, req, visible):
         actor = ws.session
@@ -517,7 +542,9 @@ class Forge:
         if req.action == "create":
             row, item = self._create(journal, ws, calls, req, records)
             if item is not None:
-                return self._change(lambda latest: self._publish(latest, row, item))
+                return self._change(
+                    req.repo, lambda latest: self._publish(latest, row, item)
+                )
             records.append(row)
         else:
             if req.number > len(records) or records[req.number - 1]["kind"] != req.kind:
@@ -553,7 +580,7 @@ class Forge:
                 row.update(
                     state="merged",
                     commit=result,
-                    decision=journal.cache[_INTENT]["decision"],
+                    decision=journal.cache[_INTENT + req.repo]["decision"],
                 )
 
         self._save(journal, records, row, actor, req.action, visible)
@@ -572,15 +599,16 @@ class Forge:
                 f"{actor} {verb} {row['repo']} {row['kind']} #{row['number']} — {row['title']}\n"
                 f"ws-gh {row['kind']} view {row['number']} --repo {row['repo']}"
             )
-            pending = journal.cache.get(_OUTBOX, {})
+            key = _OUTBOX + row["repo"]
+            pending = journal.cache.get(key, {})
             for recipient in ({row["author"], row["repo"]} - {actor}) & visible:
                 pending["forge-" + uuid4().hex] = (recipient, row["repo"], text)
             if pending:
-                journal.cache[_OUTBOX] = pending
+                journal.cache[key] = pending
         release = row["kind"] == "pr" and action in ("merge", "close")
         if release:
             self._forget(journal, row["tag"])
-            journal.cache[_INTENT] = {"release": row}
+            journal.cache[_INTENT + row["repo"]] = {"release": row}
         _commit(journal, {"tool": "ws-gh", "action": action, "actor": actor})
         if release:
             self._release(journal, row)
@@ -596,7 +624,7 @@ class Forge:
             # Another helper may have deleted the same immutable pin.
             if self.store.tags.info(item.name) is not None:
                 raise
-        del journal.cache[_INTENT]
+        del journal.cache[_INTENT + item.base.session]
         try:
             _commit(journal, {"tool": "ws-gh", "action": "released"})
         except _Retry:
@@ -607,20 +635,28 @@ class Forge:
             return False
         return True
 
-    def _reconcile(self, journal, visible):
-        intent = journal.cache.get(_INTENT)
+    def _reconcile(self, journal, repo, visible):
+        intent = journal.cache.get(_INTENT + repo)
         if not intent:
             return
         if "release" in intent:
+            if _proposal(intent["release"]).base.session != repo:
+                raise ValueError("Forge cleanup belongs to a different project")
             if not self._release(journal, intent["release"]):
                 raise _Retry
             return
-        repo = intent["repo"]
+        if intent["repo"] != repo:
+            raise ValueError("Forge decision belongs to a different project")
         records = journal.cache[_project_key(repo)]
         row = records[intent["number"] - 1]
-        if row["state"] != "open" or row["tag"] != intent["tag"]:
-            raise ValueError("Forge ledger does not match pending decision")
         item = _proposal(row)
+        if (
+            row["state"] != "open"
+            or row["tag"] != intent["tag"]
+            or row["repo"] != repo
+            or item.base.session != repo
+        ):
+            raise ValueError("Forge ledger does not match pending decision")
         with self.store.open(
             repo, create=False, autocommit=False, root=item.root
         ) as owner:
@@ -668,34 +704,70 @@ class Forge:
 
     def _abort(self, journal, item):
         self._forget(journal, item.name)
-        del journal.cache[_INTENT]
+        del journal.cache[_INTENT + item.base.session]
         _commit(journal, {"tool": "ws-gh", "action": "aborted"})
 
     def recover(self) -> None:
-        """Finish durable decisions, reclaim interrupted pins and retry notices."""
+        """Try every project, then report unfinished recovery as an ExceptionGroup."""
         if not self.store.exists(self.ledger):
             return
-        self._change(lambda journal: None)
-        # Only explicit recovery scans pins. A crash before tags.add leaves
-        # no reservation. A crash after it leaves a discoverable tag.
+
+        def pending(journal):
+            return {
+                key.removeprefix(prefix)
+                for key in journal.cache
+                for prefix in (_INTENT, _OUTBOX)
+                if key.startswith(prefix)
+            }
+
+        projects = self._change(None, pending)
+        errors = {}
+        # Only explicit recovery scans pins. Group them before touching
+        # any project. A broken pin cannot abort another owner's sweep.
+        pins = {}
         prefix = f"{proposals.PREFIX}forge/{self.ledger}/"
         for name in self.store.tags.list():
-            if name.startswith(prefix):
-                self._change(lambda journal: self._reclaim_pin(journal, name))
-        self._send()
+            if not name.startswith(prefix):
+                continue
+            try:
+                tag = self.store.tags.info(name)
+                if tag is not None and tag.info is not None:
+                    repo = proposals.proposal(tag).base.session
+                    pins.setdefault(repo, []).append(name)
+            except Exception as exc:
+                errors[name] = exc
 
-    def _reclaim_pin(self, journal, name):
+        for repo in sorted(projects | pins.keys()):
+            try:
+                self._change(repo, lambda journal: None)
+                for name in pins.get(repo, ()):
+                    self._change(
+                        repo, lambda journal: self._reclaim_pin(journal, repo, name)
+                    )
+                self._send(repo)
+            except Exception as exc:
+                errors[repo] = exc
+        if errors:
+            for label, error in errors.items():
+                error.add_note(f"Forge recovery for {label}")
+            raise ExceptionGroup(
+                "Forge recovery failed for " + ", ".join(errors), list(errors.values())
+            )
+
+    def _reclaim_pin(self, journal, repo, name):
         tag = self.store.tags.info(name)
         if tag is None or tag.info is None:
             return
         item = proposals.proposal(tag)
+        if item.base.session != repo:
+            raise ValueError("Proposal changed projects during recovery")
         records = journal.cache.get(_project_key(item.base.session), [])
         if any(r.get("tag") == name and r["state"] == "open" for r in records):
             return
         # Publication and withdrawal compete on the ledger before deletion.
         # A stale creator cannot publish after the tag has been withdrawn.
         row = _pin(item)
-        journal.cache[_INTENT] = {"release": row}
+        journal.cache[_INTENT + repo] = {"release": row}
         _commit(journal, {"tool": "ws-gh", "action": "withdraw-pin"})
         self._release(journal, row)
 
@@ -707,7 +779,7 @@ class Forge:
         if not {row["repo"], row["author"]} <= visible or any(
             r.get("head") == row["head"] and r["state"] == "open" for r in records
         ):
-            journal.cache[_INTENT] = {"release": row}
+            journal.cache[_INTENT + row["repo"]] = {"release": row}
             _commit(journal, {"tool": "ws-gh", "action": "withdraw-pin"})
             self._release(journal, row)
             raise ValueError(
@@ -719,14 +791,17 @@ class Forge:
         self._save(journal, records, row, row["author"], "create", visible)
         return row
 
-    def _deliver(self, journal, visible):
+    def _deliver(self, journal, project, visible):
         # A command is already committed. Retrying its notification must
         # never ask the caller to repeat a create or comment.
         if not self.notify:
             return
-        pending = journal.cache.get(_OUTBOX, {})
+        key = _OUTBOX + project
+        pending = journal.cache.get(key, {})
         delivered = []
         for event, (recipient, repo, text) in pending.items():
+            if repo != project:
+                raise ValueError("Forge notice belongs to a different project")
             try:
                 if (
                     {recipient, repo} <= visible
@@ -743,7 +818,10 @@ class Forge:
             for event in delivered:
                 del pending[event]
             try:
-                journal.cache[_OUTBOX] = pending
+                if pending:
+                    journal.cache[key] = pending
+                else:
+                    del journal.cache[key]
                 _commit(journal, {"tool": "ws-gh", "action": "delivered"})
             except _Retry:
                 # Pending IDs are safe for the next outbox drain.
@@ -899,7 +977,7 @@ class Forge:
             _commit(journal, {"tool": "ws-gh", "action": "passed"})
 
         # Retry only publication of the result. Never rerun guest code.
-        self._change(finish)
+        self._change(reviewed.proposal.base.session, finish)
 
     def _review(self, journal, ws, merge, req, item, author):
         if item.root is not None and ws.root != item.root:
@@ -981,7 +1059,7 @@ class Forge:
         if check is not None and passed is not check:
             raise ValueError(f"Run ws-gh pr checks {req.number} before merging")
         decision = uuid4().hex
-        journal.cache[_INTENT] = dict(
+        journal.cache[_INTENT + req.repo] = dict(
             repo=req.repo,
             number=req.number,
             tag=item.name,
