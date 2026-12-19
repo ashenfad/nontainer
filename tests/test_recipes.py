@@ -27,6 +27,7 @@ def test_original_imports_stay_identical():
     "statement",
     [
         "from nontainer.recipes import compose",
+        "from nontainer.recipes import Forge",
         "from nontainer.recipes import SharedSkills",
         "from nontainer.wswatch import register_wswatch",
     ],

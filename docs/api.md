@@ -15,7 +15,7 @@ to import it from:
 
 | import path | what it is |
 |---|---|
-| `nontainer.recipes` | [Optional recipes](recipes.md) for Commons, standalone shared skills and primer composition |
+| `nontainer.recipes` | [Optional recipes](recipes.md) for Commons, standalone shared skills, primer composition and Forge |
 | `nontainer.EnvironmentRunner` | [Disposable project commands](disposable-commands.md) for an author's edits or a selected revision |
 | `nontainer.wsgit.register_wsgit(ws) -> bool` | installs the `ws-git` terminal verb on a workspace; the bool says whether the agent can type it |
 | `nontainer.wspytest.register_wspytest(ws)` | installs `ws-pytest` (also wired in by `enable_apps`) |

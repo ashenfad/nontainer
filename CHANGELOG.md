@@ -61,6 +61,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   before writing new metadata, since older MonkeyFS versions may ignore
   the new rows.
 
+### Forge
+
+- Enable `ws-gh issue` to report, discuss and close issues across a
+  host-selected set of sessions. The optional Forge recipe includes
+  a read-only guide and retryable passive notices.
+
 ## 0.32.0 - 2026-12-19
 
 - MonkeyFS 0.3.3 lets kvgit workspaces open and fork without scanning

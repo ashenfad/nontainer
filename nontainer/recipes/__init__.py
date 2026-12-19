@@ -7,8 +7,9 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from ..commons import Commons as Commons
     from ..shared_skills import SharedSkills as SharedSkills
+    from .forge import Forge as Forge
 
-__all__ = ["Commons", "SharedSkills", "compose"]
+__all__ = ["Commons", "Forge", "SharedSkills", "compose"]
 
 
 def compose(*parts: str | None) -> str:
@@ -30,4 +31,8 @@ def __getattr__(name: str):
         from ..shared_skills import SharedSkills
 
         return SharedSkills
+    if name == "Forge":
+        from .forge import Forge
+
+        return Forge
     raise AttributeError(name)
