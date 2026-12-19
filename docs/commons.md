@@ -266,8 +266,9 @@ per handler. Checks parse and compile Python without running it. Use
 `ws-curl` to test behavior. One invalid route blocks the whole service.
 Other capabilities, including any installable library, remain available.
 
-In `planner`, run `ws-service ls` first and reuse the local name of a matching
-source. If it is missing, inspect the offer before binding it.
+For a recurring dependency in `planner`, run `ws-service ls` first and reuse
+the local name of a matching source. If it is missing, inspect the offer
+before binding it. Save the workspace changes to commit the binding.
 
 ```sh
 ws-commons search calendar
@@ -295,15 +296,22 @@ routes = ["GET /api/events", "POST /api/events"]
 ```
 
 `ws-service ls` reports each local name, source, effective routes and
-status. `--json` and `--jsonl` also include the original bound routes.
+status, plus any available additions. `--json` and `--jsonl` include
+`additions` alongside the original bound `routes` and `effective` routes.
 Only routes still offered by a visible source remain effective. Hiding
 the service or withdrawing a route takes effect at the next resolution,
-even with a warm Commons view. New routes require an explicit rebind.
-To adopt them after inspecting the updated offer, run
+even with a warm Commons view. Review all additions, including write routes,
+before explicitly adopting the full current offer.
 
 ```sh
-ws-service remove meetings && ws-service use agenda --as meetings
+ws-service refresh meetings
 ```
+
+Refresh uses the stored source even if discovery names have shifted. It
+reports additions (`+`) and removals (`-`) and updates only that alias in
+one write. An unchanged offer needs no write. A hidden, missing or invalid
+offer leaves the binding intact. To switch sources, remove the binding
+and use the new display name.
 
 Removal works offline and leaves other aliases and library pins alone.
 Removing the last binding deletes the manifest. A malformed or conflicting
@@ -347,7 +355,34 @@ with closing(view), store.open(
     # Keep the view open for the workspace and any borrowed runtimes.
 ```
 
-After binding `meetings`, the consumer can call the provider.
+Check `ws-service help` for call support. Only workspaces configured with
+`with_services` provide it. For a one-off request, use the Commons display
+name even when a local alias has the same spelling. This creates
+no binding or consumer record. Read the offer before writing. Calls use
+live resources by default, so writes can persist even without a binding.
+
+```sh
+ws-service call agenda GET '/api/events?day=2030-01-02' | jq .
+ws-service call agenda POST /api/events --json '{"title":"Lunch"}' --env test
+ws-service call agenda POST /api/events --json @event.json --env test
+```
+
+GET takes a query string. POST, PUT, PATCH and DELETE also accept JSON
+up to 1 MiB, inline or from a workspace file relative to the current
+directory. The only alternative to live is the test environment selected
+by `enable_apps` and available on the provider profile. Substitute its
+configured name for `test`. Nested calls use the same environment and
+resource scope as the original request. For example, `ws-curl --env test
+-i "$APP_ORIGIN/api/events"` shows the status of a local app request
+using that same test scope. Use `-f` with curl to fail on HTTP errors.
+
+`ws-service call` prints JSON on success and exits nonzero on failure,
+with the HTTP status on stderr for non-2xx responses. It uses the same visibility checks, committed
+routes and dispatch limits as bound calls.
+
+After binding `meetings`, the consumer can call the provider from Python.
+Ordinary workspace Python uses live data. App handlers pass their selected
+environment through to services.
 
 ```python
 from host import services
@@ -357,6 +392,11 @@ events = services.get("meetings", "/api/events", params={"day": "2030-01-02"})
 events = services.get("meetings", "/api/events?day=2030-01-02")
 services.post("meetings", "/api/events", {"title": "Lunch"})
 ```
+
+For a non-2xx response, catch `services.ServiceError` (a `RuntimeError`
+subclass) and check its integer `.status`. Only the status crosses the
+boundary on HTTP failure. Error bodies, provider prints and traces stay
+private. Handle other failures such as timeouts separately.
 
 Use one query form per call. Prefer `params` for variables. An inline query
 uses the same decoding as an app URL, with the last nonempty value for

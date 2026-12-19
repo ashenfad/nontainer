@@ -91,6 +91,16 @@ def test_disabled_and_unused_views_do_not_inspect_offers(store, monkeypatch):
         assert ws.files.get(LOCK) == b"mine\n"
 
 
+def test_one_off_requires_application_dispatch(store):
+    publish(store)
+    with project(store) as ws:
+        assert "ws-service call" not in ws.terminal("ws-service help").stdout
+        result = ws.terminal("ws-service call kit GET /api/records")
+        assert not result and "with_services" in result.stderr
+        assert not ws.files.exists(LOCK)
+        assert ws.terminal("ws-service use kit")
+
+
 def test_owner_check_uses_working_files(store):
     with project(store, "owner", autocommit=False) as ws:
         ws.files.write(SERVICE, declaration())
@@ -223,7 +233,7 @@ def test_bind_all_app_methods_and_explicit_replacement(store):
         assert ws.files.get(LOCK) == data
     with project(store) as ws:
         result = ws.terminal(cmd)
-        assert not result and f"ws-service remove 1.work-2 && {cmd}" in result.stderr
+        assert not result and "ws-service refresh 1.work-2" in result.stderr
         assert ws.terminal(f"ws-service remove 1.work-2 && {cmd}")
         assert rows(ws)[0]["effective"] == sorted(changed)
 
@@ -518,3 +528,81 @@ def test_strict_binding_document(mutation):
     assert read_bindings(sample.encode())["x"].source == "a:shared/kit"
     with pytest.raises(ValueError):
         read_bindings(sample.replace(*mutation).encode())
+
+
+def test_refresh_tracks_source_across_alias_changes_and_saves_once(store, monkeypatch):
+    publish(store, "b")
+    peers = ["a", "b"]
+    with project(store, peers=peers) as ws:
+        assert ws.terminal("ws-service use kit")
+        assert ws.terminal("ws-service use kit --as spare")
+        with store.open("b") as owner:
+            owner.files.write("app/api/new.py", HANDLER)
+            owner.files.write(SERVICE, declaration([ROUTES[1], "GET /api/new"]))
+        assert "ws-service refresh kit" in ws.terminal("ws-service use kit").stderr
+    publish(store, "a")
+    with project(store, peers=peers) as ws:
+        assert "Local name in use" in ws.terminal("ws-service use kit").stderr
+        result = ws.terminal("ws-service use kit-1 --as kit")
+        assert not result and "ws-service refresh kit" in result.stderr
+        before = rows(ws)
+        assert before[0]["effective"] == ROUTES[1:]
+        assert before[0]["additions"] == ["GET /api/new"]
+        assert (
+            json.loads(ws.terminal("ws-service ls --jsonl").stdout.splitlines()[0])
+            == before[0]
+        )
+        assert (
+            "available: GET /api/new (ws-service refresh kit)"
+            in ws.terminal("ws-service ls").stdout
+        )
+        saves = []
+        write = ws.provider.fs.write_many
+
+        def record(files):
+            saves.append(files)
+            return write(files)
+
+        monkeypatch.setattr(ws.provider.fs, "write_many", record)
+        result = ws.terminal("ws-service refresh kit")
+        assert result and result.commit
+        assert result.stdout.splitlines() == [
+            "Refreshed kit from b:shared/kit",
+            "+ GET /api/new",
+            "- GET /api/coverage",
+        ]
+        after = rows(ws)
+        assert after[0]["source"] == "b:shared/kit"
+        assert (
+            after[0]["routes"] == after[0]["effective"] == ["GET /api/new", ROUTES[1]]
+        )
+        assert after[0]["additions"] == []
+        assert after[1] == before[1]
+        repeat = ws.terminal("ws-service refresh kit")
+        assert repeat and repeat.commit is None
+        assert len(saves) == 1
+
+
+def test_refresh_failures_preserve_binding(store, monkeypatch):
+    publish(store)
+    peers = ["owner"]
+    with project(store, peers=lambda: peers) as ws:
+        assert ws.terminal("ws-service use kit")
+        data, head = ws.files.get(LOCK), ws.head
+        assert not ws.terminal("ws-service refresh missing")
+        peers.clear()
+        assert not ws.terminal("ws-service refresh kit")
+        peers.append("owner")
+        with store.open("owner") as owner:
+            owner.files.write(SERVICE, declaration(ROUTES + ["GET /api/missing"]))
+        assert "missing handler" in ws.terminal("ws-service refresh kit").stderr
+        assert rows(ws)[0]["additions"] == []
+        with store.open("owner") as owner:
+            owner.files.write(SERVICE, declaration(ROUTES[:1]))
+
+        def fail(*args):
+            raise OSError("save failed")
+
+        monkeypatch.setattr(ws.provider.fs, "write_many", fail)
+        assert "save failed" in ws.terminal("ws-service refresh kit").stderr
+        assert ws.head == head and ws.files.get(LOCK) == data

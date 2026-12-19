@@ -14,7 +14,8 @@ def test_primer_teaches_discovery_data_access_and_sharing():
     primer = Commons.primer
     assert "run ws-commons search" in primer
     assert primer.index("ws-service ls") < primer.index("ws-service use")
-    assert 'params={"day":' in primer
+    assert "ws-service help" in primer
+    assert "ws-service call" not in primer and "services.get" not in primer
     assert "/commons/NAME/ABOUT.md" in primer
     assert "grants no access to the author's live data" in primer
     assert "If the read fails, report the error" in primer
