@@ -12,6 +12,10 @@ the delegate does is a branch the parent reads with `ws.diff`, takes
 with `ws.take(ref, paths)` and lands with `ws.index.merge`. The answer
 names a commit rather than carrying the work.
 
+For work another session may accept later, see the
+[proposed changes spike](roadmap/proposed-changes.md). It uses fixed
+revisions and a disposable preview, with optional passive delivery.
+
 ## Session directory
 
 Pass a callback to `Toolset`, Agno's `WorkspaceTools` or MCP's
