@@ -121,6 +121,11 @@ def test_open_and_fork_do_not_enumerate_the_worktree(tmp_path, monkeypatch, root
             assert child.files.fs.exists(root)
             assert child.files.read("src/file") == b"contents"
             assert scans == []
+            assert not child.files.fs.isdir("src/file")
+            child.files.write("src/file", b"edited")
+            assert child.files.read("src/file") == b"edited"
+            assert parent.files.read("src/file") == b"contents"
+            assert scans == []
 
 
 def test_implicit_directories_follow_the_worktree_after_checkout(tmp_path):

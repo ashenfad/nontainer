@@ -7,9 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
-- Opening and forking a kvgit workspace now look up the workspace root
-  directly when it has a directory entry. MonkeyFS 0.3.2 also keeps
-  the directory cache across overwrites of existing files.
+- MonkeyFS 0.3.3 lets kvgit workspaces open and fork without scanning
+  the worktree when the workspace root has a directory entry. Batch
+  edits look up metadata for the affected paths and their ancestors.
 - PostgreSQL workspaces use kvgit 0.5.4 or later for binary transfer
   on reads and batch writes. Existing stores need no migration.
 - `PythonConfig(subprocess=True)` lets ordinary workspace Python run
