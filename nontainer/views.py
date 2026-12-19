@@ -48,7 +48,12 @@ import dataclasses
 import json
 import posixpath
 from collections.abc import Iterable
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+from .errors import NotSupportedError
+
+if TYPE_CHECKING:
+    from .workspace.results import FileDescription
 
 #: Reserved store key holding this session's view, when it has one. Not
 #: a file key (the VFS prefixes its own), so no path can collide with
@@ -79,6 +84,21 @@ def read_many(fs: Any, paths: Iterable[str]) -> dict[str, bytes]:
         except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
             continue
     return found
+
+
+def describe_many(fs: Any, paths: Iterable[str]) -> dict[str, FileDescription]:
+    """Ask the effective filesystem for metadata, with no fallback to reads."""
+    try:
+        batch = getattr(fs, "describe_many", None)
+    except PermissionError:
+        # ReadOnlyFS refuses probes outside its fixed set of known methods.
+        batch = None
+    if not callable(batch):
+        raise NotSupportedError("This filesystem does not support describe_many")
+    requested = tuple(dict.fromkeys(paths))
+    rows = batch(requested)
+    # A backend may return extra rows. Never expose keys outside this batch.
+    return {path: rows[path] for path in requested if path in rows}
 
 
 def _record(raw: Any) -> dict | None:
@@ -409,6 +429,11 @@ class ViewFS:
         # What the view hides is left out, as a path that is not a file
         # is: a batch read is no way around the view.
         return read_many(self._fs, [path for path in paths if self._reachable(path)])
+
+    def describe_many(self, paths: Iterable[str]) -> dict[str, FileDescription]:
+        return describe_many(
+            self._fs, (path for path in paths if self._reachable(path))
+        )
 
     def exists(self, path: str) -> bool:
         return self._reachable(path) and self._fs.exists(path)

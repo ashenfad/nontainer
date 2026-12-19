@@ -8,6 +8,14 @@ from typing import Any
 
 
 @dataclass(frozen=True)
+class FileDescription:
+    """Length in bytes and lowercase SHA-256 hex digest of a whole file."""
+
+    size: int
+    sha256: str
+
+
+@dataclass(frozen=True)
 class AttachmentInfo:
     """Metadata for one attached workspace at the time of inspection."""
 
