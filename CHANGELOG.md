@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- `ws-curl -w` and `--write-out` now preserve the response body and print
+  the requested format without adding newlines. Include `\n` in the format
+  to separate the status from the body or terminate the output.
+
 ## 0.31.0 - 2026-12-18
 
 - Pass `Store(provider=...)` a `StoreProvider` with `open`, `heads` and
