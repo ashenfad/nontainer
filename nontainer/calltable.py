@@ -55,13 +55,13 @@ from functools import partial
 from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
 
 from ._kvdoc import KvDocument, MemoryDocument, compact_json, drop_prefixes
-from .errors import BranchExpired, NotSupportedError, ScopeClosed
+from .errors import BranchExpired, NotSupportedError, ScopeClosed, SessionsError
 
 if TYPE_CHECKING:
     from .inbox import Inbox
     from .protocol import Answer, Ask
     from .runtime import Runtime
-    from .store import Store
+    from .store import Ref, Store
     from .workspace import Workspace
 
 __all__ = [
@@ -1181,6 +1181,62 @@ class CallTable:
     def children(self) -> dict[str, Child]:
         """Every delegate's child the table records, by name. A read."""
         return dict(self._records.rows().children)
+
+    def delegate_refs(self, name: str, *, parent: str, source: str) -> tuple[Ref, Ref]:
+        """Original fork point and latest committed answer for a delegate.
+
+        Pass the asking session as ``parent``, the expected fork session as
+        ``source``, and either the short or full child name. Only explicit
+        session forks qualify. Raises :class:`~nontainer.SessionsError`
+        if the child is unavailable or the latest run cannot supply the
+        pair. Reads one table snapshot, without following or pinning heads.
+        """
+        from .store import Ref
+
+        if getattr(self._records, "session", parent) != parent or (
+            self._inbox is not None and self._inbox.name not in (None, parent)
+        ):
+            raise SessionsError("Call table belongs to another session")
+        rows = self._records.rows()
+        name = name.strip()
+        prefix = f"{parent}."
+        key = name if name in rows.children else prefix + name
+        child = rows.children.get(key)
+        if (
+            not name
+            or not key.startswith(prefix)
+            or not child
+            or child.name != key
+            or child.expired
+            or child.unsaid
+            or not child.source
+        ):
+            raise SessionsError("Expected your completed delegate with a fork source")
+        run = rows.latest(key)
+        if (
+            not run
+            or run.tool != "sessions"
+            or run.state != "done"
+            or run.answered != "answered"
+            or run.quiet
+            or not run.ref
+            or run.uncommitted
+        ):
+            raise SessionsError("Expected a completed, committed delegate answer")
+        try:
+            base, tip = Ref.parse(child.source), Ref.parse(run.ref)
+        except ValueError as exc:
+            raise SessionsError("Expected session refs for fork and answer") from exc
+        if (
+            base.tag is not None
+            or base.session != source
+            or base.path is not None
+            or base.commit != child.base
+        ):
+            raise SessionsError("Delegate did not fork from this owner")
+        if tip.session != key or tip.path is not None:
+            raise SessionsError("Answer does not name the delegate session")
+        return base, tip
 
     def pin(self, name: str, *, pinned: bool = True) -> Child:
         """Spare child ``name``'s branch from the sweep until it is

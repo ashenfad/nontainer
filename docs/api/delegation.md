@@ -34,6 +34,7 @@ helper.cancel(name) -> Job   # stops the run (an async one at once): its
                              # answer discarded, a note says so
 helper.pin(name, *, pinned=True); helper.base(name)   # pinned=False takes a pin back
 helper.calls -> CallTable    # where its jobs' runs are kept; .sweep(idle=) is retention
+helper.calls.delegate_refs(name, *, parent, source) -> tuple[Ref, Ref]
 helper.inbox -> Inbox        # where its answers are put as notes
 helper.closed -> bool        # close() has begun; waits on it end at once
 helper.close(); await helper.aclose()   # or: with Sessions(...) as helper
@@ -59,6 +60,23 @@ helper whose runner is another ([sessions.md](../sessions.md#the-helper-nontaine
 A call table or an inbox that belongs to another session is refused
 with `SessionsError`, and so is a table that tells another inbox than
 the helper's, or none: a delegate's answer is its run's note.
+
+For a delegate explicitly forked from another session, read both
+revisions from the asking session's call table in one snapshot.
+
+```python
+base, tip = helper.calls.delegate_refs("fix", parent="reviewer", source="calendar")
+```
+
+Use the short name or the full child name (`reviewer.fix`). With shared
+records, `store.calls("reviewer")` works after the helper closes. The first
+ref names the original fork commit on `calendar`. The second names the
+latest run's committed answer, even if either branch has since moved.
+A running or failed resume never falls back to an earlier answer.
+A missing, swept or withdrawn delegate, a quiet or uncommitted answer,
+a store-tag fork or a mismatched session raises `SessionsError`.
+The read trusts the supplied table and pins neither revision. Coordinate
+retention with sweeping if you need to keep the result.
 
 A run is a row in the call table, and the stops that reach a call
 reach it: `ws-ps kill`, the stop of the turn that asked, and unsaying

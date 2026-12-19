@@ -113,7 +113,9 @@ def test_issue_skill(mode):
             forge.register(ws)
         doc = author.files.read("skills/forge/SKILL.md").decode()
         for ws, block in zip(
-            (author, owner), re.findall(r"```sh\n(.+?)```", doc, re.S), strict=True
+            (author, owner),
+            re.findall(r"```sh\n(.+?)```", doc.partition("## Offer a fix")[0], re.S),
+            strict=True,
         ):
             tools = Toolset(ws, calls=mode, schedules=False)
             for command in block.splitlines():

@@ -66,6 +66,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Enable `ws-gh issue` to report, discuss and close issues across a
   host-selected set of sessions. The optional Forge recipe includes
   a read-only guide and retryable passive notices.
+- Offer a completed delegate's project changes with `ws-gh pr`. Review
+  the pinned diff, check the combined project with `EnvironmentRunner.check`
+  and opt in separately to owner probes and merges. Forge reconciles
+  interrupted decisions on restart. See the [host recipe](docs/recipes.md).
+- Use `CallTable.delegate_refs` to obtain the exact fork and answer
+  revisions, or `nontainer.recipes.preview` to try changes on a scratch copy.
 
 ## 0.32.0 - 2026-12-19
 

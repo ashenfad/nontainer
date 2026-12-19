@@ -20,7 +20,7 @@ from .protocol import validate_session_id
 from .store import Ref
 
 if TYPE_CHECKING:
-    from . import Profile, TerminalResult, Workspace
+    from . import Profile, StateChanges, TerminalResult, Workspace
 
 _USAGE = "ws-env run [--from SESSION[@REV]] [--copy-live] [--] COMMAND [ARG ...]"
 
@@ -59,12 +59,19 @@ class EnvironmentRunner:
         ws.runtime._in_place_commands |= {"ws-env"}
         cmd.runner = self
 
+    def check(self, *argv: str, copy_live: bool = False) -> EnvironmentCheck:
+        """A fixed host command for Forge. Independent of terminal registration."""
+        if not argv or not argv[0]:
+            raise ValueError("Expected a check command")
+        return EnvironmentCheck(self, argv, copy_live)
+
     @contextmanager
     def _workspace(
         self,
         ws: Workspace,
         source: str | Ref | None,
         copy_live: bool,
+        changes: StateChanges | None,
     ) -> Iterator[Workspace]:
         from .calls import (
             _draft_base,
@@ -127,6 +134,8 @@ class EnvironmentRunner:
                 )
             stack.callback(store.delete, trial.session)
             with linked_runtime(ws, trial):
+                if changes is not None:
+                    trial.land(changes.base, changes.theirs)
                 if self.configure:
                     self.configure(trial)
                 yield trial
@@ -139,8 +148,13 @@ class EnvironmentRunner:
         source: str | Ref | None = None,
         copy_live: bool = False,
         stdin: str = "",
+        changes: StateChanges | None = None,
     ) -> TerminalResult:
-        """Run argv from the root. Without source include pending author edits."""
+        """Run argv from the root. Without source include pending author edits.
+
+        Apply optional changes to the private copy before configuring it.
+        The host must approve both revisions and the profile used to run them.
+        """
         if (
             isinstance(argv, (str, bytes))
             or not argv
@@ -149,11 +163,18 @@ class EnvironmentRunner:
         ):
             raise ValueError("Expected a command and arguments")
         script = shlex.join(argv)
-        with self._workspace(ws, source, copy_live) as trial:
+        with self._workspace(ws, source, copy_live, changes) as trial:
             if stdin:
                 trial.files.fs.write("/tmp/ws-env-stdin", stdin.encode())
                 script += " < /tmp/ws-env-stdin"
             return trial.terminal(script)
+
+
+@dataclass(frozen=True)
+class EnvironmentCheck:
+    runner: EnvironmentRunner
+    argv: tuple[str, ...]
+    copy_live: bool
 
 
 def _parse(args: list[str]):

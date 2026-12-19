@@ -6,7 +6,7 @@ import sys
 import pytest
 
 from nontainer import Mount, Profile, Store
-from nontainer.recipes import Commons, SharedSkills, compose
+from nontainer.recipes import Commons, SharedSkills, compose, preview
 
 
 def test_compose_preserves_host_sections_and_skips_absent_guidance():
@@ -112,3 +112,18 @@ def test_scope_composes_two_views_and_releases_after_failure(tmp_path):
         with store.open("reader", profile=base) as ws:
             assert not ws.files.exists("/commons/guide/ABOUT.md")
             assert "ws-commons" not in ws.runtime.commands
+
+
+def test_preview_borrows_exact_revisions_not_worker_head():
+    with Store(memory=True) as store, store.open("planner") as owner:
+        owner.files.write("x", "old")
+        target = owner.ref
+        with store.scratch(target, "worker") as worker:
+            worker.files.write("x", "offered")
+            change = store.changes(target, worker.ref)
+            worker.files.write("x", "later")
+        with preview(store, target, change) as trial:
+            assert trial.files.read("x") == b"offered"
+            trial.files.write("report", "temporary")
+        assert owner.ref == target
+        assert store.sessions() == ["planner", "worker"]

@@ -99,6 +99,9 @@ class FerrySpec:
     read_chunk: Callable[[str], dict] | None = field(default=None, compare=False)
     """Read a continuation from this live command registration only."""
 
+    stdin_after_separator: bool = False
+    """Also capture stdin for a delegated command after --, e.g. ws-gh pr run."""
+
 
 def abspath(cwd: str, arg: str) -> str:
     """A path argument as a workspace-absolute path: an absolute one
@@ -227,9 +230,10 @@ def shell_functions(commands: Mapping[str, Any]) -> str:
                     condition = f'[ "${{1-}}" = {shlex.quote(spec.stdin)} ]'
                 else:
                     condition = '[ -n "$__nt_piped" ]'
-                    scan = """local __nt_arg __nt_piped=
+                    markers = "-|--" if spec.stdin_after_separator else "-"
+                    scan = f"""local __nt_arg __nt_piped=
   for __nt_arg in "$@"; do
-    if [ "$__nt_arg" = "-" ]; then __nt_piped=1; break; fi
+    case "$__nt_arg" in {markers}) __nt_piped=1; break ;; esac
   done\n  """
                 call = f"""{scan}if {condition}; then
     local __nt_data

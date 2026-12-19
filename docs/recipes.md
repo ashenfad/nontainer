@@ -122,3 +122,93 @@ again if you lose a command response.
 This recipe serializes operations inside one coordinator. Keep the ledger
 private to that process. It is intended for small groups with modest
 issue histories. It rewrites one project's list on each change.
+
+## Review a proposed change
+
+[Run the overnight reviewer](../examples/ws_gh.py) with
+`python -m examples.ws_gh`. This offline example schedules a review,
+reproduces a calendar bug, asks a delegate for a repair and sweeps the
+delegate. The owner checks and merges the pinned change after making an
+independent edit. No model calls or Commons mounts are required.
+
+Use one project root across the group. Supply the same call table to
+Forge and the delegation harness. The following setup assumes the host
+has already opened `reviewer` and `owner` and started `jobs`, a
+`Sessions` instance for the reviewer.
+
+```python
+from nontainer import EnvironmentRunner, Profile
+from nontainer.apps import enable_apps
+from nontainer.recipes import Forge
+
+runner = EnvironmentRunner(
+    profile=lambda ctx: Profile() if ctx.target == owner.session else None,
+    configure=enable_apps,
+)
+forge = Forge(
+    store,
+    sessions=[reviewer.session, owner.session],
+    check=runner.check("ws-pytest", "-q"),
+)
+forge.recover()
+forge.register(reviewer, calls=jobs.calls)
+forge.register(owner, merge=True, pr_run=True)
+```
+
+- **Offer.** Use `ws-gh pr create --base calendar --head fix -t "Allow adjacent slots"`
+  after the reviewer's named delegate answers. Forge uses
+  [`CallTable.delegate_refs`](api/delegation.md) to verify the fork source
+  and exact committed answer. When `calls` is omitted Forge reads
+  `store.calls(actor)`. An in-memory table must be passed explicitly.
+  The offer freezes changes under the project root, excludes scratch files
+  outside it and rejects cache edits. Review is limited to 32 entries and
+  256,000 stored bytes. Binary content requires host review.
+- **Check.** The owner runs `ws-gh pr diff 1` on a clean workspace, then
+  `ws-gh pr checks 1`. The configured command runs on a private copy of
+  the current owner revision with the patch applied. The author can run
+  that same command with `-R calendar`. Author checks grant no approval.
+  Give the runner test resources suitable for untrusted code and for
+  disclosure of the command output to both parties. Files are disposable.
+  External effects depend on the profile. Register `ws-env` separately
+  if ordinary disposable commands are also desired.
+- **Probe.** The optional owner grant `pr_run=True` allows arbitrary
+  commands such as `ws-gh pr run 1 -- python -` in a fresh candidate.
+  A failed probe invalidates passing checks. A successful probe alone
+  cannot satisfy the configured check.
+- **Decide.** Only an owner workspace registered with `merge=True`
+  can run `ws-gh pr merge 1`. This grant covers all its proposals.
+  With no host check configured, a fresh diff is sufficient. A different
+  project or cache state, a conflict or a race prevents landing. A
+  conversation-only advance preserves review. Restarting the coordinator
+  drops outstanding approvals. Decline with `ws-gh pr close 1`.
+  Discussion remains available after closing or merging. Historical
+  diffs depend on the original revisions still being available.
+
+Choose `forge.reviewer_primer` or `forge.maintainer_primer` explicitly
+when those roles fit. A host can also provide a Python `check(trial)`
+returning exactly `True`. This owner-only check runs on a
+[`preview`](../examples/proposed_changes.py) copy including the owner's
+stored cache and conversation. The host is responsible for external
+resources. It does not enable author checks or arbitrary probes.
+
+### Recovery contract
+
+Reserve the ledger and `proposals/` tags for one host coordinator.
+Never share a ledger across processes, reuse participant IDs or rewind
+the ledger. Recover before pruning history, deleting projects or
+rewinding an owner. Keep checks independent of Forge itself.
+
+Forge records a decision ID and expected owner revision before applying
+an accepted proposal. It stores the same ID in the owner commit. On
+restart, `forge.recover()` or the next participant command reconciles
+these records. A landed change keeps its original commit even if the
+owner has since made other edits. If the reviewed revision already
+contained the change, `commit` is null. Without evidence of a landing
+or an unchanged, already satisfied target, the PR stays open for a new
+review. Recovery never applies a patch.
+
+The final decision, pending notices and instruction to release the pin
+commit together. Cleanup can be retried. An interrupted submission
+without a durable PR also releases its pin. After a lost response,
+inspect `pr list --state all` or `pr view` before resubmitting. An
+authorized retry of a completed merge returns the recorded result.
