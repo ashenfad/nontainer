@@ -60,6 +60,7 @@ from ..cache import Cache
 from ..environments import EnvironmentContext, _prepare_python
 from ..errors import (
     CommitNotFoundError,
+    HeadMoved,
     LegacyLayoutError,
     NotSupportedError,
     WorkspaceError,
@@ -554,7 +555,7 @@ class Workspace:
         # a commit of its own would not be one.
         if provider.caps.versioned and initialized and not was_dirty:
             if not self._frozen:
-                provider.commit(info={"tool": "init"})
+                self._commit_root(provider)
 
         # The namespaces: plain views onto this workspace (they hold
         # it and no state), built before the runtime so every path
@@ -593,6 +594,29 @@ class Workspace:
     # ------------------------------------------------------------------
     # construction helpers
     # ------------------------------------------------------------------
+
+    def _commit_root(self, provider: WorkspaceProvider) -> None:
+        """Publish only the synthetic baseline, or adopt a peer's root."""
+        guard = getattr(provider, "commit_if_head", None)
+        refresh = getattr(provider, "refresh", None)
+        if not (provider.caps.staging and callable(guard) and callable(refresh)):
+            provider.commit(info={"tool": "init"})
+            return
+        try:
+            guard(provider.head, {"tool": "init"})
+        except HeadMoved as exc:
+            if exc.head is None:
+                raise
+            # Only the root was staged on this previously clean handle.
+            # Never merge it over work already started by another opener.
+            provider.discard()
+            refresh()
+            if (
+                parse_view(provider.kv.get(VIEW_KEY)) != self._view
+                or legacy_keys(provider.kv)
+                or not _quiet_isdir(provider.fs, self._root)
+            ):
+                raise
 
     @staticmethod
     def _normalize_mounts(mounts: Mapping[str, Mount] | None) -> dict[str, Mount]:
