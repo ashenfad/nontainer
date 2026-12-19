@@ -123,9 +123,10 @@ retries within the inbox's retention window. A delivery failure is logged
 and leaves the accepted report in place. Check the list before submitting
 again if you lose a command response.
 
-This recipe serializes operations inside one coordinator. Keep the ledger
-private to that process. It is intended for small groups with modest
-issue histories. It rewrites one project's list on each change.
+This experimental branch lets trusted kvgit workers share a ledger.
+See the [coordination experiment](roadmap/forge-coordination.md) before
+trying it on a disposable store. It rewrites one project's list on
+each change and has bounded retries.
 
 ## Review a proposed change
 
@@ -183,8 +184,9 @@ forge.register(owner, merge=True, pr_run=True)
   can run `ws-gh pr merge 1`. This grant covers all its proposals.
   With no host check configured, a fresh diff is sufficient. A different
   project or cache state, a conflict or a race prevents landing. A
-  conversation-only advance preserves review. Restarting the coordinator
-  drops outstanding approvals. Decline with `ws-gh pr close 1`.
+  conversation-only advance preserves review. New coordinators require fresh
+  review unless the host supplies the same stable `review_policy` ID
+  for equivalent checks. Decline with `ws-gh pr close 1`.
   Discussion remains available after closing or merging. Historical
   diffs depend on the original revisions still being available.
 
@@ -197,19 +199,20 @@ resources. It does not enable author checks or arbitrary probes.
 
 ### Recovery contract
 
-Reserve the ledger and `proposals/` tags for one host coordinator.
-Never share a ledger across processes, reuse participant IDs or rewind
-the ledger. Recover before pruning history, deleting projects or
-rewinding an owner. Keep checks independent of Forge itself.
+Reserve the ledger and proposal tags for cooperating workers using
+this protocol. Never reuse participant IDs or rewind the ledger.
+Recover before pruning history, deleting projects or rewinding an owner.
+Keep checks independent of Forge itself.
 
 Forge records a decision ID and expected owner revision before applying
 an accepted proposal. It stores the same ID in the owner commit. On
 restart, `forge.recover()` or the next participant command reconciles
 these records. A landed change keeps its original commit even if the
 owner has since made other edits. If the reviewed revision already
-contained the change, `commit` is null. Without evidence of a landing
-or an unchanged, already satisfied target, the PR stays open for a new
-review. Recovery never applies a patch.
+contained the change, `commit` is null. When the owner is still at the
+reviewed head, any worker can finish a durably authorized merge, even
+during a list or view command. An unrelated advance without evidence of
+a landing leaves the PR open for review.
 
 The final decision, pending notices and instruction to release the pin
 commit together. Cleanup can be retried. An interrupted submission
