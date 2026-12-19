@@ -279,6 +279,11 @@ def test_dud_input(tmp_path):
         EnvironmentRunner(lambda ctx: Profile()).register(ws)
         result = ws.terminal("echo 'print(6*7)' | ws-env run python -")
         assert result and result.stdout.strip() == "42", result
+        assert (
+            ws.terminal("printf 'one\\ntwo\\n' | ws-env run cat").stdout == "one\ntwo\n"
+        )
+        redirected = ws.terminal("echo hi > input.txt && ws-env run cat < input.txt")
+        assert redirected and redirected.stdout == "hi\n", redirected
 
 
 def test_cache_copy_mounts_and_profile_are_explicit(tmp_path):

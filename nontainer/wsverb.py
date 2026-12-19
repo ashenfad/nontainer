@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import json
 import posixpath
+import shlex
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -76,8 +77,9 @@ class FerrySpec:
     at_path_flags: tuple[str, ...] = ()
     """Flags accepting either literal text or an @file path."""
 
-    stdin: bool = False
-    """Whether a '-' argument requests piped input from the guest."""
+    stdin: bool | str = False
+    """True captures guest input for a '-' argument. A subcommand name
+    captures input whenever that subcommand is invoked, as for ws-env run."""
 
     stderr_prefix: bool = False
     """Whether to prefix stderr with ``"<verb>: "`` when it lacks one.
@@ -220,11 +222,16 @@ def shell_functions(commands: Mapping[str, Any]) -> str:
             if spec.stdin:
                 # Capture only a verb that requested stdin. Base64 preserves trailing
                 # newlines and keeps NUL bytes out of a shell argument.
-                call = f"""local __nt_arg __nt_piped=
+                if isinstance(spec.stdin, str):
+                    scan = ""
+                    condition = f'[ "${{1-}}" = {shlex.quote(spec.stdin)} ]'
+                else:
+                    condition = '[ -n "$__nt_piped" ]'
+                    scan = """local __nt_arg __nt_piped=
   for __nt_arg in "$@"; do
     if [ "$__nt_arg" = "-" ]; then __nt_piped=1; break; fi
-  done
-  if [ -n "$__nt_piped" ]; then
+  done\n  """
+                call = f"""{scan}if {condition}; then
     local __nt_data
     __nt_data=$(python3 -c 'import base64,sys
 data=sys.stdin.buffer.read({STDIN_LIMIT + 1})

@@ -250,7 +250,7 @@ def _command(ws: Workspace) -> _Command:
         return existing
     command = _Command(ws)
     # enable_apps re-registers reset via ws-curl. Never inherit run.
-    spec = FerrySpec("ws-env", map_bare_paths=False, stdin=True)
+    spec = FerrySpec("ws-env", map_bare_paths=False, stdin="run")
     ws.runtime.register_command("ws-env", tag(command, spec), rebind=lambda child: None)
     return command
 
