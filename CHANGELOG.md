@@ -56,8 +56,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   digests without downloading file bodies. Built-in kvgit snapshots,
   tags and publications use digests recorded by MonkeyFS on write.
   Unsupported filesystems and batches containing older files without
-  digests raise `NotSupportedError` (#539). Upgrade all readers before
-  writing new metadata, since older MonkeyFS may ignore the new rows.
+  digests raise `NotSupportedError` (#539).
+- Requires `monkeyfs>=0.4.0` and `sandtrap>=0.10.1`. Upgrade all readers
+  before writing new metadata, since older MonkeyFS versions may ignore
+  the new rows.
 
 ## 0.32.0 - 2026-12-19
 
