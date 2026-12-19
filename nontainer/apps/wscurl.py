@@ -71,7 +71,7 @@ Dispatch directly to the workspace app without a network connection.
   -H 'Name: value'  Set a request header (repeatable)
   -A USER_AGENT     Set the user agent
   -i, --include     Include response status and headers
-  -o, --output FILE Save the response body in the workspace
+  -o, --output FILE Save the body in the workspace or discard it with /dev/null
   -w, --write-out F Print a format with %{http_code} or %{size_download}
                     No automatic newlines. Include \\n in F where needed.
   -f, --fail        Exit 22 on HTTP errors
@@ -384,8 +384,9 @@ def make_curl_command(runtime: "AppRuntime") -> Any:
             ctx.stdout.write("\n")
 
         if out_file is not None:
-            path = out_file
-            ctx.fs.write(abspath(ctx.fs.getcwd(), path), resp.content)
+            path = abspath(ctx.fs.getcwd(), out_file)
+            if path not in ("/dev/null", "//dev/null"):
+                ctx.fs.write(path, resp.content)
         else:
             # The body goes out as bytes. Decoding it to write it back
             # would turn every byte that is not valid UTF-8 into U+FFFD,

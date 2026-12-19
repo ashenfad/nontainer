@@ -321,6 +321,23 @@ def linked_runtime(parent: Workspace, child: Workspace) -> Iterator[Workspace]:
                 parent.runtime._unlink(child.runtime)
 
 
+def _python_note(test: str, tool: str) -> str:
+    return (
+        f"{tool} uses live resources, including calls through `from host import call`. "
+        f"Resetting {test} does not switch Python. Use `ws-curl --env {test}` "
+        "to make requests with persistent test data."
+    )
+
+
+def python_environment_note(ws: Workspace, tool: str) -> str:
+    from .apps.dispatch import app_runtime
+
+    app = app_runtime(ws)
+    if app and (test := app.config.test_environment):
+        return "\n\n" + _python_note(test, tool)
+    return ""
+
+
 def register_wsenv(ws: Workspace, test: str, rebind: Callable[..., Any]) -> None:
     """Reset only the workspace's designated test environment."""
     from termish import CommandResult
@@ -329,12 +346,15 @@ def register_wsenv(ws: Workspace, test: str, rebind: Callable[..., Any]) -> None
 
     usage = f"ws-env reset {test} [--copy-live]"
 
+    note = _python_note(test, "Plain Python")
+
     def command(ctx: Any) -> Any:
         args = list(ctx.args)
         if args in (["--help"], ["-h"]):
             ctx.stdout.write(
                 f"Usage: {usage}\nReset test data across the app and its services. "
                 "Start empty, or request a copy of each live database on first use.\n"
+                f"{note}\n"
             )
             return
         if args not in (["reset", test], ["reset", test, "--copy-live"]):
@@ -342,7 +362,7 @@ def register_wsenv(ws: Workspace, test: str, rebind: Callable[..., Any]) -> None
         copy = len(args) == 3
         reset_environment(ws, test, copy_live=copy)
         choice = "copy live data on first use" if copy else "start empty"
-        ctx.stdout.write(f"Reset {test} ({choice}).\n")
+        ctx.stdout.write(f"Reset {test} ({choice}). {note}\n")
 
     command.__doc__ = usage
     ws.runtime.register_command(

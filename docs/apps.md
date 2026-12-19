@@ -116,6 +116,11 @@ embedder-supplied static assets served alongside the app
 (`AppsConfig.static_assets` — vendored libraries, fonts; the air-gap
 path).
 
+For a quick handler probe, `from host import call` works in the entry
+program passed to `run_python` or the built-in terminal `python`.
+It uses the current resources, which may be live. See
+[Calling a handler](testing.md#calling-a-handler) for its limits.
+
 Deliberately out of scope: websockets/SSE/streaming, background tasks,
 middleware/auth hooks, `llm()` inside handlers, dynamic route segments
 (`[id].py`), multi-file frontend bundling (esbuild/JSX — the no-build

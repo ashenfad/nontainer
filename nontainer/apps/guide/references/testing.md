@@ -15,9 +15,46 @@ def test_limit():
     assert call("items", params={"limit": "0"}).status == 400
 ```
 
-`call` is available inside ws-pytest. Its `.json` is a property.
-Check an HTTP endpoint from the terminal with `ws-curl`. To send JSON
-from a file, use `ws-curl --json @fixture.json` with the target URL.
+`from host import call` also works directly in a Python script or
+`run_python`. Use a literal handler name. Its `.json` is a property.
+Scripts use the current database, which may be live.
+Check an HTTP endpoint with `ws-curl{curl_env}`. To send JSON from a file,
+use `ws-curl{curl_env} --json @fixture.json` with the target URL.
+To print only the status code, add `-o /dev/null -w '%{http_code}'`.
+
+## Checking exceptions and cases
+
+Use a separate top-level `import pytest` in a test file. The runner
+supplies two features inside the sandbox.
+
+```python
+import pytest
+
+
+@pytest.mark.parametrize("bad", [{}, None, [2], [""], "fixture-a"])
+def test_invalid_number(bad):
+    with pytest.raises(ValueError):
+        int(str(bad))
+
+
+@pytest.mark.parametrize("text, expected", [("1", 1), ("-2", -2)])
+def test_number(text, expected):
+    assert int(text) == expected
+```
+
+Subclasses match. A different exception propagates and
+a missing exception fails at the `with` line. Use one exception class
+derived from `Exception`. The callable form and `match=` are unsupported.
+
+Use one decorator per function or method, with comma-separated names
+matching its parameters and a nonempty literal list or tuple of cases.
+A single name receives the entire value. Multiple names need one list
+or tuple of matching length per case. Calls, computed values, custom
+IDs, fixtures and other markers are unsupported. Each case has its own
+setup, teardown and result. Run the whole function by name or quote a
+zero-based ID like `ws-pytest 'tests/test_items.py::test_number[1]'`.
+
+## Working with live data
 
 {selection}A request can touch live host objects. If the workspace provides
 a `store` binding and an isolated `fake`, substitute the latter throughout a check:

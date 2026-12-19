@@ -40,7 +40,7 @@ import ast
 import re
 import shlex
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from .apps.testing import CallError
@@ -300,6 +300,15 @@ class _Test:
     signature."""
     teardown: int = -1
     """``teardown_method`` or ``teardown_function``, by the same rule."""
+    kwargs: str = "{}"
+
+    def entry(self) -> str:
+        fn = self.name.partition("[")[0].rsplit("::", 1)[-1]
+        target = repr(fn) if self.owner else fn
+        return (
+            f"({self.name!r}, {self.owner or 'None'}, {target}, "
+            f"{self.setup}, {self.teardown}, {self.kwargs})"
+        )
 
 
 @dataclass(frozen=True)
@@ -315,6 +324,192 @@ class _Refusal:
     whole: bool = False
     """Stands for a whole class: a selector naming anything inside it
     picks the refusal, as it would have picked one of its tests."""
+
+
+# Only the runner's test module gets these names. Both the context
+# manager and every literal argument execute under the normal view.
+_PYTEST = """\
+class nt__Raises:
+    def __init__(self, expected):
+        if not issubclass(expected, Exception):
+            raise TypeError("pytest.raises expects one exception class")
+        self.expected = expected
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, kind, value, tb):
+        if kind is None:
+            raise AssertionError(f"DID NOT RAISE {self.expected}")
+        self.value = value
+        return isinstance(value, self.expected)
+
+class nt__Pytest:
+    raises = nt__Raises
+
+def nt__identity(fn):
+    return fn
+"""
+
+_MAX_CASES = 256
+
+
+def _literal(node: ast.expr) -> str:
+    # Keep even container construction inside the sandbox. Reject calls,
+    # unpacking and expressions before unparse (including deep unary trees).
+    for child in ast.walk(node):
+        if isinstance(child, ast.UnaryOp) and isinstance(child.operand, ast.Constant):
+            if isinstance(child.op, (ast.UAdd, ast.USub)):
+                continue
+        if isinstance(child, ast.Dict) and None not in child.keys:
+            continue
+        if not isinstance(
+            child, (ast.Constant, ast.Tuple, ast.List, ast.Load, ast.UAdd, ast.USub)
+        ):
+            raise ValueError("case values must be literals")
+    return ast.unparse(node)
+
+
+def _cases(node: Any, mark: ast.Call, bound: bool) -> list[str]:
+    if len(mark.args) != 2 or mark.keywords:
+        raise ValueError("use parametrize('name, other', [(value, other), ...])")
+    spec, rows = mark.args
+    if not isinstance(spec, ast.Constant) or not isinstance(spec.value, str):
+        raise ValueError("use a comma-separated string of parameter names")
+    names = [n.strip() for n in spec.value.split(",")]
+    args = node.args
+    params = [*args.posonlyargs, *args.args][int(bound) :]
+    expected = {a.arg for a in [*params, *args.kwonlyargs]}
+    if (
+        not expected
+        or set(names) != expected
+        or len(names) != len(expected)
+        or args.vararg
+        or args.kwarg
+        or len(args.posonlyargs) > int(bound)
+    ):
+        raise ValueError("names must match the test's keyword parameters exactly")
+    if (
+        not isinstance(rows, (ast.Tuple, ast.List))
+        or not 1 <= len(rows.elts) <= _MAX_CASES
+    ):
+        raise ValueError(f"use a literal list or tuple of 1 to {_MAX_CASES} cases")
+    if sum(1 for _ in ast.walk(mark)) > 4096:
+        raise ValueError("too many literal elements in parametrize")
+    cases = []
+    for index, row in enumerate(rows.elts):
+        if len(names) == 1:
+            values = [row]
+        elif isinstance(row, (ast.Tuple, ast.List)) and len(row.elts) == len(names):
+            values = row.elts
+        else:
+            raise ValueError(f"case [{index}] needs {len(names)} values")
+        cases.append(
+            "{"
+            + ", ".join(
+                f"{key!r}: {_literal(value)}" for key, value in zip(names, values)
+            )
+            + "}"
+        )
+    return cases
+
+
+def _collect_function(
+    node: Any, test: _Test, runnable: list[_Test], refused: list[_Refusal]
+) -> None:
+    bound = bool(test.owner) and "staticmethod" not in _decorator_names(node)
+    marks = [d for d in node.decorator_list if _parametrize(d)]
+    if marks and not isinstance(node, ast.AsyncFunctionDef):
+        try:
+            if len(marks) != 1:
+                raise ValueError("stacked decorators are unsupported")
+            if len(runnable) >= _MAX_CASES:
+                raise ValueError(f"expansion exceeds {_MAX_CASES} tests in this file")
+            cases = _cases(node, marks[0], bound)
+            if len(runnable) + len(cases) > _MAX_CASES:
+                raise ValueError(f"expansion exceeds {_MAX_CASES} tests in this file")
+        except (ValueError, RecursionError) as exc:
+            reason = f"pytest.mark.parametrize: {exc}"
+        else:
+            runnable.extend(
+                replace(test, name=f"{test.name}[{i}]", kwargs=kwargs)
+                for i, kwargs in enumerate(cases)
+            )
+            return
+    else:
+        reason = _refuse_function(node, bound)
+        if reason is None:
+            runnable.append(test)
+            return
+    refused.append(_Refusal(test.name, test.line, reason, (test.name,)))
+
+
+def _parametrize(dec: ast.expr) -> bool:
+    match dec:
+        case ast.Call(
+            func=ast.Attribute(
+                attr="parametrize",
+                value=ast.Attribute(attr="mark", value=ast.Name(id="pytest")),
+            )
+        ):
+            return True
+    return False
+
+
+def _pytest_source(source: str, tree: ast.Module) -> tuple[str, str]:
+    from .apps.testing import _splice
+
+    # Rewrite only AST spans, leaving strings, comments and line numbers
+    # alone. Refuse other import spellings even on guests with pytest installed.
+    imports = []
+    decorators = []
+    contexts = set()
+    raises = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.With):
+            contexts.update(item.context_expr for item in node.items)
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "raises"
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == "pytest"
+        ):
+            raises.add(node)
+        if isinstance(node, ast.Import):
+            if not any(a.name.split(".")[0] == "pytest" for a in node.names):
+                continue
+            if (
+                node.col_offset == 0
+                and len(node.names) == 1
+                and node.names[0].name == "pytest"
+                and not node.names[0].asname
+            ):
+                imports.append((node, "pytest = nt__Pytest"))
+                continue
+            raise CallError("use a separate top-level `import pytest`")
+        if (
+            isinstance(node, ast.ImportFrom)
+            and (node.module or "").split(".")[0] == "pytest"
+            and not node.level
+        ):
+            raise CallError(
+                "use `import pytest` and `pytest.raises` or `pytest.mark.parametrize`"
+            )
+        if isinstance(
+            node, (ast.FunctionDef, ast.AsyncFunctionDef)
+        ) and node.name.startswith("test_"):
+            decorators.extend(
+                (d, "nt__identity") for d in node.decorator_list if _parametrize(d)
+            )
+    if not imports:
+        if decorators:
+            raise CallError("pytest.mark.parametrize requires `import pytest`")
+        return source, ""
+    if raises - contexts:
+        raise CallError("use pytest.raises only as `with pytest.raises(ValueError):`")
+    edits = [*imports, *decorators]
+    return _splice(source, edits), _PYTEST
 
 
 def _refuse_function(node: Any, bound: bool) -> str | None:
@@ -574,16 +769,12 @@ def _class_tests(
     setup = _hook_arity(_hook(chain, "setup_method"))
     teardown = _hook_arity(_hook(chain, "teardown_method"))
     for name, item in methods:
-        decorators = _decorator_names(item)
-        reason = _refuse_function(item, bound="staticmethod" not in decorators)
-        if reason is not None:
-            refused.append(
-                _Refusal(
-                    f"{prefix}::{name}", item.lineno, reason, (f"{prefix}::{name}",)
-                )
-            )
-            continue
-        runnable.append(_Test(f"{prefix}::{name}", item.lineno, owner, setup, teardown))
+        _collect_function(
+            item,
+            _Test(f"{prefix}::{name}", item.lineno, owner, setup, teardown),
+            runnable,
+            refused,
+        )
     for inner in nested:
         _class_tests(
             inner,
@@ -662,10 +853,10 @@ def _enumerate(
 ) -> tuple[list[_Test], list[_Refusal], tuple[str, ...]]:
     """``(runnable, refused, module hooks)`` from a test file's source.
 
-    Runnable is every top-level ``def test_*()`` taking no arguments,
+    Runnable is every top-level ``def test_*()`` taking only case arguments,
     and every ``test_*`` method of a top-level ``class Test*``, as
     pytest collects them. Refused is what pytest would run and this
-    runner cannot: a test taking arguments is asking for a fixture, an
+    runner cannot: an unbound argument asks for a fixture, an
     ``async def`` test needs a plugin, and a test class with an
     ``__init__``, a base this file does not define, or a
     ``unittest.TestCase`` base cannot be built the way it would be.
@@ -701,11 +892,12 @@ def _enumerate(
             continue
         if not node.name.startswith("test_"):
             continue
-        reason = _refuse_function(node, bound=False)
-        if reason is not None:
-            refused.append(_Refusal(node.name, node.lineno, reason, (node.name,)))
-            continue
-        runnable.append(_Test(node.name, node.lineno, setup=up, teardown=down))
+        _collect_function(
+            node,
+            _Test(node.name, node.lineno, setup=up, teardown=down),
+            runnable,
+            refused,
+        )
     if hook_refusals and (runnable or refused):
         covers = tuple(
             dict.fromkeys(
@@ -814,7 +1006,7 @@ if nt__entries and nt__setup_module is not None:
         nt__setup_module()
     except Exception:
         nt__module = nt__tb.format_exc()
-for nt__name, nt__cls, nt__fn, nt__setup, nt__teardown in nt__entries:
+for nt__name, nt__cls, nt__fn, nt__setup, nt__teardown, nt__kwargs in nt__entries:
     nt__t0 = nt__time.perf_counter()
     nt__err = nt__module
     nt__down = None
@@ -834,7 +1026,7 @@ for nt__name, nt__cls, nt__fn, nt__setup, nt__teardown in nt__entries:
             elif nt__setup == 0:
                 nt__up()
             nt__when = "call"
-            nt__fn()
+            nt__fn(**nt__kwargs)
         except Exception:
             nt__err = nt__tb.format_exc()
     if nt__when == "call" and nt__teardown >= 0:
@@ -896,6 +1088,70 @@ class _Program:
     """Composed line of the epilogue's locator raise."""
 
 
+def run_with_call(ws: Any, code: str, **options: Any):
+    """Handle an explicit helper import in the entry program only.
+
+    Use the same composition as tests, with the caller's selected resources.
+    Never select a test database implicitly or re-enter HTTP dispatch.
+    """
+    if "call" not in code or "host" not in code:
+        return None
+    from .apps.dispatch import app_root
+    from .apps.testing import (
+        CALL,
+        REGISTRY,
+        SESSION,
+        called_modules,
+        compose,
+        substitute_call,
+    )
+    from .workspace import PythonResult
+
+    rewritten = substitute_call(code)
+    if rewritten == code:
+        return None
+    modules = called_modules(code, bare=False)
+    try:
+        preamble, spans = compose(ws, modules, app_root(ws), bare=False)
+    except (CallError, OSError, UnicodeError) as exc:
+        return PythonResult(stdout="", error=f"call: {exc}")
+
+    head = _future_header(rewritten)
+    lines = rewritten.splitlines(keepends=True)
+    program = "".join(lines[:head]) + preamble + "".join(lines[head:])
+    if options.get("keep"):
+        options["keep"] = options["keep"] | {CALL}
+    result = ws.runtime.exec_python(program, view=_view(ws), **options)
+    # Drop generated names and aliases of the helper, including under keep.
+    helper = result.namespace.get(CALL)
+    generated = {CALL, REGISTRY, SESSION, *(f"nt__handler_{name}" for name in modules)}
+    namespace = {
+        k: v
+        for k, v in result.namespace.items()
+        if k not in generated and (helper is None or v is not helper)
+    }
+
+    # Keep entry and handler line numbers useful in script diagnostics.
+    def location(match):
+        path, number, fn = match.groups()
+        if not _UNIT_RE.match(path):
+            return match[0]
+        line = int(number)
+        for handler, start, count in spans:
+            if head + start <= line < head + start + count:
+                path, line = handler, line - head - start + 1
+                break
+        else:
+            if line > head + preamble.count("\n"):
+                line -= preamble.count("\n")
+                path = (options.get("inputs") or {}).get("__file__", path)
+        where = f", in {fn}" if fn else ""
+        return f'  File "{path}", line {line}{where}'
+
+    error = _FRAME_RE.sub(location, result.error) if result.error else None
+    return replace(result, namespace=namespace, error=error)
+
+
 def _compose(
     ws: Any,
     rel: str,
@@ -938,6 +1194,8 @@ def _compose(
     # the preamble is what defines it — so the import is rewritten to
     # that name rather than run. After the reading above, which
     # answers for the file the agent wrote.
+    source, shim = _pytest_source(source, ast.parse(source))
+    preamble += shim
     source = substitute_call(source)
     # A `from __future__` import must be the first statement of the
     # module, and a docstring may precede it. Whatever the file puts
@@ -955,13 +1213,7 @@ def _compose(
         for path, start, length in spans
     )
     regions.append(_Region(head + shift + 1, shift + body_lines, rel, -shift))
-    entries = ", ".join(
-        f'("{t.name}", {t.owner}, "{t.name.rsplit("::", 1)[-1]}", '
-        f"{t.setup}, {t.teardown})"
-        if t.owner
-        else f'("{t.name}", None, {t.name}, {t.setup}, {t.teardown})'
-        for t in tests
-    )
+    entries = ", ".join(t.entry() for t in tests)
     if entries:
         entries += ","
     # A hook the file does not define is None, so the epilogue never
@@ -1004,7 +1256,7 @@ def _future_header(source: str) -> int:
 
 #: A frame line in a rendered traceback.
 _FRAME_RE = re.compile(
-    r'^  File "(?P<file>.*)", line (?P<line>\d+)(?:, in (?P<fn>.*))?$'
+    r'^  File "(?P<file>.*)", line (?P<line>\d+)(?:, in (?P<fn>.*))?$', re.MULTILINE
 )
 
 #: The compilation unit the composed program becomes: a sandtrap exec
@@ -1545,6 +1797,7 @@ def _pins(selector: str, name: str, *, whole: bool = False) -> bool:
     stands for a whole class; below a test, it names nothing."""
     return (
         selector == name
+        or selector == name.partition("[")[0]
         or name.startswith(selector + "::")
         or (whole and selector.startswith(name + "::"))
     )
@@ -1806,8 +2059,13 @@ anywhere else is named in a note and not run unless you pass its path.
 A test is plain Python — `assert`, and `from unittest.mock import
 MagicMock` where it needs a fake — and one test function per behaviour,
 so a failure names what broke. Give a shared function its dependencies
-as arguments (`def load(db, limit)`) and a test can call it with one. There are no fixtures, no conftest, no plugins and no
-markers here: setup is the test's own code, written in the test.
+as arguments (`def load(db, limit)`) and a test can call it with one.
+There are no fixtures, no conftest and no plugins.
+
+A top-level `import pytest` supplies `with pytest.raises(ValueError):`
+and one `@pytest.mark.parametrize("x, y", [(1, 2), (3, 4)])` per test.
+Use literal cases. Select all with the test name or one by its index,
+e.g. ws-pytest 'tests/test_math.py::test_add[0]'.
 
 A class Test* runs as pytest runs it: a fresh instance per test, with
 setup_method before each and teardown_method after. A test class with

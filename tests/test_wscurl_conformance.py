@@ -98,6 +98,24 @@ def test_include_and_write_out(aws):
         assert r.stdout == expected
 
 
+def test_null_output_discards_only_the_body(aws):
+    aws.files.write("app/note.txt", "hello")
+    r = aws.terminal(
+        "ws-curl -s -o /dev/null -w '%{http_code} %{size_download}' $APP_ORIGIN/note.txt"
+    )
+    assert r.exit_code == 0, r.stderr
+    assert r.stdout == "200 5"
+    assert not aws.files.fs.exists("/dev/null")
+
+    aws.files.fs.makedirs("/dev", exist_ok=True)
+    aws.files.fs.write("/dev/null", b"keep")
+    for path in ("/dev/null", "/dev/./null", "//dev/null", "../dev/null"):
+        r = aws.terminal(f"ws-curl --output {path} $APP_ORIGIN/note.txt")
+        assert r.exit_code == 0, (path, r)
+        assert r.stdout == ""
+        assert aws.files.fs.read("/dev/null") == b"keep"
+
+
 def test_write_out_preserves_body_newlines(aws):
     aws.files.write("app/note.txt", "one\ntwo\n")
     r = aws.terminal("ws-curl -w '\\n%{http_code}' $APP_ORIGIN/note.txt")

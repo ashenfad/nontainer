@@ -80,7 +80,7 @@ in a note (the first few, and a count), and runs when you pass its
 path: `ws-pytest examples/test_demo.py`.
 
 Inside a file, every top-level `def test_*()` taking no arguments runs.
-A test that takes an argument is asking for a fixture, and there are
+An argument left unbound by parametrization asks for a fixture, and there are
 none — that is reported as an error rather than skipped, because a test
 that silently never runs is worse than one that says why. An `async
 def` test is an error too: running one needs a plugin, and there are
@@ -126,6 +126,40 @@ setup they were written against — define it with no parameters, and set
 what the tests share with `global`. An `async` hook is refused the same
 way.
 
+## Checking exceptions and cases
+
+Use a separate top-level `import pytest` in a test file. The runner
+supplies two features inside the sandbox.
+
+```python
+import pytest
+
+
+@pytest.mark.parametrize("bad", [{}, None, [2], [""], "fixture-a"])
+def test_invalid_number(bad):
+    with pytest.raises(ValueError):
+        int(str(bad))
+
+
+@pytest.mark.parametrize("text, expected", [("1", 1), ("-2", -2)])
+def test_number(text, expected):
+    assert int(text) == expected
+```
+
+Subclasses match. A different exception propagates and
+a missing exception fails at the `with` line. Use one exception class
+derived from `Exception`. The callable form and `match=` are unsupported.
+
+Use one decorator per function or method, with comma-separated names
+matching its parameters and a nonempty literal list or tuple of cases.
+A single name receives the entire value. Multiple names need one list
+or tuple of matching length per case. Calls, computed values, custom
+IDs, fixtures and other markers are unsupported. Each case has its own
+setup, teardown and result. Run the whole function by name or quote a
+zero-based ID like `ws-pytest 'tests/test_items.py::test_number[1]'`.
+
+Expansion is limited to 256 tests in the file at each decorator and 4096 syntax nodes per decorator.
+
 ## The flags
 
 | ws-pytest | what it does here |
@@ -149,7 +183,7 @@ Refused, each with the idiom that replaces it: `-s` (there is no
 capture to disable — a test's stdout is already in the report), `--lf`
 (nothing here outlives the call to remember a last run; name the test),
 `-p` (there are no plugins), `--co` (use `-q` with a path), `-m` and
-markers (select with `-k`), `--fixtures`, `--pdb`, `--cov`. A
+selection markers (select with `-k`), `--fixtures`, `--pdb`, `--cov`. A
 `tests/conftest.py` is reported in the run as unread rather than
 silently ignored.
 
@@ -230,11 +264,27 @@ rather than the verb's.
 
 ## Calling a handler
 
-A handler is the one unit ordinary Python cannot reach: importing it
-and calling `get(req)` by hand fails, because `db` and `cache` are not
-module attributes, and it would skip the envelope anyway. So there is
-one helper, `call`, imported the way a handler imports its own
-dependencies:
+With apps enabled, import `call` directly in a test, a `run_python`
+snippet or the entry script passed to Nontainer's built-in `python`.
+Try a handler in the terminal with this command.
+
+```sh
+python -c 'from host import call; print(call("scores", params={"limit": "2"}).json)'
+```
+
+**Scripts use the current resources, which can be live.** Importing
+`call` does not switch environments. If the host provides a test
+environment named `test`, use `ws-curl --env test` to check HTTP routing
+and file access rules against that environment. Its data may persist
+across requests. Resetting it with `ws-env reset test` leaves Python on
+live data.
+
+Import the helper in the entry program and use literal handler names.
+It is unavailable to
+imported modules and handlers. A host object named `call` takes
+precedence in ordinary scripts.
+
+For a repeatable test, put the same import in the test file.
 
 ```python
 # tests/test_scores.py
@@ -277,13 +327,10 @@ call(module, method="GET", path=None, *, params=None, body=None,
      json=None, headers=None, **objects) -> TestResponse
 ```
 
-- The import is the test's way of asking for the helper, not a module
-  attribute it fetches: `call` closes over the handlers composed into
-  this one test program, so there is nothing for `host` to hand out
-  and the statement is rewritten to that closure in place. A bare
-  `call` with no import still works, for tests written before the
-  spelling existed. A handler that imports `call` gets the ImportError
-  it would get in a request — the helper is the test tier's.
+- Nontainer rewrites the import to a helper that closes over the
+  handlers in this program. Looking up `host.call` dynamically won't
+  find it. Only `ws-pytest` supports the older bare `call` spelling
+  without an import.
 - `module` is the handler's name under `app/api/`, as a plain string.
   It has to be a literal: the handler is composed into the test program
   before the test runs, so a computed name is refused by name.
