@@ -406,6 +406,13 @@ ws.lock: threading.RLock
     # with tool calls. RLock: safe to hold around locked public calls.
 ```
 
+`with ws.rollback_if_clean() as rollback:` holds the same lock for one
+operation. If the provider supports staging and starts clean, call
+`rollback()` once inside the block to discard the operation's staged file
+and cache writes. Otherwise `rollback` is `None`, which protects pending
+work. Leaving the block does not commit or discard anything automatically.
+External effects such as writes to a host database survive rollback.
+
 ## `Profile` — a session's world as one value
 
 ```python

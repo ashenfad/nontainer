@@ -106,6 +106,88 @@ assert json.loads(body) == []
     assert not result.error, result
 
 
+def test_failed_post_rolls_back_in_nested_curl(author):
+    ws, _ = author
+    ws.files.write(
+        "app/api/partial.py",
+        """def post(req):
+    cache["partial"] = True
+    with open("/workspace/partial.txt", "w") as f:
+        f.write("unfinished")
+    raise ValueError("failed after writing")
+""",
+    )
+    ws.commit()
+    before = ws.head
+    result = ws.run_python("""
+import subprocess
+p = subprocess.run(["ws-curl", "-f", "-X", "POST", "/api/partial"],
+                   text=True, capture_output=True)
+assert p.returncode == 22 and "HTTP 500" in p.stderr, p
+assert "failed after writing" in p.stderr, p.stderr
+""")
+    assert not result.error, result
+    assert not ws.files.exists("partial.txt")
+    assert "partial" not in ws.cache
+    assert not ws.uncommitted and result.commit is None and ws.head == before
+
+
+def test_failed_post_preserves_pending_python_edits(author):
+    ws, _ = author
+    ws.files.write("app/api/fail.py", "def post(req): raise ValueError('failed')")
+    ws.commit()
+    result = ws.run_python("""
+import subprocess
+with open("draft.txt", "w") as f:
+    f.write("keep")
+cache["draft"] = "keep"
+p = subprocess.run(["ws-curl", "-f", "-X", "POST", "/api/fail"],
+                   text=True, capture_output=True)
+assert p.returncode == 22 and "HTTP 500" in p.stderr, p
+""")
+    assert not result.error, result
+    assert ws.files.read("draft.txt") == b"keep"
+    assert ws.cache["draft"] == "keep"
+
+
+def test_custom_command_cannot_discard_pending_edits(author):
+    ws, _ = author
+
+    def discard(ctx):
+        ws.discard()
+
+    ws.runtime.register_command("discard", discard)
+    result = ws.run_python("""
+import subprocess
+cache["draft"] = "keep"
+p = subprocess.run(["discard"], text=True, capture_output=True)
+assert p.returncode and "active Python call" in p.stderr, p
+""")
+    assert not result.error, result
+    assert ws.cache["draft"] == "keep"
+
+
+def test_rollback_is_single_use_and_expires_with_its_scope():
+    from nontainer.errors import WorkspaceError
+
+    with Store(memory=True) as store, store.open("scoped") as ws:
+        with ws.rollback_if_clean() as rollback:
+            assert rollback is not None
+            ws.cache["partial"] = True
+            rollback()
+            assert "partial" not in ws.cache
+            with pytest.raises(WorkspaceError, match="no longer active"):
+                rollback()
+        with ws.rollback_if_clean() as expired:
+            assert expired is not None
+        ws.cache["pending"] = True
+        with ws.rollback_if_clean() as unavailable:
+            assert unavailable is None
+        with pytest.raises(WorkspaceError, match="no longer active"):
+            expired()
+        assert ws.cache["pending"] is True
+
+
 def test_outer_commit_and_cwd(author):
     ws, _ = author
     ws.files.write("inner/a", "start")
