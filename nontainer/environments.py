@@ -330,10 +330,8 @@ def _python_note(test: str, tool: str) -> str:
 
 
 def python_environment_note(ws: Workspace, tool: str) -> str:
-    from .apps.dispatch import app_runtime
-
-    app = app_runtime(ws)
-    if app and (test := app.config.test_environment):
+    command = ws.runtime.commands.get("ws-env")
+    if test := getattr(command, "_test_environment", None):
         return "\n\n" + _python_note(test, tool)
     return ""
 
@@ -365,6 +363,7 @@ def register_wsenv(ws: Workspace, test: str, rebind: Callable[..., Any]) -> None
         ctx.stdout.write(f"Reset {test} ({choice}). {note}\n")
 
     command.__doc__ = usage
+    setattr(command, "_test_environment", test)
     ws.runtime.register_command(
         "ws-env", tag(command, FerrySpec(verb="ws-env")), rebind=rebind
     )
