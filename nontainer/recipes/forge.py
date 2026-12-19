@@ -33,7 +33,6 @@ from . import preview, proposals
 _LOG = logging.getLogger(__name__)
 _OUTBOX = ":notices"
 _INTENT = ":intent"
-_REVISION = ":revision"
 _REVIEWS = ":reviews"
 
 
@@ -42,14 +41,13 @@ class _Retry(Exception):
 
 
 def _commit(journal, info):
-    # The public workspace commit may combine unrelated edits. Touch one
-    # common key with distinct values so even disjoint writes conflict.
-    from kvgit import ConcurrencyError, MergeConflict
-
-    journal.cache[_REVISION] = uuid4().hex
+    # An attempt owns a private handle. Its local base stays fixed
+    # between reading the ledger and committing this transition.
     try:
-        journal.commit(info)
-    except (MergeConflict, ConcurrencyError) as exc:
+        journal.commit(info, expect_head=journal.head)
+    except HeadMoved as exc:
+        if exc.head is None:
+            raise
         raise _Retry from exc
 
 
@@ -490,9 +488,8 @@ class Forge:
             # A peer can land the decision and drop its tag before this
             # workspace reaches land(). Never refresh over pending writes.
             with ws.lock:
-                if not ws.uncommitted and ws.head != self.store.provider.heads()[actor]:
-                    ws.provider.refresh()
-                    ws.runtime.mark_stale()
+                if not ws.uncommitted:
+                    ws.refresh()
         self._send()
         return result
 
@@ -795,8 +792,8 @@ class Forge:
 
             def prepare_pin(item):
                 row.update(_pin(item))
-                # Confirm ledger writability and record the unique tag name
-                # before retention. No mutable reservation to abandon.
+                # Recheck the ledger before retention. A clean guarded
+                # commit verifies freshness without writing a reservation.
                 _commit(
                     journal,
                     {"tool": "ws-gh", "action": "prepare-pin", "tag": item.name},
