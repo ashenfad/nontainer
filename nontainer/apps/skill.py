@@ -100,6 +100,11 @@ def skill_files(config: AppsConfig | None = None) -> dict[str, bytes]:
                         "before testing. This discards prior test changes and asks the host to copy "
                         "each database on first use, including those behind services. "
                         f"Verify the data with `ws-curl --env {test_env}`.\n\n"
+                        "Reset leaves ordinary Python on live data, including `host.call`. "
+                        "If `ws-env --help` lists `run`, use `ws-env run python script.py` "
+                        "for a disposable check. Each run starts fresh and discards its "
+                        "files and data on exit. Use `ws-env run --copy-live python script.py` "
+                        "to request a fresh copy for that run.\n\n"
                     )
                 data = data.replace(b"{selection}", selection.encode()).replace(
                     b"{curl_env}", f" --env {test_env}".encode() if test_env else b""
@@ -167,7 +172,8 @@ without bundling or type checking. Keep any helper modules in dist/."""
         "test_selection": (
             f"`test_app`, `ws-pytest` and `ws-curl --env {test_env}` share test data. "
             f"`ws-env reset {test_env} --copy-live` discards prior test changes and "
-            "requests a copy of live data. Plain `ws-curl` uses live data."
+            "requests a copy of live data. Plain `ws-curl` and ordinary Python "
+            "still use live data, including `host.call`."
             if test_env
             else "Use an isolated test binding for writes."
         ),

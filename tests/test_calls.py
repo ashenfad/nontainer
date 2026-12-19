@@ -274,6 +274,25 @@ def test_a_preview_request_during_a_forked_call_leaves_it_free_to_land(
 # -- what runs in place ----------------------------------------------------------
 
 
+def test_registered_in_place_command_is_local_and_matches_literal_names(ws):
+    tools = Toolset(ws, calls="fork")
+
+    def local(ctx):
+        ctx.stdout.write("local result\n")
+
+    ws.runtime.register_command("host.report", local, in_place=True)
+    out = tools.terminal("echo ready && host.report | cat > result")
+    assert not out.is_error, out.text
+    assert ws.files.read("result") == b"local result\n"
+    assert "landed" not in ws.log(limit=1)[0].info
+
+    out = tools.terminal("echo hostXreport host.report-more my-host.report > other")
+    assert not out.is_error, out.text
+    assert "landed" in ws.log(limit=1)[0].info
+    with ws.fork("child") as child:
+        assert "host.report" not in child.runtime.commands
+
+
 def test_a_command_naming_ws_git_runs_in_place(ws):
     register_wsgit(ws)
     toolset = Toolset(ws, calls="fork")

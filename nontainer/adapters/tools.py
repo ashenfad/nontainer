@@ -638,7 +638,8 @@ class Toolset:
     change no longer applies when it ends is not applied; its result
     says so and where the change is kept, and is marked an error. A
     workspace that can't fork its calls, and a terminal command that
-    names ``ws-git``, run in place as with the default ``"in_place"``.
+    names a verb registered with ``in_place=True`` (e.g. ``ws-git``), run
+    in place as with the default ``"in_place"``.
 
     Every ``terminal``, ``run_python`` and ``test_app`` call is recorded
     in the call table attached to the workspace (:mod:`nontainer.calltable`):
@@ -1240,7 +1241,7 @@ class Toolset:
         """Run a shell script in the persistent workspace, starting at
         ``cwd`` (default: the workspace root). A ``cd`` lasts for the
         call only."""
-        from ..calls import names_ws_git
+        from ..calls import _names_command
 
         root = self.workspace.root
 
@@ -1278,7 +1279,10 @@ class Toolset:
             command,
             work,
             render,
-            in_place=names_ws_git(command),
+            in_place=any(
+                _names_command(command, name)
+                for name in self.workspace.runtime.in_place_commands
+            ),
             delegate_wait=delegate_wait,
         )
 

@@ -145,10 +145,16 @@ call's path; the next forked call and `ws.close()` wait for it.
   one whose calls don't commit (`autocommit` off, agno's
   `commit="turn"`), one with trees attached (`ws.files.attach`, `ws-git
   worktree add`), which belong to the open workspace and not to its
-  commit, and a terminal command that names `ws-git`, whose
-  index and graph live in the workspace's own bookkeeping, which a land
-  leaves where it is. A `ws-git` reached another way inside a forked
-  call refuses and says to run it as a command of its own.
+  commit, and a terminal script naming a command registered with
+  [`in_place=True`](runtime.md). This includes `ws-git`, whose index
+  and graph live in the workspace's own bookkeeping.
+- The whole script runs in place, including pipelines and compound
+  commands. Matching looks for the literal name bounded by the start
+  or end of the script or characters outside letters, digits, underscore
+  and hyphen. Quoted text and comments can match. Names assembled by
+  expansion or invoked from another file can be missed. A `ws-git`
+  reached indirectly inside a forked call refuses and says to run it
+  as a command of its own.
 
 ```python
 from nontainer.calls import run_forked, land_call, unforkable, Landing, names_ws_git
@@ -393,7 +399,8 @@ so the agent answers the person at once instead of after the call.
 - The toolset's fence is let go when the stand-in returns, so the calls
   that follow run beside the detached one, each on its own fork. The
   agent's own `ws-ps` can then read and stop it.
-- A call that runs in place never detaches: one naming `ws-git`, a
+- A call that runs in place never detaches. This includes a script naming
+  an in-place command such as `ws-git`, a
   `test_app` run through an embedder's own `apps`, and every call on a
   workspace that can't fork. `file_write`, `file_edit`, `view_image` and
   `sessions` run to their end as before, except a `sessions` ask that

@@ -42,6 +42,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ws-curl -o /dev/null` discards the response body and preserves
   `--write-out` output.
 
+### Disposable commands
+
+- Register `EnvironmentRunner` to run a command against pending edits
+  or an allowed project revision with fresh test resources. Existing
+  `ws-env reset` continues to address persistent app test data.
+- Register a terminal command with `in_place=True` when it needs the
+  original workspace even under forked tool calls.
+
 ## 0.32.0 - 2026-12-19
 
 - MonkeyFS 0.3.3 lets kvgit workspaces open and fork without scanning

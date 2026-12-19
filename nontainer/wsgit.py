@@ -336,7 +336,7 @@ def register_wsgit(ws: Any) -> bool:
     fn = tag(make_wsgit_command(ws), FERRY)
     # Framework-owned: a fork/snapshot rebuilds this bound to itself
     # instead of inheriting the parent-bound closure (the fork-bleed).
-    ws.runtime.register_command("ws-git", fn, rebind=register_wsgit)
+    ws.runtime.register_command("ws-git", fn, rebind=register_wsgit, in_place=True)
     return True
 
 

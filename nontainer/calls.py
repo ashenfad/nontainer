@@ -44,7 +44,8 @@ machine parks under that commit, which is where the next call starts.
 - a workspace with trees attached (``ws.files.attach``, ``ws-git
   worktree add``): an attachment belongs to the open workspace, not to
   its commit, so a scratch session would not see it;
-- a terminal command that names ``ws-git``. The agent's git keeps its
+- a terminal script naming a command registered with ``in_place=True``,
+  such as ``ws-git``. The agent's git keeps its
   index and commit graph in the session's own bookkeeping, which a land
   leaves where it is, so a ws-git verb has to run on the session
   itself. A ``ws-git`` reached some other way inside a forked call (a
@@ -82,8 +83,6 @@ __all__ = [
 
 T = TypeVar("T")
 
-_WS_GIT = re.compile(r"(?<![\w-])ws-git(?![\w-])")
-
 _WS_GIT_REFUSAL = (
     "ws-git: can't run inside this call, which runs on a fork of the session; "
     "the agent's git lives in the session itself. Run ws-git as a terminal "
@@ -117,9 +116,15 @@ class Landing:
         return self.held is None and not self.killed
 
 
+def _names_command(command: str, name: str) -> bool:
+    # Conservative text match across the whole script, including pipelines,
+    # assignments and quoted arguments. Shell expansion can hide a name.
+    return re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", command) is not None
+
+
 def names_ws_git(command: str) -> bool:
     """Whether a terminal command names the ``ws-git`` verb."""
-    return bool(_WS_GIT.search(command))
+    return _names_command(command, "ws-git")
 
 
 def unforkable(ws: Workspace, *, require_autocommit: bool = True) -> str | None:
