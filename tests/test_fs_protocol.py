@@ -183,12 +183,11 @@ def test_metadata_fields_agree_except_for_the_optional_file_digest():
     def fields(cls: type) -> list[tuple[str, str]]:
         return [(f.name, str(f.type)) for f in dataclasses.fields(cls)]
 
-    expected = fields(termish.fs.FileMetadata)
-    # MonkeyFS 0.3.x and 0.4.x are both supported here.
-    if hasattr(monkeyfs.FileMetadata, "sha256"):
-        expected.append(("sha256", "str | None"))
-        assert monkeyfs.FileMetadata(0, "", "", False).sha256 is None
-    assert fields(monkeyfs.FileMetadata) == expected
+    assert fields(monkeyfs.FileMetadata) == [
+        *fields(termish.fs.FileMetadata),
+        ("sha256", "str | None"),
+    ]
+    assert monkeyfs.FileMetadata(0, "", "", False).sha256 is None
 
 
 # -- the conformance kits ------------------------------------------------

@@ -2157,3 +2157,24 @@ def test_racing_warms_boot_one_guest():
         assert errors == [] and made == [1]
     finally:
         w.close()
+
+
+def test_guest_writes_have_frozen_descriptions_without_booting_a_guest():
+    from hashlib import sha256
+
+    from nontainer import FileDescription, Store
+
+    factory = lambda: DudExecutor(backend="subprocess")
+    with (
+        Store(memory=True) as store,
+        store.open("guest", executor_factory=factory) as ws,
+    ):
+        assert ws.terminal("printf shell > from-sh")
+        assert ws.run_python("open('from-py', 'wb').write(b'python')")
+        ws.commit()
+        with store.resolve(ws.ref, executor_factory=factory) as frozen:
+            assert frozen.files.describe_many(["from-sh", "from-py"]) == {
+                "from-sh": FileDescription(5, sha256(b"shell").hexdigest()),
+                "from-py": FileDescription(6, sha256(b"python").hexdigest()),
+            }
+            assert frozen.runtime.executor._session is None

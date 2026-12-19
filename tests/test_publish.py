@@ -10,6 +10,7 @@ than a parent pointer.
 import dataclasses
 import json
 import threading
+from hashlib import sha256
 from types import MappingProxyType
 
 import pytest
@@ -57,7 +58,9 @@ def to_legacy_table(ws):
     table = {}
     for key in list(kv.keys()):
         if VirtualFS.is_metadata_key(key):
-            table[VirtualFS.path_for_metadata_key(key)] = json.loads(kv[key])
+            row = json.loads(kv[key])
+            row.pop("sha256", None)
+            table[VirtualFS.path_for_metadata_key(key)] = row
             del kv[key]
     kv[VirtualFS.METADATA_KEY] = json.dumps(table).encode()
     ws.commit(info={"tool": "legacy"})
@@ -626,6 +629,10 @@ def test_a_publication_outlives_its_session(tmp_path):
     # because the publication brings its own branch — which the read
     # borrows rather than minting the store's own anchor.
     anchored = store.tags.at("scoreboard/v1")
+    assert (
+        anchored.files.describe_many("app/index.html")["app/index.html"].sha256
+        == sha256(b"<h1>scores</h1>").hexdigest()
+    )
     assert anchored.files.read("app/index.html") == b"<h1>scores</h1>"
     anchored.close()
     assert "@store/anchor" not in store._branches()
@@ -1590,6 +1597,10 @@ def test_publishing_an_old_format_state_writes_rows_and_leaves_the_table(tmp_pat
         ]
         body = snapshot.files.read("/workspace/app/index.html")
         assert snapshot.files.fs.stat("/workspace/app/index.html").size == len(body)
+        assert (
+            snapshot.files.describe_many("app/index.html")["app/index.html"].sha256
+            == sha256(body).hexdigest()
+        )
     finally:
         snapshot.close()
     ws.close()

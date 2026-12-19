@@ -1,5 +1,7 @@
 """KvgitProvider.merge: cross-branch merge at the provider layer."""
 
+from hashlib import sha256
+
 import pytest
 
 from nontainer import (
@@ -181,6 +183,9 @@ def test_a_deleted_side_leaves_a_row_describing_the_merged_bytes(kv_ws):
         body = kv_ws.files.read("/workspace/a.txt")
         assert b"<<<<<<< " in body
         assert kv_ws.files.fs.stat("/workspace/a.txt").size == len(body)
+        assert (
+            kv_ws.files.fs.stat("/workspace/a.txt").sha256 == sha256(body).hexdigest()
+        )
     finally:
         fork.close()
 
@@ -298,6 +303,9 @@ def test_merged_sizes_recomputed(kv_ws):
         assert out.conflicts == ()
         body = kv_ws.terminal("cat doc.txt").stdout.encode()
         assert kv_ws.files.fs.stat("/workspace/doc.txt").size == len(body)
+        assert (
+            kv_ws.files.fs.stat("/workspace/doc.txt").sha256 == sha256(body).hexdigest()
+        )
         # One commit: the size rides in the merge, not in a follow-up.
         assert out.commit == _provider(kv_ws).head
         assert [e.id for e in kv_ws.log()][:2] == [out.commit, before]

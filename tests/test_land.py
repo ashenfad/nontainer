@@ -7,6 +7,8 @@ the same directory) and commits its result there; the host lands the
 change from the fork point to that result onto the session.
 """
 
+from hashlib import sha256
+
 import pytest
 
 from nontainer import (
@@ -88,6 +90,11 @@ def test_land_carries_files_and_cache_from_a_fork(tmp_path, store, ws):
     assert landed is not None and ws.head == landed
     assert ws.files.read("/workspace/out.txt") == b"result"
     assert ws.files.fs.stat("/workspace/out.txt").modified_at == stamps["out"]
+    with store.resolve(ws.ref) as frozen:
+        assert (
+            frozen.files.describe_many("out.txt")["out.txt"].sha256
+            == sha256(b"result").hexdigest()
+        )
     assert not ws.files.exists("/workspace/gone.txt")
     assert ws.files.fs.isdir("/workspace/w/empty")
     assert ws.files.fs.getcwd() == "/workspace"

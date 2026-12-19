@@ -920,11 +920,7 @@ wheels = [
 [[package]]
 name = "monkeyfs"
 version = "0.3.3"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/4d/f9/fb46b5ad0f3ce852bdcc6e8d0e2d53d720d54f535d5eb2c8e2e5182f4396/monkeyfs-0.3.3.tar.gz", hash = "sha256:85cb5e87540856adf978363da4256d7b4c6d99c9276ba60840b0437c656b3a76", size = 185813, upload-time = "2026-12-19T08:53:32.332Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/1c/e9/01346eac779902ceef697a0e8515c7362ad11d2cabdc8485bc655c6a3567/monkeyfs-0.3.3-py3-none-any.whl", hash = "sha256:1746845ae86209245cf304367a3225ebdc9d565b842b3435627d16c20134f7ff", size = 92178, upload-time = "2026-12-19T08:53:31.472Z" },
-]
+source = { git = "https://github.com/ashenfad/monkeyfs.git?rev=0ab2e2baf4e97eed45f9479f27631fc3081fc669#0ab2e2baf4e97eed45f9479f27631fc3081fc669" }
 
 [[package]]
 name = "nontainer"
@@ -988,7 +984,7 @@ requires-dist = [
     { name = "kvgit", extras = ["postgres"], marker = "extra == 'postgres'", specifier = ">=0.5.4,<0.6" },
     { name = "matplotlib", marker = "extra == 'dev'" },
     { name = "mcp", marker = "extra == 'mcp'", specifier = ">=1.19,<2" },
-    { name = "monkeyfs", specifier = ">=0.3.3" },
+    { name = "monkeyfs", git = "https://github.com/ashenfad/monkeyfs.git?rev=0ab2e2baf4e97eed45f9479f27631fc3081fc669" },
     { name = "numpy", marker = "extra == 'dev'" },
     { name = "pandas", marker = "extra == 'dev'" },
     { name = "playwright", marker = "extra == 'apps'", specifier = ">=1.40" },
