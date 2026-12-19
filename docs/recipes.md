@@ -68,11 +68,11 @@ text. Keep them in ordinary context, separate from host instructions.
 
 ## Report issues between sessions
 
-> Local branch note. The Forge sections below document main. See the
-> [coordination experiment](roadmap/forge-coordination.md) for this
-> branch's changed recovery semantics and provider limitations.
+> This branch experiments with multiple trusted kvgit workers. See the
+> [coordination notes](roadmap/forge-coordination.md) before trying it
+> on a disposable store. Every writer must use the same protocol.
 
-Use one `Forge` per ledger in a trusted store. The host owns a separate
+Use `Forge` in a trusted store. The host owns a separate
 session called `.forge` by default. Reserve it for the recipe. Use stable
 participant IDs and keep them distinct from the ledger. Every participant
 can see the other participants' issues. This example needs no Commons
@@ -118,15 +118,13 @@ By default, Forge records a passive notice for the owner and author,
 excluding the actor, in the same commit as the change. These notices wait
 for an independently started turn. Set `notify=False` to disable them.
 To retry interrupted deliveries, call `forge.recover()` when starting
-the host. Successful commands also retry delivery. Event IDs deduplicate
-retries within the inbox's retention window. A delivery failure is logged
-and leaves the accepted report in place. Check the list before submitting
-again if you lose a command response.
+the host. Successful commands retry delivery for the addressed project.
+Event IDs deduplicate retries within the inbox's retention window.
+A delivery failure is logged and leaves the accepted report in place.
+Check the list before submitting again if you lose a command response.
 
-This experimental branch lets trusted kvgit workers share a ledger.
-See the [coordination experiment](roadmap/forge-coordination.md) before
-trying it on a disposable store. It rewrites one project's list on
-each change and has bounded retries.
+Each change rewrites one project's list. All projects on one ledger
+share its head, so concurrent writes can require bounded retries.
 
 ## Review a proposed change
 
@@ -206,13 +204,20 @@ Keep checks independent of Forge itself.
 
 Forge records a decision ID and expected owner revision before applying
 an accepted proposal. It stores the same ID in the owner commit. On
-restart, `forge.recover()` or the next participant command reconciles
-these records. A landed change keeps its original commit even if the
+restart, `forge.recover()` or the next command targeting that project
+reconciles these records. A landed change keeps its original commit even if the
 owner has since made other edits. If the reviewed revision already
 contained the change, `commit` is null. When the owner is still at the
 reviewed head, any worker can finish a durably authorized merge, even
 during a list or view command. An unrelated advance without evidence of
 a landing leaves the PR open for review.
+
+Ordinary commands only help their own project. For example, if Calendar
+is offline during a merge, an issue or PR in Staffing can still proceed.
+`forge.recover()` tries all projects with pending work. If individual
+decisions or pin cleanups fail, it raises an `ExceptionGroup` after
+visiting the others. Inspect the named failures, restore access and run
+recovery again. Inbox delivery failures are logged and remain queued.
 
 The final decision, pending notices and instruction to release the pin
 commit together. Cleanup can be retried. An interrupted submission
