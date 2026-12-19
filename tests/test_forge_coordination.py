@@ -198,7 +198,7 @@ def test_close_wins_before_prepare(tmp_path, monkeypatch):
 
         def pause(ws, info=None, **kwargs):
             if (
-                ws.session == ".forge"
+                ws.session == ".forge.calendar"
                 and info
                 and info.get("action") == "prepare-merge"
             ):
@@ -264,7 +264,10 @@ def test_missing_tag_metadata_is_not_a_valid_proposal(tmp_path):
 def test_unapproved_legacy_intent_is_never_applied(tmp_path):
     with project(tmp_path) as (owner, author, _):
         row = gh(author, CREATE)
+        # Restore the old single-ledger layout, including a pending decision.
+        owner.store.delete(".forge.calendar")
         with owner.store.open(".forge") as journal:
+            journal.cache["calendar"] = [row]
             journal.cache[":intent"] = dict(
                 repo="calendar",
                 number=1,
@@ -272,6 +275,7 @@ def test_unapproved_legacy_intent_is_never_applied(tmp_path):
                 target=owner.head,
                 decision="legacy",
             )
+            journal.commit()
         Forge(owner.store, sessions=PEOPLE).recover()
         assert gh(owner, "pr view 1")["state"] == "open"
         with owner.store.open("calendar") as fresh:

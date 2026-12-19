@@ -20,7 +20,7 @@ def init(start):
     barrier = start
 
 
-def write(path, people, actor, owner, ledger, count):
+def write(path, people, actor, owner, count):
     from unittest.mock import patch
 
     retries = Counter()
@@ -38,7 +38,7 @@ def write(path, people, actor, owner, ledger, count):
         store.open(actor, create=False) as ws,
         patch.object(forge, "_commit", track),
     ):
-        Forge(store, sessions=people, ledger=ledger).register(ws)
+        Forge(store, sessions=people).register(ws)
         barrier.wait(timeout=30)
         numbers = []
         errors = []
@@ -51,13 +51,12 @@ def write(path, people, actor, owner, ledger, count):
         return numbers, errors, retries
 
 
-def trial(workers, count, projects=1, separate=False):
+def trial(workers, count, projects=1):
     if not 1 <= projects <= workers:
         raise ValueError("Expected between one project and the worker count")
     actors = [f"reporter-{i}" for i in range(workers)]
     owners = [f"owner-{i}" for i in range(projects)]
     people = [*actors, *owners]
-    ledgers = [f".forge.{owner}" if separate else ".forge" for owner in owners]
     with TemporaryDirectory() as folder:
         path = Path(folder)
         with Store(path) as store:
@@ -75,7 +74,6 @@ def trial(workers, count, projects=1, separate=False):
                     people,
                     actor,
                     owners[i % projects],
-                    ledgers[i % projects],
                     count,
                 )
                 for i, actor in enumerate(actors)
@@ -85,12 +83,15 @@ def trial(workers, count, projects=1, separate=False):
         retries = sum((r for _, _, r in results), Counter())
         total = notices = 0
         with Store(path) as store:
-            for ledger in sorted(set(ledgers)):
-                Forge(store, sessions=people, ledger=ledger).recover()
+            forge = Forge(store, sessions=people)
+            forge.recover()
+            ledgers = [forge.ledger_for(owner) for owner in owners]
+            assert len(set(ledgers)) == projects
+            assert not store.exists(forge.ledger)
             for i, owner in enumerate(owners):
-                with store.open(ledgers[i], create=False) as journal:
+                with store.open(ledgers[i], create=False, root="/") as journal:
                     assert not any(key.startswith(":notices") for key in journal.cache)
-                    records = journal.cache.get(owner, [])
+                records = forge.records(owner)
                 numbers = sorted(n for rows, _, _ in results[i::projects] for n in rows)
                 events = store.inbox(owner).pending()
                 assert numbers == list(range(1, len(records) + 1))
@@ -121,10 +122,5 @@ if __name__ == "__main__":
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--count", type=int, default=25)
     parser.add_argument("--projects", type=int, default=1)
-    parser.add_argument(
-        "--separate-ledgers",
-        action="store_true",
-        help="Control run using a dedicated Forge instance and ledger per owner",
-    )
     args = parser.parse_args()
-    trial(args.workers, args.count, args.projects, args.separate_ledgers)
+    trial(args.workers, args.count, args.projects)
