@@ -276,3 +276,19 @@ def test_refresh_invalidates_a_warm_dud_guest(tmp_path):
             head = writer.head
         assert ws.refresh() == head
         assert ws.terminal("cat first").stdout == "after"
+
+
+def test_first_open_follows_a_concurrent_initializer(tmp_path):
+    from nontainer import Workspace
+    from nontainer.providers import KvgitProvider
+
+    # Both handles see an empty branch. One has done work by the time
+    # the other's constructor tries to publish the root directory.
+    late = KvgitProvider.open(tmp_path, session="new")
+    with Workspace(KvgitProvider.open(tmp_path, session="new")) as first:
+        first.files.write("started", "yes")
+        with Workspace(late) as second:
+            assert second.head == first.head
+            assert not second.uncommitted
+            assert second.files.read("started") == b"yes"
+            assert second.terminal("pwd").stdout.strip() == "/workspace"
