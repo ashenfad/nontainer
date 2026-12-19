@@ -7,7 +7,7 @@ import json
 import posixpath
 import re
 import tomllib
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -18,6 +18,7 @@ from .protocol import SESSION_ID_RE
 if TYPE_CHECKING:
     from ._collection import Entry
     from .commons import Commons
+    from .environments import EnvironmentContext
     from .workspace import PythonConfig, Workspace
 
 BINDINGS_FILE = "ws-services.toml"
@@ -32,6 +33,22 @@ _ROUTE = re.compile(r"(GET|POST|PUT|DELETE|PATCH) /api/[A-Za-z0-9][A-Za-z0-9_-]*
 class ServiceBinding:
     source: str
     routes: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ServiceClients:
+    """Host callbacks for normal Python sessions and single terminal requests.
+
+    Keep both on the same factory so selecting or dropping the root client
+    always applies to both. Child providers never receive this factory.
+    """
+
+    build: Callable[[EnvironmentContext, Workspace], Any]
+    test_environment: Callable[[Workspace], str | None]
+    call_once: Callable[[Workspace, ServiceBinding, str, str, Any, str], Any]
+
+    def __call__(self, ctx: EnvironmentContext, ws: Workspace) -> Any:
+        return self.build(ctx, ws)
 
 
 @dataclass(frozen=True)

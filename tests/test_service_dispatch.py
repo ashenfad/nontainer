@@ -265,15 +265,18 @@ def test_refuse_fs_writes_unbound_forwarding_and_bad_responses(pair, caplog):
     host, owner = pair
     caplog.set_level(logging.DEBUG, logger="nontainer.apps")
     with host.dashboard() as ws:
-        for action in [
-            "open('saved', 'w').write('changed')",
-            "from host import services; services.get('staff', '/api/records')",
-            "raise RuntimeError('confidential')",
-            "raise HttpError(404, 'confidential')",
-            "return Response(302, {}, {'location': '/api/records'})",
-            "return 'confidential'",
-            "return Response(body='NaN', headers={'content-type':'application/json'})",
-            "return ['x' * (1 << 20)]",
+        for status, action in [
+            (500, "open('saved', 'w').write('changed')"),
+            (500, "from host import services; services.get('staff', '/api/records')"),
+            (500, "raise RuntimeError('confidential')"),
+            (404, "raise HttpError(404, 'confidential')"),
+            (302, "return Response(302, {}, {'location': '/api/records'})"),
+            (None, "return 'confidential'"),
+            (
+                None,
+                "return Response(body='NaN', headers={'content-type':'application/json'})",
+            ),
+            (500, "return ['x' * (1 << 20)]"),
         ]:
             owner.files.write(
                 RECORDS,
@@ -283,7 +286,12 @@ def test_refuse_fs_writes_unbound_forwarding_and_bad_responses(pair, caplog):
     return ["unexpected success"]
 """,
             )
-            assert call(ws) == FAILED, action
+            expected = (
+                f"ServiceError service request failed (HTTP {status})"
+                if status
+                else FAILED
+            )
+            assert call(ws) == expected, action
         assert host.db.read() == "provider"
     assert "confidential" not in caplog.text
 

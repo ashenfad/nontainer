@@ -59,8 +59,18 @@ class ServiceCall:
     deadline: float
 
 
+class ServiceError(RuntimeError):
+    """A provider returned a non-success HTTP status."""
+
+    def __init__(self, status: int):
+        self.status = status
+        super().__init__(f"service request failed (HTTP {status})")
+
+
 class ServiceStub:
     """Raise in the caller's worker. The transport carries plain data."""
+
+    ServiceError = ServiceError
 
     def __init__(self, remote: Any):
         self._remote = remote
@@ -86,6 +96,8 @@ class ServiceStub:
         )
         if status == "ok":
             return value
+        if status == "http":
+            raise ServiceError(value)
         if status == "mixed_query":
             raise ValueError("Choose either a query string or params")
         if status == "missing":
@@ -291,6 +303,8 @@ class _Calls:
                 status = "ok"
         except _Refused as exc:
             status = exc.args[0]
+            if status == "http":
+                value = exc.args[1]
         except PermissionError:
             status = "denied"
         except TimeoutError:
@@ -312,7 +326,7 @@ class _Calls:
                 status,
                 time.monotonic() - start,
             )
-        return status, value if status == "ok" else None
+        return status, value if status in ("ok", "http") else None
 
     def _dispatch(self, call: ServiceCall, request: Request, chain: _Chain) -> Any:
         if chain.stopped():
@@ -381,7 +395,9 @@ def _dispatch(ws: Workspace, request: Request, chain: _Chain) -> Any:
     # App diagnostics include query values, prints and tracebacks.
     response = AppRuntime(ws, config, frozen=True).dispatch(request, log=lambda _: None)
     media = response.content_type.partition(";")[0].strip().lower()
-    if not 200 <= response.status < 300 or media != "application/json":
+    if not 200 <= response.status < 300:
+        raise _Refused("http", response.status)
+    if media != "application/json":
         raise RuntimeError
     return json.loads(
         response.content.decode("utf-8"), parse_constant=_finite, parse_float=_finite

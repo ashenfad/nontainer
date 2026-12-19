@@ -24,6 +24,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `nontainer.recipes`. Both views support context managers. Add their
   mounts with `Profile.with_mounts` to check for overlapping paths.
 
+### Service bindings
+
+- Review route additions with `ws-service ls` and adopt the current routes
+  from the same source with `ws-service refresh LOCAL`.
+- With `with_services`, call a Commons listing once using `ws-service call`.
+  Calls default to live and support the app's named test environment.
+  Python callers can inspect `services.ServiceError.status` for HTTP failures.
+
 ## 0.32.0 - 2026-12-19
 
 - MonkeyFS 0.3.3 lets kvgit workspaces open and fork without scanning

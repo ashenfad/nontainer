@@ -2,21 +2,24 @@
 
 from __future__ import annotations
 
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import replace
 from threading import BoundedSemaphore
+from typing import Any
 
 from ..commons import Commons
-from ..environments import EnvironmentContext, select_python
+from ..environments import EnvironmentContext, environment_scope, select_python
 from ..host_objects import HostObject
 from ..services import (
     ServiceBinding,
+    ServiceClients,
     capture_bindings,
     open_service_workspace,
     resolve_binding,
 )
 from ..workspace import PythonConfig, Workspace
-from ._service import ServiceCall, services_object
+from ._service import ServiceCall, ServiceStub, services_object
+from .dispatch import app_runtime
 
 # All clients in a host compete for capacity. A saturated chain must
 # never wait on its own pool. Hosts running multiple stores can separate them.
@@ -61,7 +64,9 @@ def with_services(
             with resolve_binding(audience, binding, route) as target:
                 yield target
 
-    def client(ctx: EnvironmentContext, ws: Workspace) -> HostObject:
+    def client(
+        ctx: EnvironmentContext, ws: Workspace, once: ServiceBinding | None = None
+    ) -> HostObject:
         @contextmanager
         def open_provider(call: ServiceCall, child: HostObject):
             target = replace(
@@ -79,7 +84,7 @@ def with_services(
 
         return services_object(
             ctx.target,
-            lambda: capture_bindings(ws),
+            {"once": once} if once is not None else lambda: capture_bindings(ws),
             resolve,
             open_provider,
             slots,
@@ -89,4 +94,36 @@ def with_services(
             interrupted=lambda: ws.runtime.interrupts,
         )
 
-    return replace(python, _services_factory=client)
+    def test_environment(ws: Workspace) -> str | None:
+        # Apps can be enabled after Commons registration. Use the same
+        # grant as ws-curl and never expose other host factory names.
+        runtime = app_runtime(ws)
+        name = runtime.config.test_environment if runtime else None
+        return name if name in provider.environments else None
+
+    def call_once(
+        ws: Workspace,
+        binding: ServiceBinding,
+        method: str,
+        path: str,
+        body: Any,
+        environment: str,
+    ) -> Any:
+        ctx = ws.environment_context
+        if ctx is None or ctx.environment != "live" or ctx.route is not None:
+            raise ValueError("Service calls require a live workspace")
+        if environment != "live" and environment != test_environment(ws):
+            raise ValueError(f"unknown test environment {environment!r}")
+        lease = (
+            nullcontext(ctx.scope)
+            if environment == "live"
+            else environment_scope(ws, environment)
+        )
+        with lease as scope:
+            selected = replace(ctx, environment=environment, scope=scope)
+            calls = client(selected, ws, binding)
+            return ServiceStub(calls.obj)._call(method, "once", path, body, None)
+
+    return replace(
+        python, _services_factory=ServiceClients(client, test_environment, call_once)
+    )
