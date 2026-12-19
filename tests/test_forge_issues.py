@@ -168,10 +168,10 @@ def test_recovery_respects_revocation_and_failed_ack(tmp_path, monkeypatch):
         forge.register(ws)
         original = type(ws).commit
 
-        def fail(self, info=None):
+        def fail(self, info=None, **kwargs):
             if self.session == forge.ledger and info["action"] == "delivered":
                 raise OSError("lost ack")
-            return original(self, info)
+            return original(self, info, **kwargs)
 
         with monkeypatch.context() as m:
             m.setattr(type(ws), "commit", fail)

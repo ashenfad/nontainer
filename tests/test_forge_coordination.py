@@ -196,14 +196,14 @@ def test_close_wins_before_prepare(tmp_path, monkeypatch):
         gh(owner, "pr diff 1")
         commit = type(owner).commit
 
-        def pause(ws, info=None):
+        def pause(ws, info=None, **kwargs):
             if (
                 ws.session == ".forge"
                 and info
                 and info.get("action") == "prepare-merge"
             ):
                 assert peer(tmp_path, "pr close 1 -R calendar")["state"] == "closed"
-            return commit(ws, info)
+            return commit(ws, info, **kwargs)
 
         monkeypatch.setattr(type(owner), "commit", pause)
         assert "closed" in owner.terminal("ws-gh pr merge 1").stderr
