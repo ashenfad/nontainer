@@ -1,20 +1,21 @@
-"""Optional ws-gh recipe. One serialized host, one trusted session set."""
+"""Optional ws-gh recipe. Local optimistic coordination experiment."""
 
 from __future__ import annotations
 
 import json
 import logging
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from difflib import unified_diff
 from pathlib import Path
-from threading import RLock
 from uuid import uuid4
 
 from termish import CommandResult
 
 from .. import (
     ChangesTooLarge,
+    CommitNotFoundError,
+    HeadMoved,
     LandConflict,
     Mount,
     Ref,
@@ -32,6 +33,25 @@ from . import preview, proposals
 _LOG = logging.getLogger(__name__)
 _OUTBOX = ":notices"
 _INTENT = ":intent"
+_REVISION = ":revision"
+_REVIEWS = ":reviews"
+
+
+class _Retry(Exception):
+    """Only a known losing ledger write may restart the operation."""
+
+
+def _commit(journal, info):
+    # The public workspace commit may combine unrelated edits. Touch one
+    # common key with distinct values so even disjoint writes conflict.
+    from kvgit import ConcurrencyError, MergeConflict
+
+    journal.cache[_REVISION] = uuid4().hex
+    try:
+        journal.commit(info)
+    except (MergeConflict, ConcurrencyError) as exc:
+        raise _Retry from exc
+
 
 Check = Callable[[Workspace], bool] | EnvironmentCheck
 
@@ -249,6 +269,17 @@ def _proposal(row):
     )
 
 
+def _pin(item):
+    return dict(
+        tag=item.name,
+        base=str(item.base),
+        head=str(item.result),
+        title=item.summary,
+        root=item.root,
+        snapshot=item.snapshot,
+    )
+
+
 def _project_key(repo: str) -> str:
     # Preserve ordinary project keys for existing ledger readers. Cache
     # reserves "__" and ":" can never occur in an actual session ID.
@@ -256,17 +287,17 @@ def _project_key(repo: str) -> str:
 
 
 class Forge:
-    """One optional host coordinator. Keep the ledger session host-owned.
+    """Experimental multi-worker coordinator. Keep the ledger host-owned.
 
     `sessions` includes both senders and repositories. Use stable IDs in a
     single trust domain and a common workspace root. A runner.check(...) command
     allows author preflight and owner checks in disposable test resources.
     Host callbacks are owner-only and must return True.
 
-    Owner reviews and passing checks survive reopening on this coordinator
-    across conversation-only changes. Keep external check inputs stable
-    or replace the check callable to require new checks. The merge grant
-    applies only to the registered workspace, for all its open PRs.
+    Set the same review_policy ID only on hosts with equivalent checks and
+    resources. Without it a fresh coordinator requires fresh review. A worker
+    may finish a durable owner decision while serving a later read. All
+    writers must use this protocol. Reserve the ledger and its tag names.
     """
 
     # Optional discovery text for hosts without a skill catalog.
@@ -307,6 +338,7 @@ class Forge:
         ledger: str = ".forge",
         notify: bool = True,
         check: Check | None = None,
+        review_policy: str | None = None,
     ):
         if isinstance(sessions, str):
             raise TypeError("Pass an iterable of session IDs")
@@ -314,9 +346,35 @@ class Forge:
         self.sessions = sessions if callable(sessions) else tuple(sessions)
         self.ledger = validate_session_id(ledger)
         self.notify = notify
-        self.check = check
-        self._lock = RLock()
-        self._reviews: dict[str, tuple[proposals.Review, Check | None]] = {}
+        self._check = check
+        # A host must explicitly identify equivalent check configurations.
+        if review_policy is not None and (
+            not isinstance(review_policy, str) or not review_policy.strip()
+        ):
+            raise ValueError("Expected a nonempty review policy identifier")
+        self._policy = review_policy or uuid4().hex
+        self._check_token = self._policy
+        if store.backend != "kvgit":
+            raise ValueError("Optimistic Forge currently requires kvgit")
+
+    @property
+    def check(self):
+        return self._check
+
+    @check.setter
+    def check(self, value):
+        self._check = value
+        self._check_token = uuid4().hex
+
+    def _change(self, op):
+        for _ in range(32):
+            try:
+                with self.store.open(self.ledger, autocommit=False) as journal:
+                    self._reconcile(journal, self._visible())
+                    return op(journal)
+            except _Retry:
+                continue
+        raise WorkspaceError("Busy Forge ledger. Inspect the current status and retry.")
 
     def register(
         self,
@@ -352,18 +410,7 @@ class Forge:
                     raise ValueError(
                         "PR commands unavailable. Use ws-gh pr checks NUMBER"
                     )
-                with self._lock:
-                    result = self._run(ws, calls, merge, req)
-                    if (
-                        req.kind == "pr"
-                        and req.action == "view"
-                        and req.repo == ws.session
-                        and result["state"] == "open"
-                    ):
-                        result = {
-                            **result,
-                            "review": self._steps(ws, result, merge, pr_run),
-                        }
+                result = self._run(ws, calls, merge, req, pr_run)
                 if req.structured:
                     ctx.stdout.write(json.dumps(result, ensure_ascii=False) + "\n")
                 elif req.action == "run":
@@ -389,11 +436,11 @@ class Forge:
             "ws-gh", tag(command, spec), rebind=_no_inheritance, in_place=True
         )
 
-    def _steps(self, ws, row, merge, pr_run):
+    def _steps(self, journal, ws, row, merge, pr_run):
         if ws.uncommitted:
             return "Review requires a clean revision. Save or discard your pending edits first."
         number = row["number"]
-        receipt = self._reviews.get(row["tag"])
+        receipt = self._receipt(journal, _proposal(row))
         if not receipt or not self._fresh(receipt[0], _proposal(row), ws.ref):
             step = f"Review the change with ws-gh pr diff {number}."
         elif self.check is not None and receipt[1] is not self.check:
@@ -411,7 +458,7 @@ class Forge:
         visible.discard(self.ledger)
         return visible
 
-    def _run(self, ws, calls, merge, req: Request):
+    def _run(self, ws, calls, merge, req: Request, pr_run=False):
         actor = ws.session
         visible = self._visible()
         if (
@@ -420,11 +467,40 @@ class Forge:
             or not self.store.exists(req.repo)
         ):
             raise ValueError("Session unavailable")
-        with self.store.open(self.ledger, autocommit=False) as journal:
-            self._reconcile(journal, visible)
+
+        def attempt(journal):
+            visible = self._visible()
+            if actor not in visible or req.repo not in visible:
+                raise ValueError("Session unavailable")
             result = self._execute(journal, ws, calls, merge, req, visible)
-            self._deliver(journal, visible)
+            if (
+                req.kind == "pr"
+                and req.action == "view"
+                and req.repo == actor
+                and result["state"] == "open"
+            ):
+                result = {
+                    **result,
+                    "review": self._steps(journal, ws, result, merge, pr_run),
+                }
             return result
+
+        result = self._change(attempt)
+        if req.action == "merge":
+            # A peer can land the decision and drop its tag before this
+            # workspace reaches land(). Never refresh over pending writes.
+            with ws.lock:
+                if not ws.uncommitted and ws.head != self.store.provider.heads()[actor]:
+                    ws.provider.refresh()
+                    ws.runtime.mark_stale()
+        self._send()
+        return result
+
+    def _send(self):
+        # Retrying an acknowledgement must never replay a user command.
+        if self.notify:
+            with self.store.open(self.ledger, autocommit=False) as journal:
+                self._deliver(journal, self._visible())
 
     def _execute(self, journal, ws, calls, merge, req, visible):
         actor = ws.session
@@ -443,6 +519,8 @@ class Forge:
         item = None
         if req.action == "create":
             row, item = self._create(journal, ws, calls, req, records)
+            if item is not None:
+                return self._change(lambda latest: self._publish(latest, row, item))
             records.append(row)
         else:
             if req.number > len(records) or records[req.number - 1]["kind"] != req.kind:
@@ -504,27 +582,41 @@ class Forge:
                 journal.cache[_OUTBOX] = pending
         release = row["kind"] == "pr" and action in ("merge", "close")
         if release:
+            self._forget(journal, row["tag"])
             journal.cache[_INTENT] = {"release": row}
-        journal.commit({"tool": "ws-gh", "action": action, "actor": actor})
+        _commit(journal, {"tool": "ws-gh", "action": action, "actor": actor})
         if release:
             self._release(journal, row)
 
     def _release(self, journal, row):
-        # Close checks tag identity. Do not remove a replacement pin.
+        from kvgit import ConcurrencyError, UnknownTagError
+
         item = _proposal(row)
-        self._reviews.pop(item.name, None)
-        if self.store.tags.info(item.name) is not None:
-            proposals.close(self.store, item)
+        try:
+            if self.store.tags.info(item.name) is not None:
+                proposals.close(self.store, item)
+        except (ValueError, CommitNotFoundError, UnknownTagError, ConcurrencyError):
+            # Another helper may have deleted the same immutable pin.
+            if self.store.tags.info(item.name) is not None:
+                raise
         del journal.cache[_INTENT]
-        journal.commit({"tool": "ws-gh", "action": "released"})
+        try:
+            _commit(journal, {"tool": "ws-gh", "action": "released"})
+        except _Retry:
+            # The decision is already durable. Never repeat close/create.
+            if self.store.provider.heads()[self.ledger] == journal.head:
+                raise
+            # A pending intent must be read again before any new work.
+            return False
+        return True
 
     def _reconcile(self, journal, visible):
-        """Finish an interrupted decision without ever reapplying a patch."""
         intent = journal.cache.get(_INTENT)
         if not intent:
             return
         if "release" in intent:
-            self._release(journal, intent["release"])
+            if not self._release(journal, intent["release"]):
+                raise _Retry
             return
         repo = intent["repo"]
         records = journal.cache[_project_key(repo)]
@@ -532,52 +624,103 @@ class Forge:
         if row["state"] != "open" or row["tag"] != intent["tag"]:
             raise ValueError("Forge ledger does not match pending decision")
         item = _proposal(row)
-        self._reviews.pop(item.name, None)
         with self.store.open(
             repo, create=False, autocommit=False, root=item.root
         ) as owner:
-            history = owner.log(kind="all")
-            # A land has exactly one parent. Later owner work must survive.
-            landed = next(
-                (
-                    c.id
-                    for c, parent in zip(history, history[1:])
-                    if c.info.get("decision") == intent["decision"]
-                    and c.info.get("proposal") == item.name
-                    and parent.id == intent["target"]
-                ),
-                None,
-            )
-            if landed is None:
-                # A no-op writes no marker. Only accept if this exact reviewed
-                # revision already has the patch. Never infer success from drift.
-                if owner.head != intent["target"] or not self._already_present(
-                    owner, item
-                ):
-                    del journal.cache[_INTENT]
-                    journal.commit({"tool": "ws-gh", "action": "aborted"})
+            if owner.head == intent["target"]:
+                if not intent.get("authorized"):
+                    # The single-coordinator recipe only recorded intent.
+                    # Never upgrade an old prepare into permission to land.
+                    self._abort(journal, item)
+                    return
+                # The durable decision is authorization. A helper may finish
+                # it, even while the worker that prepared it is still alive.
+                try:
+                    reviewed = proposals.review(owner, item)
+                    if reviewed.target.commit != intent["target"]:
+                        raise _Retry
+                    landed = proposals.accept(
+                        owner, replace(reviewed, decision=intent["decision"])
+                    )
+                except LandConflict:
+                    self._abort(journal, item)
+                    return
+                except (ValueError, WorkspaceError):
+                    if self.store.provider.heads()[self.ledger] != journal.head:
+                        raise _Retry
+                    if self.store.provider.heads()[repo] != intent["target"]:
+                        raise _Retry
+                    raise
+            else:
+                history = owner.log(kind="all")
+                landed = next(
+                    (
+                        c.id
+                        for c, parent in zip(history, history[1:])
+                        if c.info.get("decision") == intent["decision"]
+                        and c.info.get("proposal") == item.name
+                        and parent.id == intent["target"]
+                    ),
+                    None,
+                )
+                if landed is None:
+                    self._abort(journal, item)
                     return
         row.update(state="merged", commit=landed, decision=intent["decision"])
         self._save(journal, records, row, repo, "merge", visible)
 
-    def _already_present(self, owner, item):
-        try:
-            changes = proposals.describe(self.store, item.base, item.tip)
-            with preview(self.store, owner.ref, changes, root=item.root) as trial:
-                return trial.head == owner.head
-        except LandConflict:
-            return False
+    def _abort(self, journal, item):
+        self._forget(journal, item.name)
+        del journal.cache[_INTENT]
+        _commit(journal, {"tool": "ws-gh", "action": "aborted"})
 
     def recover(self) -> None:
-        """Reconcile interrupted proposals and retry outstanding passive notices."""
-        with self._lock:
-            if self.store.exists(self.ledger):
-                with self.store.open(
-                    self.ledger, create=False, autocommit=False
-                ) as journal:
-                    visible = self._visible()
-                    self._reconcile(journal, visible)
-                    self._deliver(journal, visible)
+        """Finish durable decisions, reclaim interrupted pins and retry notices."""
+        if not self.store.exists(self.ledger):
+            return
+        self._change(lambda journal: None)
+        # Only explicit recovery scans pins. A crash before tags.add leaves
+        # no reservation. A crash after it leaves a discoverable tag.
+        prefix = f"{proposals.PREFIX}forge/{self.ledger}/"
+        for name in self.store.tags.list():
+            if name.startswith(prefix):
+                self._change(lambda journal: self._reclaim_pin(journal, name))
+        self._send()
+
+    def _reclaim_pin(self, journal, name):
+        tag = self.store.tags.info(name)
+        if tag is None or tag.info is None:
+            return
+        item = proposals.proposal(tag)
+        records = journal.cache.get(_project_key(item.base.session), [])
+        if any(r.get("tag") == name and r["state"] == "open" for r in records):
+            return
+        # Publication and withdrawal compete on the ledger before deletion.
+        # A stale creator cannot publish after the tag has been withdrawn.
+        row = _pin(item)
+        journal.cache[_INTENT] = {"release": row}
+        _commit(journal, {"tool": "ws-gh", "action": "withdraw-pin"})
+        self._release(journal, row)
+
+    def _publish(self, journal, row, item):
+        if self.store.tags.info(item.name) is None:
+            raise ValueError("Proposal preparation was cancelled. Retry creation.")
+        records = journal.cache.get(_project_key(row["repo"]), [])
+        visible = self._visible()
+        if not {row["repo"], row["author"]} <= visible or any(
+            r.get("head") == row["head"] and r["state"] == "open" for r in records
+        ):
+            journal.cache[_INTENT] = {"release": row}
+            _commit(journal, {"tool": "ws-gh", "action": "withdraw-pin"})
+            self._release(journal, row)
+            raise ValueError(
+                "Session unavailable or an open proposal already covers this revision"
+            )
+        proposals.require_open(self.store, item)
+        row["number"] = len(records) + 1
+        records.append(row)
+        self._save(journal, records, row, row["author"], "create", visible)
+        return row
 
     def _deliver(self, journal, visible):
         # A command is already committed. Retrying its notification must
@@ -604,7 +747,10 @@ class Forge:
                 del pending[event]
             try:
                 journal.cache[_OUTBOX] = pending
-                journal.commit({"tool": "ws-gh", "action": "delivered"})
+                _commit(journal, {"tool": "ws-gh", "action": "delivered"})
+            except _Retry:
+                # Pending IDs are safe for the next outbox drain.
+                return
             except Exception:
                 # Inbox.put recognizes an event ID after a lost acknowledgement.
                 _LOG.exception("Could not acknowledge Forge delivery")
@@ -648,16 +794,13 @@ class Forge:
                 raise ValueError("An open proposal already covers this revision")
 
             def prepare_pin(item):
-                row.update(
-                    base=str(item.base),
-                    head=str(item.result),
-                    tag=item.name,
-                    root=item.root,
-                    snapshot=item.snapshot,
+                row.update(_pin(item))
+                # Confirm ledger writability and record the unique tag name
+                # before retention. No mutable reservation to abandon.
+                _commit(
+                    journal,
+                    {"tool": "ws-gh", "action": "prepare-pin", "tag": item.name},
                 )
-                # Until the PR exists, an interrupted pin belongs to nobody.
-                journal.cache[_INTENT] = {"release": row}
-                journal.commit({"tool": "ws-gh", "action": "prepare-pin"})
 
             item = proposals.offer(
                 self.store,
@@ -665,9 +808,9 @@ class Forge:
                 tip,
                 row["title"],
                 root=ws.root,
+                _ledger=self.ledger,
                 _before_pin=prepare_pin,
             )
-            del journal.cache[_INTENT]
         return row, item
 
     def _fresh(
@@ -710,13 +853,64 @@ class Forge:
             output["checks"] = "passed" if result.exit_code == 0 else "failed"
         return output
 
+    def _receipt(self, journal, item):
+        record = journal.cache.get(_REVIEWS, {}).get(item.name)
+        if (
+            not record
+            or record["proposal"] != asdict(item)
+            or record["policy"] != self._policy
+        ):
+            return None
+        target = Ref.parse(record["target"])
+        reviewed = proposals.Review(
+            item, target, proposals.describe(self.store, item.base, item.tip)
+        )
+        passed = record["passed"] and record["check"] == self._check_token
+        return reviewed, self.check if passed else None
+
+    @staticmethod
+    def _forget(journal, name):
+        receipts = journal.cache.get(_REVIEWS, {})
+        if receipts.pop(name, None) is not None:
+            journal.cache[_REVIEWS] = receipts
+
+    def _record(self, journal, reviewed):
+        receipts = journal.cache.get(_REVIEWS, {})
+        token = uuid4().hex
+        receipts[reviewed.proposal.name] = dict(
+            token=token,
+            proposal=asdict(reviewed.proposal),
+            target=str(reviewed.target),
+            policy=self._policy,
+            check=self._check_token,
+            passed=False,
+        )
+        journal.cache[_REVIEWS] = receipts
+        _commit(journal, {"tool": "ws-gh", "action": "review"})
+        return token
+
+    def _passed(self, reviewed, token):
+        def finish(journal):
+            receipts = journal.cache.get(_REVIEWS, {})
+            row = receipts.get(reviewed.proposal.name)
+            if not row or row["token"] != token:
+                raise ValueError(
+                    "Review superseded during checks. Inspect the PR again."
+                )
+            row["passed"] = True
+            journal.cache[_REVIEWS] = receipts
+            _commit(journal, {"tool": "ws-gh", "action": "passed"})
+
+        # Retry only publication of the result. Never rerun guest code.
+        self._change(finish)
+
     def _review(self, journal, ws, merge, req, item, author):
         if item.root is not None and ws.root != item.root:
             raise ValueError(f"Open the workspace at project root {item.root}")
         if req.action == "diff":
             diff = _diff(self.store, item.base, item.tip, ws.root)
             if ws.session == req.repo:
-                self._reviews[item.name] = (proposals.review(ws, item), None)
+                self._record(journal, proposals.review(ws, item))
             return {"diff": diff}
 
         check = self.check
@@ -743,7 +937,7 @@ class Forge:
             return self._run_check(ws, check, preview_review)
         if ws.uncommitted:
             raise ValueError("Open the intended owner at a clean revision")
-        receipt = self._reviews.get(item.name)
+        receipt = self._receipt(journal, item)
         # Capture once. A later move must still fail land's expect_head guard.
         target = ws.ref
         if not receipt or not self._fresh(receipt[0], item, target):
@@ -758,20 +952,20 @@ class Forge:
                 raise ValueError("PR commands require a configured environment check")
             # An independent probe never substitutes for the host's checks.
             # Fail closed even if preparing the candidate raises.
-            self._reviews[item.name] = (reviewed, None)
+            token = self._record(journal, reviewed)
             result = self._run_check(ws, check, reviewed, probe=req)
-            if result["exit_code"] == 0:
-                self._reviews[item.name] = (reviewed, passed)
+            if result["exit_code"] == 0 and passed is not None:
+                self._passed(reviewed, token)
             return result
 
         if req.action == "checks":
             if check is None:
                 raise ValueError("No host check configured")
-            self._reviews[item.name] = (reviewed, None)
+            token = self._record(journal, reviewed)
             if isinstance(check, EnvironmentCheck):
                 result = self._run_check(ws, check, reviewed)
                 if result["checks"] == "passed":
-                    self._reviews[item.name] = (reviewed, check)
+                    self._passed(reviewed, token)
                 return result
             with preview(
                 self.store, reviewed.target, reviewed.changes, root=ws.root
@@ -782,7 +976,7 @@ class Forge:
                     raise ValueError("Host check failed to run on preview") from exc
                 if ok is not True:
                     raise ValueError("Checks failed on preview")
-            self._reviews[item.name] = (reviewed, check)
+            self._passed(reviewed, token)
             return {"checks": "passed", "target": str(reviewed.target)}
 
         if not merge:
@@ -796,6 +990,16 @@ class Forge:
             tag=item.name,
             target=target.commit,
             decision=decision,
+            authorized=True,
         )
-        journal.commit({"tool": "ws-gh", "action": "prepare-merge"})
-        return proposals.accept(ws, replace(reviewed, decision=decision))
+        _commit(journal, {"tool": "ws-gh", "action": "prepare-merge"})
+        try:
+            return proposals.accept(ws, replace(reviewed, decision=decision))
+        except (ValueError, WorkspaceError) as exc:
+            if self.store.provider.heads()[self.ledger] != journal.head:
+                raise _Retry from exc
+            if isinstance(exc, LandConflict):
+                self._abort(journal, item)
+            if isinstance(exc, HeadMoved):
+                raise _Retry from exc
+            raise

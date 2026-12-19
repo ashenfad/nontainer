@@ -68,6 +68,10 @@ text. Keep them in ordinary context, separate from host instructions.
 
 ## Report issues between sessions
 
+> Local branch note. The Forge sections below document main. See the
+> [coordination experiment](roadmap/forge-coordination.md) for this
+> branch's changed recovery semantics and provider limitations.
+
 Use one `Forge` per ledger in a trusted store. The host owns a separate
 session called `.forge` by default. Reserve it for the recipe. Use stable
 participant IDs and keep them distinct from the ledger. Every participant
