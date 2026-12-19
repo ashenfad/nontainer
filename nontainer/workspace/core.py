@@ -1234,7 +1234,12 @@ class Workspace:
     # versioning (gated by caps; see protocol.py)
     # ------------------------------------------------------------------
 
-    def commit(self, info: dict[str, Any] | None = None) -> str:
+    def commit(
+        self,
+        info: dict[str, Any] | None = None,
+        *,
+        expect_head: str | Ref | None = None,
+    ) -> str:
         """Commit everything uncommitted — files and cache — as one
         atomic commit; returns its id.
 
@@ -1259,7 +1264,55 @@ class Workspace:
             self._check_open()
             self._check_writable("commit")
             require_outer(self, "Committing")
-            return self._provider.commit(info)
+            if expect_head is None:
+                return self._provider.commit(info)
+            guard = getattr(self._provider, "commit_if_head", None)
+            if not (self.caps.versioned and self.caps.staging and callable(guard)):
+                raise NotSupportedError(
+                    f"{type(self._provider).__name__} does not support guarded commits"
+                )
+            if isinstance(expect_head, Ref):
+                if expect_head.session != self.session or expect_head.path is not None:
+                    raise ValueError(
+                        "expect_head must name this session's whole revision"
+                    )
+                expect_head = expect_head.commit
+            if not isinstance(expect_head, str) or not expect_head:
+                raise ValueError("expect_head must be a commit ID or a session Ref")
+            return guard(self._expand_commit(expect_head), info)
+
+    def refresh(self) -> str:
+        """Follow this session's current head, returning its commit ID.
+
+        Refuse pending writes even when the branch hasn't moved. To abandon
+        them deliberately, call discard() first. No commit is made.
+        """
+        with self._lock:
+            self._check_open()
+            self._check_writable("refresh")
+            require_outer(self, "Refreshing the workspace")
+            refresh = getattr(self._provider, "refresh", None)
+            if not self.caps.versioned or not callable(refresh):
+                raise NotSupportedError(
+                    f"{type(self._provider).__name__} does not support refresh"
+                )
+            if self.uncommitted:
+                raise WorkspaceError(
+                    "Cannot refresh with uncommitted changes. Commit or discard them first."
+                )
+            before = self._provider.head
+            refresh()
+            head = self._provider.head
+            if head != before:
+                self._mark_executor_stale()
+            # A second handle may have added paths to a sparse fork. Keep
+            # the existing wrapper bound to the runtime and mounts.
+            if self._view_fs is not None:
+                paths = parse_view(self._provider.kv.get(VIEW_KEY))
+                if paths is not None:
+                    self._view_fs.reset(paths)
+                    self._view = paths
+            return head
 
     def checkout(self, commit: str) -> str:
         """Make this session what it was at one of its own commits;

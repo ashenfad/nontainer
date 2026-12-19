@@ -779,6 +779,41 @@ class KvgitProvider:
             )
         return self._wt.head
 
+    def commit_if_head(self, expected: str, info: dict[str, Any] | None = None) -> str:
+        """Publish the whole buffer only from the exact expected base."""
+        from kvgit import BranchMovedError, UnknownBranchError
+
+        from ..errors import HeadMoved
+
+        self._refuse_frozen("commit")
+
+        def moved(head: str | None) -> HeadMoved:
+            return HeadMoved(
+                f"Cannot commit session {self._session!r}: expected head {expected!r}, "
+                f"found {head!r}. Pending writes are unchanged.",
+                expected=expected,
+                head=head,
+            )
+
+        # The CAS below compares against the worktree's own base. A caller
+        # naming a newer tip cannot authorize publishing an older buffer.
+        if self.head != expected:
+            raise moved(self.head)
+        try:
+            if not self.dirty:
+                # An empty kvgit commit would still append history. With
+                # nothing to publish the live branch read is the guard.
+                tip = self._repo.branches[self._session]
+                if tip != expected:
+                    raise moved(tip)
+            else:
+                self._wt.commit(info=info, on_moved="raise")
+        except BranchMovedError as exc:
+            raise moved(exc.head) from None
+        except UnknownBranchError:
+            raise moved(None) from None
+        return self.head
+
     def checkout(
         self,
         commit_id: str,
@@ -1110,8 +1145,15 @@ class KvgitProvider:
         lost its CAS to another handle on the same session and the
         work has to be re-applied against the head that won.
         """
+        from kvgit import UnknownBranchError
+
         self._refuse_frozen("refresh")
-        self._wt.refresh()
+        try:
+            self._wt.refresh()
+        except UnknownBranchError:
+            raise WorkspaceError(
+                f"Cannot refresh deleted session {self._session!r}"
+            ) from None
         self._invalidate_fs()
 
     def commit_keys(

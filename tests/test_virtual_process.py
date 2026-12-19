@@ -509,3 +509,23 @@ p = run(["ws-pytest", "tests/test_inner.py"], capture_output=True, text=True)
 assert p.returncode == 0 and "1 passed" in p.stdout, p
 """)
     assert not result.error, result
+
+
+def test_nested_command_cannot_refresh_or_publish_author(author):
+    ws, _ = author
+
+    def publish(ctx):
+        ws.commit(expect_head=ws.head)
+
+    def refresh(ctx):
+        ws.refresh()
+
+    ws.runtime.register_command("publish", publish)
+    ws.runtime.register_command("refresh", refresh)
+    result = ws.run_python("""
+from subprocess import run
+for command in ("publish", "refresh"):
+    p = run([command], text=True, capture_output=True)
+    assert p.returncode and "active Python call" in p.stderr, p
+""")
+    assert not result.error, result
