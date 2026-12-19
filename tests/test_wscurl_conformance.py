@@ -82,9 +82,27 @@ def test_include_and_write_out(aws):
     r = aws.terminal("ws-curl -i $APP_ORIGIN/api/nums")
     assert r.exit_code == 0, r.stderr
     assert r.stdout.startswith("HTTP/1.1 200")
-    r = aws.terminal("ws-curl -s -w 'code=%{http_code}\\n' $APP_ORIGIN/api/nums")
+    r = aws.terminal("ws-curl -o body.json -w '%{http_code}' $APP_ORIGIN/api/nums")
     assert r.exit_code == 0, r.stderr
-    assert "code=200" in r.stdout
+    assert r.stdout == "200"
+    body = aws.files.read("body.json").decode()
+    assert not body.endswith("\n")
+    for option, expected in (
+        ("", body + "\n"),
+        ("-w ''", body),
+        ("-w '\\n%{http_code}'", body + "\n200"),
+        ("--write-out 'code=%{http_code}\\n'", body + "code=200\n"),
+    ):
+        r = aws.terminal(f"ws-curl {option} $APP_ORIGIN/api/nums")
+        assert r.exit_code == 0, r.stderr
+        assert r.stdout == expected
+
+
+def test_write_out_preserves_body_newlines(aws):
+    aws.files.write("app/note.txt", "one\ntwo\n")
+    r = aws.terminal("ws-curl -w '\\n%{http_code}' $APP_ORIGIN/note.txt")
+    assert r.exit_code == 0, r.stderr
+    assert r.stdout == "one\ntwo\n\n200"
 
 
 def test_output_to_file_and_same_script_use(aws):

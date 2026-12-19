@@ -73,6 +73,7 @@ Dispatch directly to the workspace app without a network connection.
   -i, --include     Include response status and headers
   -o, --output FILE Save the response body in the workspace
   -w, --write-out F Print a format with %{http_code} or %{size_download}
+                    No automatic newlines. Include \\n in F where needed.
   -f, --fail        Exit 22 on HTTP errors
   -L, --location    Follow up to five redirects within the app
   --env NAME        Select a configured test environment for this request
@@ -395,13 +396,12 @@ def make_curl_command(runtime: "AppRuntime") -> Any:
             # written.
             ctx.stdout.flush()
             ctx.stdout.buffer.write(resp.content)
-            # The terminating newline is a convenience for a transcript
-            # of text, and a payload that is not text has no lines to
-            # terminate — adding a byte to it would corrupt the file it
-            # was redirected into. The media type decides, never the
-            # bytes: a blob can be valid UTF-8 and still be a blob.
+            # Terminate plain text for interactive use. With -w the caller
+            # controls the separator and final newline, even for -w ''.
+            # Always preserve binary content byte for byte.
             if (
-                resp.content
+                write_fmt is None
+                and resp.content
                 and is_text_type(resp.content_type)
                 and not resp.content.endswith(b"\n")
             ):
@@ -415,8 +415,6 @@ def make_curl_command(runtime: "AppRuntime") -> Any:
                 .replace("\\t", "\t")
             )
             ctx.stdout.write(out)
-            if out and not out.endswith("\n"):
-                ctx.stdout.write("\n")
 
         if resp.status >= 400 and fail:
             # --fail honored (real curl's convention): without it the
