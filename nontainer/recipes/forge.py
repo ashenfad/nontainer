@@ -123,6 +123,12 @@ def _render(value):
     return text
 
 
+def _project_key(repo: str) -> str:
+    # Preserve ordinary project keys for existing ledger readers. Cache
+    # reserves "__" and ":" can never occur in an actual session ID.
+    return f":project:{repo}" if repo.startswith("__") else repo
+
+
 class Forge:
     """A host-owned ledger shared by explicitly registered workspaces.
 
@@ -202,7 +208,7 @@ class Forge:
 
     def _execute(self, journal, ws, req, visible):
         actor = ws.session
-        records = journal.cache.get(req.repo, [])
+        records = journal.cache.get(_project_key(req.repo), [])
         if req.action == "list":
             state = req.options.get("--state", "open")
             if state not in ("open", "closed", "all"):
@@ -242,7 +248,7 @@ class Forge:
         return row
 
     def _save(self, journal, records, row, actor, action, visible):
-        journal.cache[row["repo"]] = records
+        journal.cache[_project_key(row["repo"])] = records
         if self.notify:
             verb = {"create": "opened", "comment": "commented on", "close": "closed"}[
                 action
