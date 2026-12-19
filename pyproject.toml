@@ -26,7 +26,7 @@ dependencies = [
     # The termish, monkeyfs, sandtrap and kvgit floors are the releases
     # whose features nontainer uses; the CHANGELOG says which needed what.
     "termish>=0.9.0",
-    "monkeyfs>=0.3.3",
+    "monkeyfs @ git+https://github.com/ashenfad/monkeyfs.git@0ab2e2baf4e97eed45f9479f27631fc3081fc669",
     "sandtrap[render]>=0.10.0",
     # Capped below 0.6: a new kvgit minor version may change the
     # storage format, as 0.5 did for disk stores.
@@ -102,6 +102,10 @@ dev = [
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
+
+# Temporary until ashenfad/monkeyfs#68 is released.
+[tool.hatch.metadata]
+allow-direct-references = true
 
 [tool.hatch.build.targets.wheel]
 packages = ["nontainer"]

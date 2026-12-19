@@ -53,8 +53,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Frozen file descriptions
 
 - Use `frozen.files.describe_many(paths)` to get file sizes and SHA-256
-  digests in a batch on filesystems with a content index. Unsupported
-  filesystems, including kvgit, raise `NotSupportedError` (#539).
+  digests without downloading file bodies. Built-in kvgit snapshots,
+  tags and publications use digests recorded by MonkeyFS on write.
+  Unsupported filesystems and batches containing older files without
+  digests raise `NotSupportedError` (#539). Upgrade all readers before
+  writing new metadata, since older MonkeyFS may ignore the new rows.
 
 ## 0.32.0 - 2026-12-19
 

@@ -6,6 +6,8 @@ change does to a tree that has moved on since, what it leaves alone,
 and what it says when there is nothing to do.
 """
 
+from hashlib import sha256
+
 import pytest
 
 from nontainer import NotSupportedError, Workspace, WorkspaceError
@@ -65,6 +67,7 @@ def test_an_overlapping_edit_comes_back_as_markers(kv_ws):
     assert out.auto_merged == ()
     body = kv_ws.files.read("/workspace/doc.txt")
     assert b"<<<<<<< " in body and b"OURS" in body and b"THEIRS" in body
+    assert kv_ws.files.fs.stat("/workspace/doc.txt").sha256 == sha256(body).hexdigest()
 
 
 def test_a_change_already_present_is_a_no_op(kv_ws):

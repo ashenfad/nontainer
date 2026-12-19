@@ -13,6 +13,7 @@ import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, closing
 from dataclasses import dataclass, field
+from hashlib import sha256
 from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -656,6 +657,8 @@ def _published_rows(
             "is_dir": getattr(meta, "is_dir", False),
         }
         if path in rows:
+            if digest := getattr(meta, "sha256", None):
+                fields["sha256"] = digest
             out[path] = fields
         elif fields["is_dir"] and any(f.startswith(f"{path}/") for f in rows):
             out[path] = fields
@@ -2245,8 +2248,14 @@ class _Publishing:
             if not _holds_nothing(repo.get_commit(pub.head)):
                 return None
             pub_fs = VirtualFS(pub)
-            for key in wanted:
-                pub[key] = handle.get(key)
+            for key, path in wanted.items():
+                content = handle[key]
+                pub[key] = content
+                # Older commits have no digest. The bytes are already
+                # here, so upgrading the published row costs no extra I/O.
+                fields = rows.get(path.lstrip("/"))
+                if fields is not None and "sha256" not in fields:
+                    fields.update(size=len(content), sha256=sha256(content).hexdigest())
             for row_path, fields in rows.items():
                 pub[pub_fs.metadata_key("/" + row_path)] = json.dumps(
                     fields, sort_keys=True

@@ -287,6 +287,12 @@ If the index lacks reliable metadata for any requested file, raise
 as missing. Leave the decision to fetch bodies to the caller. See the
 [indexed test provider](../tests/test_file_descriptions.py).
 
+The [kvgit provider](../nontainer/providers/kvgit.py) uses MonkeyFS
+`stat_many` to batch the selected metadata rows. A missing row prompts
+a key membership check, which needs no file bytes. When a merge creates
+new content, Nontainer computes the size and digest together from the
+merged bytes, including any conflict markers.
+
 ### What each capability gates
 
 `Capabilities` is flags rather than promises: declare the difference

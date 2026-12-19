@@ -53,8 +53,11 @@ from collections.abc import (
     Mapping,
     MutableMapping,
 )
+from hashlib import sha256
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+from monkeyfs import VirtualFS
 
 from ..agentgit import BLOB_KEY as _WS_BLOB_KEY
 from ..errors import CommitNotFoundError, NotSupportedError, WorkspaceError
@@ -72,6 +75,9 @@ from ..protocol import (
 )
 from ..views import VIEW_KEY as _VIEW_KEY
 from ..views import parse_seed
+
+if TYPE_CHECKING:
+    from ..workspace.results import FileDescription
 
 #: How many commits ``checkout`` will make to land the target's exact
 #: state before it gives up. One is the quiet case; a second is one
@@ -176,8 +182,6 @@ def state_kind(key: str) -> str | None:
     An allowlist, so a plane added later stays put until it is named
     here.
     """
-    from monkeyfs import VirtualFS
-
     from ..migrate import LEGACY_TABLE_KEY
 
     if not isinstance(key, str):
@@ -236,7 +240,7 @@ def _row(value: Any) -> dict | None:
 
 
 def _merge_metadata_row(
-    old: Any, ours: Any, theirs: Any, size: int | None = None
+    old: Any, ours: Any, theirs: Any, content: bytes | None = None
 ) -> bytes:
     """Field-aware merge for one file's metadata row.
 
@@ -250,11 +254,8 @@ def _merge_metadata_row(
     other — raises ``CantMark``: no field merge can resolve that, so it
     is filed as a hard conflict and the merge aborts untouched.
 
-    ``size`` describes the merged bytes when the caller knows them, and
-    it is applied whether the row came from one side or from both: a
-    size copied from a side would be wrong wherever the content merge
-    produced bytes that match neither, which is exactly what a file
-    deleted on one side and edited on the other lands.
+    When the merge produces new bytes, size and digest must describe
+    those bytes, even for a delete/edit conflict with just one row.
     """
     from kvgit.merges import CantMark
 
@@ -262,27 +263,31 @@ def _merge_metadata_row(
     if u is None and t is None:
         raise CantMark("no metadata row on either side")
     if u is None or t is None:
-        survivor = dict(u if t is None else t)
-        if size is not None:
-            survivor["size"] = size
-        return json.dumps(survivor, sort_keys=True).encode()
-    if u.get("is_dir", False) != t.get("is_dir", False):
-        raise CantMark("a file on one side and a directory on the other")
-    winner = u if u.get("modified_at", "") >= t.get("modified_at", "") else t
-    created = [
-        r.get("created_at", "")
-        for r in (o, u, t)
-        if isinstance(r, dict) and r.get("created_at")
-    ]
-    return json.dumps(
-        {
-            "size": winner.get("size", 0) if size is None else size,
+        fields = dict(u if t is None else t)
+    else:
+        if u.get("is_dir", False) != t.get("is_dir", False):
+            raise CantMark("a file on one side and a directory on the other")
+        winner = u if u.get("modified_at", "") >= t.get("modified_at", "") else t
+        created = [r["created_at"] for r in (o, u, t) if r and r.get("created_at")]
+        fields = {
+            "size": winner.get("size", 0),
             "created_at": min(created) if created else "",
             "modified_at": winner.get("modified_at", ""),
             "is_dir": winner.get("is_dir", False),
-        },
-        sort_keys=True,
-    ).encode()
+        }
+    if content is not None and not fields.get("is_dir"):
+        fields.update(size=len(content), sha256=sha256(content).hexdigest())
+    elif u and t and u.get("sha256") and t.get("sha256"):
+        # Ordinary commit retries see only the rows. Match the content
+        # decision when both sides agree or one only changed timestamps.
+        base = o.get("sha256") if o else None
+        if u["sha256"] == t["sha256"] or t["sha256"] == base:
+            fields.update(size=u["size"], sha256=u["sha256"])
+        elif u["sha256"] == base:
+            fields.update(size=t["size"], sha256=t["sha256"])
+    else:
+        fields.pop("sha256", None)
+    return json.dumps(fields, sort_keys=True).encode()
 
 
 def _commit_info(commit: Any) -> CommitInfo:
@@ -294,6 +299,38 @@ def _commit_info(commit: Any) -> CommitInfo:
         tree=commit.root,
         parents=tuple(commit.parents),
     )
+
+
+class _FrozenFS(VirtualFS):
+    """Describe the bytes before kvgit applies its storage codec."""
+
+    def describe_many(self, paths: Iterable[str]) -> dict[str, FileDescription]:
+        from ..workspace.results import FileDescription
+
+        requested = tuple(paths)
+        rows = self.stat_many(requested)
+        result = {}
+        for path in requested:
+            row = rows.get(path)
+            if row is not None and row.is_dir is True:
+                continue
+            if (
+                row is not None
+                and row.is_dir is False
+                and type(row.size) is int
+                and row.size >= 0
+                and isinstance(row.sha256, str)
+                and re.fullmatch(r"[0-9a-f]{64}", row.sha256)
+            ):
+                result[path] = FileDescription(row.size, row.sha256)
+                continue
+            # Snapshot membership only looks up a key in the tree.
+            # A missing row alone could be an unindexed file.
+            if self.isfile(path):
+                raise NotSupportedError(
+                    f"describe_many requires stored size and SHA-256 for {path!r}"
+                )
+        return result
 
 
 class _FileView(Mapping):
@@ -512,7 +549,6 @@ class KvgitProvider:
         self._closed = False
         if self._wt is not None:
             from kvgit import MergeChoice
-            from monkeyfs import VirtualFS
 
             # The framework's own keys, with the policy the merge verb
             # already uses for them, registered for ORDINARY commits too.
@@ -707,9 +743,8 @@ class KvgitProvider:
     @property
     def fs(self) -> Any:
         if self._fs is None:
-            from monkeyfs import VirtualFS
-
-            self._fs = VirtualFS(self._state)
+            fs_type = _FrozenFS if self.frozen else VirtualFS
+            self._fs = fs_type(self._state)
         return self._fs
 
     @property
@@ -1555,7 +1590,6 @@ class KvgitProvider:
         """
         from kvgit import MergeChoice
         from kvgit.merges import text as text_merge
-        from monkeyfs import VirtualFS
 
         file_keys: set[str] = set()
         row_keys: set[str] = set()
@@ -1944,7 +1978,6 @@ class KvgitProvider:
         """The merge functions a land resolves by. A file's content and
         a cache value have none, so a key both sides changed to
         different values is a conflict rather than a merge."""
-        from monkeyfs import VirtualFS
 
         merge_fns: dict[str, Any] = {}
         for key in changed:
@@ -1968,7 +2001,6 @@ class KvgitProvider:
         directories this tree does not hold. A row of a directory that
         is here is left out, as a write through the filesystem leaves
         the directories it writes under unasked."""
-        from monkeyfs import VirtualFS
 
         keys = set(keys)
         out = set(self._file_keys(keys).values())
@@ -2070,7 +2102,6 @@ class KvgitProvider:
         something untrue. Both fold onto the path, and the set does the
         rest.
         """
-        from monkeyfs import VirtualFS
 
         keys: set[str] = set(getattr(exc, "conflicting_keys", ()))
         paths = self._file_keys(keys)
@@ -2110,19 +2141,14 @@ class KvgitProvider:
     def _row_merge_fn(self, row_key: str, other: Any, at_lca: Any):
         """The merge function for one file's metadata row.
 
-        Fields merge by rule; ``size`` is recomputed from the bytes the
-        content merge produces for this same path, so the row that lands
-        in the merge commit describes the blob that lands with it. A
-        size copied from a side would be wrong for every file whose
-        merged bytes match neither — a clean union of two edits is the
-        common case — and correcting it afterwards would put a second
-        commit inside one merge.
+        A clean union of edits or a conflict marker can produce bytes
+        that neither side held. Compute size and SHA-256 for those bytes
+        in the same commit as the content merge.
         """
-        from monkeyfs import VirtualFS
 
         def merge_row(old: Any, ours: Any, theirs: Any) -> bytes:
             return _merge_metadata_row(
-                old, ours, theirs, size=self._merged_size(row_key, other, at_lca)
+                old, ours, theirs, content=self._merged_content(row_key, other, at_lca)
             )
 
         try:
@@ -2133,24 +2159,22 @@ class KvgitProvider:
             return _merge_metadata_row
         return merge_row
 
-    def _merged_size(self, row_key: str, other: Any, at_lca: Any) -> int | None:
-        """Length of the bytes a content merge produces for this row's file.
+    def _merged_content(self, row_key: str, other: Any, at_lca: Any) -> bytes | None:
+        """The bytes a content merge produces for this row's file.
 
         Resolves the file's three sides exactly as the content merge
         does — identical sides stand, a side that did not change takes
-        the other, and anything else is the marker merge — so the size
-        is the merged blob's, whether the merge was clean or marked.
+        the other, and anything else is the marker merge.
         A side given as no handle at all is the empty tree, and holds
         no bytes for any file: the same reading every other rule here
         takes of a missing side.
 
-        ``None`` where the size cannot be answered (a directory row, an
+        ``None`` where the bytes cannot be determined (a directory row, an
         unreadable side, bytes no marker merge can mark): the row then
-        keeps a side's own size, which is the best that is known.
+        has no new digest.
         """
         from kvgit.merges import CantMark
         from kvgit.merges import text as text_merge
-        from monkeyfs import VirtualFS
 
         try:
             path = VirtualFS.path_for_metadata_key(row_key)
@@ -2174,7 +2198,7 @@ class KvgitProvider:
                 merged = text_merge(base, ours, theirs)
             except CantMark:
                 return None
-        return len(merged) if merged is not None else None
+        return merged
 
     def _changed_content(self, keys: dict[str, str], a: str, b: str) -> frozenset[str]:
         """Of these file keys, the paths whose bytes actually differ."""
@@ -2199,7 +2223,6 @@ class KvgitProvider:
         """The keys of files at or under ``paths`` (absolute), and the
         metadata rows of those files and of the directories on the way
         to them: what a change narrowed to those paths touches."""
-        from monkeyfs import VirtualFS
 
         wanted = [posixpath.normpath(p) for p in paths]
 
@@ -2229,8 +2252,6 @@ class KvgitProvider:
 
     def _file_keys(self, keys: Iterable[str]) -> dict[str, str]:
         """Store key → workspace file path, for the keys that are files."""
-        from monkeyfs import VirtualFS
-
         from ..migrate import LEGACY_TABLE_KEY
 
         vfs = self.fs

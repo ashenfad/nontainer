@@ -352,9 +352,16 @@ sparse view are omitted. Empty files have size zero and the SHA-256 of
 empty bytes. Compare the returned keys as well as the descriptions when
 checking two manifests.
 
-Live workspaces and filesystems without this operation (including kvgit
-and the current mount composition) raise `NotSupportedError`. The caller
-can then decide whether to read and hash the files.
+The built-in kvgit provider reads the stored MonkeyFS metadata for the
+selected paths. The digest covers the file bytes before kvgit encodes
+them. Resolving a tag or publication uses the same lookup, including when
+the authoring workspace ran in Dud. Describing files starts no guest.
+
+An older file may have no stored digest. Requesting one such file raises
+`NotSupportedError` for the whole batch. The file remains readable, and
+rewriting it records a digest in the new revision. Live workspaces,
+mount compositions and filesystems without this operation also raise
+`NotSupportedError`. The caller decides whether to read and hash files.
 
 Writes through `ws.files` are the same operation the file tools
 perform: the single-writer lock is held for the call and the commit
