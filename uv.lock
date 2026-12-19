@@ -998,10 +998,10 @@ requires-dist = [
     { name = "pytest-xdist", marker = "extra == 'dev'" },
     { name = "reprobate", specifier = ">=0.1.6" },
     { name = "ruff", marker = "extra == 'dev'" },
-    { name = "sandtrap", extras = ["render"], specifier = ">=0.9.0" },
+    { name = "sandtrap", extras = ["render"], specifier = ">=0.10.0" },
     { name = "sqlalchemy", marker = "extra == 'dev'" },
     { name = "starlette", marker = "extra == 'apps'", specifier = ">=0.37" },
-    { name = "termish", specifier = ">=0.8.0" },
+    { name = "termish", specifier = ">=0.9.0" },
 ]
 provides-extras = ["agentfs", "apps", "agno", "mcp", "postgres", "dud", "dev"]
 
@@ -2032,14 +2032,14 @@ wheels = [
 
 [[package]]
 name = "sandtrap"
-version = "0.9.0"
+version = "0.10.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "monkeyfs" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/88/b0/338f32118989ceda3e354584d821a6341fc98483eec951b05aa00fa10958/sandtrap-0.9.0.tar.gz", hash = "sha256:6d00c68b4d3e03cd4fc80d5422cdf8a115614cc3e4771caf64ad867980f6a822", size = 263722, upload-time = "2026-12-17T04:35:34.306Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/59/75/4e9619e55d84f4a5b5f1a85512bd0c3f527052ac0e11a41969bbda83d5ad/sandtrap-0.10.0.tar.gz", hash = "sha256:59e0b5e091d9a871bc288cfcd388035786076a5a3d89ac06a253f930cf0640e3", size = 264923, upload-time = "2026-12-19T06:47:15.428Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/f3/c9/9459ea875c53bdbea2bf8a59ec89b7bbd5ac2aff6c278f129c335987cf74/sandtrap-0.9.0-py3-none-any.whl", hash = "sha256:ed322f4f09459a4573483cb715f03e8bd4cc25f901aeb967341c74cec5dfa326", size = 148514, upload-time = "2026-12-17T04:35:33.083Z" },
+    { url = "https://files.pythonhosted.org/packages/79/56/557dc3a695becafc0b78113b8cee24589c8c5ca9c0aac30d80851d694b65/sandtrap-0.10.0-py3-none-any.whl", hash = "sha256:50d94502175a510afd0589940b81df3af4cae0a2e28879f0eb5432f38cd81193", size = 149087, upload-time = "2026-12-19T06:47:14.427Z" },
 ]
 
 [package.optional-dependencies]
@@ -2141,11 +2141,11 @@ wheels = [
 
 [[package]]
 name = "termish"
-version = "0.8.0"
+version = "0.9.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/d4/d7/1eaf654c02e258acf7b154a41d17927e6c3f0af58d662074c555095cce94/termish-0.8.0.tar.gz", hash = "sha256:2d3a0c20c85530195a4eb13680d4cf05e3cf8677f85ed71fa1ddac202e726eb3", size = 143188, upload-time = "2026-12-15T19:05:52.407Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/c8/dc/ef37fa88f194bfb70be443c410b7fda0862bd0df94998767b56121906d30/termish-0.9.0.tar.gz", hash = "sha256:1223abaeb97c623e66d05c728eb84de0475ff9bccb4ec46b08becf928beb27b6", size = 144363, upload-time = "2026-12-19T06:48:07.484Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/9c/ab/128d8305f2157e7f92c7ddf7f5db456d3e87afed9150dfea930ebe04437b/termish-0.8.0-py3-none-any.whl", hash = "sha256:1fcbe6c4712e1174b2a0827628ddedc7eb8aac94d3fc11cbd1e076f0dd3bc225", size = 154473, upload-time = "2026-12-15T19:05:51.22Z" },
+    { url = "https://files.pythonhosted.org/packages/e2/25/04e686c6a720675d1263ef8f14c08826fd7ece1e9fae843f61d071d69c60/termish-0.9.0-py3-none-any.whl", hash = "sha256:c77d509fe2c0fd8fd9d0259591bff6cf4c5a5137bcc5b9e610dff9a961c76dce", size = 155287, upload-time = "2026-12-19T06:48:06.291Z" },
 ]
 
 [[package]]

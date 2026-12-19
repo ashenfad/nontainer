@@ -517,12 +517,29 @@ class PythonConfig:
     with 'live'. A selected test receives its own factory's entries only.
     Mutually exclusive with host_objects."""
 
+    subprocess_commands: tuple[str, ...] = ()
+    """Opt-in literal Termish commands and workspace os.environ for ordinary
+    Python. Only the local executor supports this experimental surface."""
+
     _services_factory: Callable[[EnvironmentContext, Workspace], Any] | None = field(
         default=None, repr=False, hash=False
     )
     _selection: _Selection | None = field(default=None, repr=False, hash=False)
 
     def __post_init__(self) -> None:
+        names = tuple(self.subprocess_commands)
+        object.__setattr__(self, "subprocess_commands", names)
+        if names:
+            from ..virtual_process import SUPPORTED
+
+            if unknown := set(names) - SUPPORTED:
+                raise ValueError(
+                    f"Unsupported workspace subprocess commands: {sorted(unknown)}"
+                )
+            if self.policy is not None or not self.stdlib:
+                raise ValueError(
+                    "Workspace subprocess needs the standard Python policy"
+                )
         environments = dict(self.environments)
         if environments:
             if self.host_objects:

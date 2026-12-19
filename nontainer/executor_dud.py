@@ -1044,6 +1044,8 @@ class DudExecutor:
         self._ctx = context
         self._ws_root = "" if context.root == "/" else context.root.rstrip("/")
         cfg = context.python_config
+        if cfg.subprocess_commands:
+            raise NotSupportedError("Workspace subprocess requires LocalExecutor")
         _refuse_reserved_host_name(cfg)
         _refuse_async_host_methods(cfg)
         self._packages = self._prepare_config(cfg)

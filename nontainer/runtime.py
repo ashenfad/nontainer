@@ -569,14 +569,20 @@ class Runtime:
         # sandbox's own module name would skip every `if __name__ ==
         # "__main__": main()` guard, and the script would exit 0 having
         # done nothing.
-        result = self.exec_python(
-            code,
-            inputs=inputs,
-            stdin=stdin,
-            argv=argv,
-            echo="none",
-            keep=(),  # a script's output is its text
-        )
+        from .virtual_process import terminal_env
+
+        token = terminal_env.set((self._ws, ctx.env))
+        try:
+            result = self.exec_python(
+                code,
+                inputs=inputs,
+                stdin=stdin,
+                argv=argv,
+                echo="none",
+                keep=(),  # a script's output is its text
+            )
+        finally:
+            terminal_env.reset(token)
         ctx.stdout.write(result.stdout)
         if result.error is not None:
             return CommandResult(exit_code=1, stderr=result.error)
