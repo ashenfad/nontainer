@@ -26,7 +26,7 @@ dependencies = [
     # The termish, monkeyfs, sandtrap and kvgit floors are the releases
     # whose features nontainer uses; the CHANGELOG says which needed what.
     "termish>=0.9.0",
-    "monkeyfs>=0.3.1",
+    "monkeyfs>=0.3.2",
     "sandtrap[render]>=0.10.0",
     # Capped below 0.6: a new kvgit minor version may change the
     # storage format, as 0.5 did for disk stores.

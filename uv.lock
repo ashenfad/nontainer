@@ -919,11 +919,11 @@ wheels = [
 
 [[package]]
 name = "monkeyfs"
-version = "0.3.1"
+version = "0.3.2"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/e3/39/4597f4bfad5702039049728c002507377a035c418716605af9a8b37f901d/monkeyfs-0.3.1.tar.gz", hash = "sha256:b236ce84e8858b402315132371dab6686417d57afa6bcb08f064ee1a4ff690fe", size = 184510, upload-time = "2026-12-13T07:54:27.003Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/cf/ad/f9043f5b725f97a5a34b18630b558ebb6297085a879f5fc7ea1a0e37d34c/monkeyfs-0.3.2.tar.gz", hash = "sha256:b90fd2ea4133d053ec4ac905a67bb2990924c6741f17597dad46a3f15d924785", size = 184763, upload-time = "2026-12-19T08:00:37.519Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/4f/88/bac3f8abd03ece002faf4b96fb482873a67c39202fb6ed663a8c479b40c3/monkeyfs-0.3.1-py3-none-any.whl", hash = "sha256:e97a9fd028aa8293104ce5f65ce8c88ef6d456d7106daea5f51034c7623798c5", size = 91780, upload-time = "2026-12-13T07:54:25.847Z" },
+    { url = "https://files.pythonhosted.org/packages/46/a9/be01ee4e71cbe1f98019b58eceb12e4d2fc63eea208c3880c7b90e10b223/monkeyfs-0.3.2-py3-none-any.whl", hash = "sha256:b48cc293d7e734fd9ba627def9d2b63d57c45b0046f2c072e7ea20af31faaf6a", size = 91808, upload-time = "2026-12-19T08:00:36.581Z" },
 ]
 
 [[package]]
@@ -988,7 +988,7 @@ requires-dist = [
     { name = "kvgit", extras = ["postgres"], marker = "extra == 'postgres'", specifier = ">=0.5.3,<0.6" },
     { name = "matplotlib", marker = "extra == 'dev'" },
     { name = "mcp", marker = "extra == 'mcp'", specifier = ">=1.19,<2" },
-    { name = "monkeyfs", specifier = ">=0.3.1" },
+    { name = "monkeyfs", specifier = ">=0.3.2" },
     { name = "numpy", marker = "extra == 'dev'" },
     { name = "pandas", marker = "extra == 'dev'" },
     { name = "playwright", marker = "extra == 'apps'", specifier = ">=1.40" },
