@@ -182,10 +182,23 @@ mount · close
 Every one of those is called without a guard, so a provider that omits
 one is not a provider a workspace can drive; a provider without the
 capability a member needs raises `NotSupportedError` there rather than
-leaving the attribute off. One member is optional and probed for:
-`refresh()` — re-read the branch head, discarding uncommitted writes —
-which delegation calls where it exists, to re-apply work against a head
-that won a race.
+leaving the attribute off. Two optional hooks support hosts coordinating
+independent workspace handles. Existing providers can keep their
+ordinary `commit(info)` signature. A missing hook raises `NotSupportedError`
+on the corresponding [workspace operation](api/versioning.md).
+
+- `commit_if_head(expected, info=None) -> str` requires versioning and
+  staging. The workspace supplies a full commit ID when it can expand
+  the reference. Require the pending buffer's base to match it. Publish
+  the complete buffer with an atomic guard against the same live branch
+  head. A separate read followed by ordinary commit can race. Raise
+  `HeadMoved` on mismatch and keep the pending buffer intact. With an
+  empty buffer, check the live tip and return its ID without writing.
+- `refresh()` reloads the current branch in place, preserving references
+  to `fs` and `kv` and invalidating provider caches. This low-level hook
+  may drop pending writes. Delegation already uses it for recovery.
+  `Workspace.refresh()` checks that the handle is clean under the workspace
+  lock before invoking it and invalidates the executor when the head moves.
 
 Three surfaces carry the state:
 

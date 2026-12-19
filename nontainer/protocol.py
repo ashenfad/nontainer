@@ -451,11 +451,16 @@ class WorkspaceProvider(Protocol):
     provider without that capability raises ``NotSupportedError`` there
     rather than leaving the attribute off.
 
-    One member is OPTIONAL and probed for: ``refresh()`` — re-read the
-    branch head, discarding uncommitted writes — which the delegation
-    helper calls where it exists, to re-apply work against a head that
-    won a race. A provider that cannot re-read a head simply does not
-    offer it, and callers fall back to leaving the handle as it is.
+    Two optional methods are probed separately so existing providers keep
+    their ordinary commit signature and remain runtime-compatible.
+
+    * ``commit_if_head(expected, info=None) -> str`` requires versioning
+      and staging. Check the handle base and atomically guard publication
+      against the live head. Raise HeadMoved without writing or discarding
+      pending edits on mismatch. Check even an empty commit.
+    * ``refresh()`` re-reads the live head in place, preserving the fs and
+      kv objects and invalidating caches. This low-level operation may
+      discard staging. Workspace.refresh refuses a dirty handle first.
     """
 
     # -- identity ------------------------------------------------------

@@ -204,7 +204,7 @@ class HeadMoved(WorkspaceError):
     """A guarded write found this session's head somewhere other than
     the commit the caller expected.
 
-    ``ws.land(..., expect_head=<commit>)`` lands only onto that commit.
+    Both ``ws.commit`` and ``ws.land`` accept ``expect_head`` to guard a write.
     The check is the commit's own compare-and-swap, so a head another
     process moved is refused as well, and nothing is written either
     way. ``expected`` is the commit the caller named and ``head`` the

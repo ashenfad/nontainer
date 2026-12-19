@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Workspace coordination
+
+- Use `ws.commit(expect_head=...)` to publish a decision only from its
+  original revision. A stale writer gets `HeadMoved` and keeps its edits.
+  Use `ws.refresh()` to follow another writer on a clean handle. Both
+  operations are available on kvgit and opt-in for custom providers.
+
 ### Discovery
 
 - `ws-commons ls` now shows mounted directories such as `/commons/kit/`

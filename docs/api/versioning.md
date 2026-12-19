@@ -22,7 +22,8 @@ ws.uncommitted: bool     # the store's buffer holds writes no commit took
                          # (the framework's question; "does the AGENT have
                          # uncommitted work" is ws.index.status())
 ws.ref: Ref              # this session at its current commit
-ws.commit(info: dict | None = None) -> str   # everything: files+cache
+ws.commit(info=None, *, expect_head=None) -> str  # files and cache
+ws.refresh() -> str                              # clean handle only
 ws.checkout(commit) -> str               # restore a commit of THIS session
                                          # (appends; returns the new commit)
 ws.take(ref, paths) -> str               # make those paths match any ref
@@ -157,6 +158,58 @@ commit. `info` dicts must be JSON-serializable, and `ws.commit` raises
 `ValueError` for an `info` whose `tool` is `"ws-git"` or starts with
 `"ws-git."`: those name the agent's commits and the fiction's
 bookkeeping.
+
+**Guarded commits and refresh.** Use `autocommit=False` to make a
+decision from a particular revision and publish it only if that revision
+is still current. Capture the head before reading inputs. The guard covers
+the whole workspace, including other keys that the decision depends on.
+A concurrent edit to an unrelated file also invalidates the decision.
+
+```python
+from nontainer import HeadMoved, Store
+
+def reserve_next(store):
+    with store.open("orders", autocommit=False) as ws:
+        for _ in range(5):
+            base = ws.ref
+            number = ws.cache.get("last_number", 0) + 1
+            ws.cache["last_number"] = number
+            try:
+                ws.commit({"tool": "reserve"}, expect_head=base)
+            except HeadMoved:
+                # This handle only contains our own recomputable draft.
+                ws.discard()
+                ws.refresh()
+                continue
+            return number
+    raise RuntimeError("Orders changed repeatedly")
+
+with Store(memory=True) as store:
+    assert reserve_next(store) == 1
+    assert reserve_next(store) == 2
+```
+
+Pass a commit ID, a unique short ID or a whole-session `Ref` for this
+workspace. Both the local base and the live branch must match. On a
+mismatch `HeadMoved` reports `expected` and the conflicting `head`.
+The pending buffer stays available. Inspect or save any edits you need
+before calling `discard()`. Retry the decision from fresh inputs.
+A guarded commit with no changes checks the branch without appending
+history. Omitting the guard retains ordinary commit behavior, including
+kvgit's automatic merge of compatible concurrent changes.
+
+`ws.refresh()` updates a live handle in place and returns its current
+commit ID. It raises `WorkspaceError` if the handle has pending writes,
+even when the branch hasn't advanced. Refresh makes no commit. The next
+execution sees the refreshed filesystem. The returned head is a snapshot
+and another writer can immediately advance the branch again.
+
+These operations apply to a single session. A guarded commit doesn't
+make other sessions, tags, inbox deliveries or external writes part of
+the transaction. Use one handle per writer, or hold `ws.lock` over the
+entire read, decision and write when sharing a handle between threads.
+Frozen workspaces and providers missing the relevant
+[optional hook](../extending.md#workspaceprovider--the-substrate) raise `NotSupportedError`.
 
 **`ws.checkout(commit)`** makes this session what it was at one of its
 own commits — files, cache, the ws-git blob, the stored
