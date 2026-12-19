@@ -169,7 +169,10 @@ def test_recovery_respects_revocation_and_failed_ack(tmp_path, monkeypatch):
         original = type(ws).commit
 
         def fail(self, info=None, **kwargs):
-            if self.session == forge.ledger and info["action"] == "delivered":
+            if (
+                self.session == forge.ledger_for("owner")
+                and info["action"] == "delivered"
+            ):
                 raise OSError("lost ack")
             return original(self, info, **kwargs)
 
@@ -198,7 +201,7 @@ def test_validation_and_no_grants():
         forge.register(ws)
         for command in ("issue create --help", "issue view --help", "--help"):
             assert "issue create" in gh(ws, command)
-        assert not store.exists(forge.ledger)
+        assert not store.exists(forge.ledger_for("audit"))
         for command in (
             "issue create -t ''",
             "issue view 0",
@@ -207,7 +210,7 @@ def test_validation_and_no_grants():
             "issue create -t x -b " + "é" * 2049,
         ):
             assert not ws.terminal("ws-gh " + command)
-        assert not store.exists(forge.ledger)
+        assert not store.exists(forge.ledger_for("audit"))
         with store.open(forge.ledger) as ledger, pytest.raises(ValueError):
             forge.register(ledger)
 

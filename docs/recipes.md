@@ -72,10 +72,11 @@ text. Keep them in ordinary context, separate from host instructions.
 > [coordination notes](roadmap/forge-coordination.md) before trying it
 > on a disposable store. Every writer must use the same protocol.
 
-Use `Forge` in a trusted store. The host owns a separate
-session called `.forge` by default. Reserve it for the recipe. Use stable
-participant IDs and keep them distinct from the ledger. Every participant
-can see the other participants' issues. This example needs no Commons
+Use `Forge` in a trusted store. A project is the target owner session.
+Register the command once on a participant. Forge routes requests to
+each owner's journal, such as `.forge.reports` for `reports`. Reserve
+the journal sessions for the host. Use stable participant IDs. Every
+participant can see the other participants' issues. This example needs no Commons
 mount, app server, delegate or schedule.
 
 ```python
@@ -99,6 +100,8 @@ with Store(memory=True) as store:
         assert result.exit_code == 0
         assert "Empty CSV" in owner.terminal("ws-gh issue list").stdout
         assert len(owner.inbox().pending()) == 1
+        assert forge.ledger_for("reports") == ".forge.reports"
+        assert forge.records("reports")[0]["title"] == "Empty CSV"
 ```
 
 Pass a callable returning session IDs to reconsider membership on every
@@ -123,8 +126,21 @@ Event IDs deduplicate retries within the inbox's retention window.
 A delivery failure is logged and leaves the accepted report in place.
 Check the list before submitting again if you lose a command response.
 
-Each change rewrites one project's list. All projects on one ledger
-share its head, so concurrent writes can require bounded retries.
+Each change rewrites one project's list. Only writers on that project
+compete to advance its journal. No central catalog is required.
+
+For host inspection, `forge.records(owner)` returns a detached copy of
+the saved issues and PRs without replaying decisions, retrying delivery
+or creating a journal. This trusted host API bypasses participant
+visibility. Use `ws-gh` for agent access. Use `forge.ledger_for(owner)`
+to locate the reserved session when backing up a project.
+
+The `ledger` argument selects a namespace. The default `.forge` also
+names the older shared session, if present. A project's first operation
+can import its old state without modifying that session. Stop older
+writers before trying this and preserve both layouts. Route inspections
+through `records()` because direct reads of the old session become stale.
+See [routing and upgrade limits](roadmap/forge-coordination.md#automatic-routing).
 
 ## Review a proposed change
 
@@ -197,7 +213,7 @@ resources. It does not enable author checks or arbitrary probes.
 
 ### Recovery contract
 
-Reserve the ledger and proposal tags for cooperating workers using
+Reserve the journals and proposal tags for cooperating workers using
 this protocol. Never reuse participant IDs or rewind the ledger.
 Recover before pruning history, deleting projects or rewinding an owner.
 Keep checks independent of Forge itself.

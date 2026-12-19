@@ -25,15 +25,12 @@ from .. import (
     skills,
 )
 from ..calltable import CallTable
-from ..protocol import validate_session_id
 from ..wsenv import EnvironmentCheck
 from ..wsverb import FerrySpec, tag
 from . import preview, proposals
+from ._forge_ledgers import INTENT, OUTBOX, REVIEWS, Ledgers, project_key
 
 _LOG = logging.getLogger(__name__)
-_OUTBOX = ":notices:"
-_INTENT = ":intent:"
-_REVIEWS = ":reviews"
 
 
 class _Retry(Exception):
@@ -176,6 +173,19 @@ def _parse(ctx, actor: str) -> Request | None:
     )
 
 
+def _listing(req, records):
+    state = req.options.get("--state", "open")
+    if state not in ("open", "closed", "all") and not (
+        req.kind == "pr" and state == "merged"
+    ):
+        raise ValueError("Expected --state open, closed, merged or all")
+    return [
+        {k: r[k] for k in ("number", "title", "author", "state")}
+        for r in records
+        if r["kind"] == req.kind and state in ("all", r["state"])
+    ]
+
+
 def _diff(
     store: Store, base: Ref, tip: Ref, root: str, *, project_root: str | None = None
 ) -> str:
@@ -278,36 +288,11 @@ def _pin(item):
     )
 
 
-def _project_key(repo: str) -> str:
-    # Preserve ordinary project keys for existing ledger readers. Cache
-    # reserves "__" and ":" can never occur in an actual session ID.
-    return f":project:{repo}" if repo.startswith("__") else repo
-
-
-def _scope_pending(journal):
-    """Split a previous writer's pending work once, without replaying it."""
-    cache = journal.cache
-    if ":intent" not in cache and ":notices" not in cache:
-        return
-    intent = cache.pop(":intent", None)
-    if intent:
-        row = intent.get("release", intent)
-        # An interrupted pin withdrawal may only have the base ref.
-        repo = row.get("repo") or Ref.parse(row["base"]).session
-        if _INTENT + repo in cache:
-            raise WorkspaceError("Conflicting legacy Forge decision")
-        cache[_INTENT + repo] = intent
-    by_owner = {}
-    for event, entry in cache.pop(":notices", {}).items():
-        by_owner.setdefault(entry[1], {})[event] = entry
-    for repo, pending in by_owner.items():
-        key = _OUTBOX + repo
-        cache[key] = {**pending, **cache.get(key, {})}
-    _commit(journal, {"tool": "ws-gh", "action": "scope-pending"})
-
-
 class Forge:
-    """Experimental multi-worker coordinator. Keep the ledger host-owned.
+    """Experimental multi-worker coordinator. Keep ledgers host-owned.
+
+    The ledger argument names a namespace. Each owner has an independent
+    journal. Inspect it with records(owner) or locate it with ledger_for(owner).
 
     `sessions` includes both senders and repositories. Use stable IDs in a
     single trust domain and a common workspace root. A runner.check(...) command
@@ -365,7 +350,7 @@ class Forge:
             raise TypeError("Pass an iterable of session IDs")
         self.store = store
         self.sessions = sessions if callable(sessions) else tuple(sessions)
-        self.ledger = validate_session_id(ledger)
+        self._ledgers = Ledgers(store, ledger)
         self.notify = notify
         self._check = check
         # A host must explicitly identify equivalent check configurations.
@@ -379,6 +364,11 @@ class Forge:
             raise ValueError("Optimistic Forge currently requires kvgit")
 
     @property
+    def ledger(self) -> str:
+        """The namespace and previous single-ledger session, if any."""
+        return self._ledgers.namespace
+
+    @property
     def check(self):
         return self._check
 
@@ -387,13 +377,23 @@ class Forge:
         self._check = value
         self._check_token = uuid4().hex
 
+    def ledger_for(self, repo: str) -> str:
+        """The reserved journal session for this owner. Creates nothing."""
+        return self._ledgers.name(repo)
+
+    def records(self, repo: str) -> list[dict]:
+        """Host inspection of saved issues and PRs, without helping or delivery."""
+        return self._ledgers.records(repo)
+
     def _change(self, repo, op):
+        name = self.ledger_for(repo)
         for _ in range(32):
             try:
-                with self.store.open(self.ledger, autocommit=False) as journal:
-                    _scope_pending(journal)
-                    if repo is not None:
-                        self._reconcile(journal, repo, self._visible())
+                with self.store.open(name, root="/", autocommit=False) as journal:
+                    if not self._ledgers.claimed(journal, repo):
+                        self._ledgers.seed(journal, repo)
+                        _commit(journal, {"tool": "ws-gh", "action": "initialize"})
+                    self._reconcile(journal, repo, self._visible())
                     return op(journal)
             except _Retry:
                 continue
@@ -413,7 +413,11 @@ class Forge:
         candidates using the configured environment check's resource policy.
         It is independent of the grant to merge.
         """
-        if ws.store is not self.store or ws.frozen or ws.session == self.ledger:
+        if (
+            ws.store is not self.store
+            or ws.frozen
+            or self._ledgers.reserved(ws.session)
+        ):
             raise ValueError("Register on a live participant of this store")
         if pr_run and not isinstance(self.check, EnvironmentCheck):
             raise ValueError("pr_run requires a configured environment check")
@@ -477,9 +481,8 @@ class Forge:
         return step
 
     def _visible(self):
-        visible = set(self.sessions() if callable(self.sessions) else self.sessions)
-        visible.discard(self.ledger)
-        return visible
+        people = self.sessions() if callable(self.sessions) else self.sessions
+        return {session for session in people if not self._ledgers.reserved(session)}
 
     def _run(self, ws, calls, merge, req: Request, pr_run=False):
         actor = ws.session
@@ -490,6 +493,16 @@ class Forge:
             or not self.store.exists(req.repo)
         ):
             raise ValueError("Session unavailable")
+
+        # Browsing an empty project need not allocate a ledger session.
+        if (
+            req.action != "create"
+            and not self.store.exists(self.ledger_for(req.repo))
+            and not self.store.exists(self.ledger)
+        ):
+            if req.action == "list":
+                return _listing(req, [])
+            raise ValueError("No such issue or PR")
 
         def attempt(journal):
             visible = self._visible()
@@ -521,23 +534,16 @@ class Forge:
     def _send(self, repo):
         # Retrying an acknowledgement must never replay a user command.
         if self.notify:
-            with self.store.open(self.ledger, autocommit=False) as journal:
+            with self.store.open(
+                self.ledger_for(repo), create=False, root="/", autocommit=False
+            ) as journal:
                 self._deliver(journal, repo, self._visible())
 
     def _execute(self, journal, ws, calls, merge, req, visible):
         actor = ws.session
-        records = journal.cache.get(_project_key(req.repo), [])
+        records = journal.cache.get(project_key(req.repo), [])
         if req.action == "list":
-            state = req.options.get("--state", "open")
-            if state not in ("open", "closed", "all") and not (
-                req.kind == "pr" and state == "merged"
-            ):
-                raise ValueError("Expected --state open, closed, merged or all")
-            return [
-                {k: r[k] for k in ("number", "title", "author", "state")}
-                for r in records
-                if r["kind"] == req.kind and state in ("all", r["state"])
-            ]
+            return _listing(req, records)
         item = None
         if req.action == "create":
             row, item = self._create(journal, ws, calls, req, records)
@@ -580,14 +586,14 @@ class Forge:
                 row.update(
                     state="merged",
                     commit=result,
-                    decision=journal.cache[_INTENT + req.repo]["decision"],
+                    decision=journal.cache[INTENT + req.repo]["decision"],
                 )
 
         self._save(journal, records, row, actor, req.action, visible)
         return row
 
     def _save(self, journal, records, row, actor, action, visible):
-        journal.cache[_project_key(row["repo"])] = records
+        journal.cache[project_key(row["repo"])] = records
         if self.notify:
             verb = {
                 "create": "opened",
@@ -599,7 +605,7 @@ class Forge:
                 f"{actor} {verb} {row['repo']} {row['kind']} #{row['number']} — {row['title']}\n"
                 f"ws-gh {row['kind']} view {row['number']} --repo {row['repo']}"
             )
-            key = _OUTBOX + row["repo"]
+            key = OUTBOX + row["repo"]
             pending = journal.cache.get(key, {})
             for recipient in ({row["author"], row["repo"]} - {actor}) & visible:
                 pending["forge-" + uuid4().hex] = (recipient, row["repo"], text)
@@ -608,7 +614,7 @@ class Forge:
         release = row["kind"] == "pr" and action in ("merge", "close")
         if release:
             self._forget(journal, row["tag"])
-            journal.cache[_INTENT + row["repo"]] = {"release": row}
+            journal.cache[INTENT + row["repo"]] = {"release": row}
         _commit(journal, {"tool": "ws-gh", "action": action, "actor": actor})
         if release:
             self._release(journal, row)
@@ -624,19 +630,19 @@ class Forge:
             # Another helper may have deleted the same immutable pin.
             if self.store.tags.info(item.name) is not None:
                 raise
-        del journal.cache[_INTENT + item.base.session]
+        del journal.cache[INTENT + item.base.session]
         try:
             _commit(journal, {"tool": "ws-gh", "action": "released"})
         except _Retry:
             # The decision is already durable. Never repeat close/create.
-            if self.store.provider.heads()[self.ledger] == journal.head:
+            if self.store.provider.heads()[journal.session] == journal.head:
                 raise
             # A pending intent must be read again before any new work.
             return False
         return True
 
     def _reconcile(self, journal, repo, visible):
-        intent = journal.cache.get(_INTENT + repo)
+        intent = journal.cache.get(INTENT + repo)
         if not intent:
             return
         if "release" in intent:
@@ -647,7 +653,7 @@ class Forge:
             return
         if intent["repo"] != repo:
             raise ValueError("Forge decision belongs to a different project")
-        records = journal.cache[_project_key(repo)]
+        records = journal.cache[project_key(repo)]
         row = records[intent["number"] - 1]
         item = _proposal(row)
         if (
@@ -679,7 +685,7 @@ class Forge:
                     self._abort(journal, item)
                     return
                 except (ValueError, WorkspaceError):
-                    if self.store.provider.heads()[self.ledger] != journal.head:
+                    if self.store.provider.heads()[journal.session] != journal.head:
                         raise _Retry
                     if self.store.provider.heads()[repo] != intent["target"]:
                         raise _Retry
@@ -704,24 +710,12 @@ class Forge:
 
     def _abort(self, journal, item):
         self._forget(journal, item.name)
-        del journal.cache[_INTENT + item.base.session]
+        del journal.cache[INTENT + item.base.session]
         _commit(journal, {"tool": "ws-gh", "action": "aborted"})
 
     def recover(self) -> None:
         """Try every project, then report unfinished recovery as an ExceptionGroup."""
-        if not self.store.exists(self.ledger):
-            return
-
-        def pending(journal):
-            return {
-                key.removeprefix(prefix)
-                for key in journal.cache
-                for prefix in (_INTENT, _OUTBOX)
-                if key.startswith(prefix)
-            }
-
-        projects = self._change(None, pending)
-        errors = {}
+        projects, errors = self._ledgers.discover()
         # Only explicit recovery scans pins. Group them before touching
         # any project. A broken pin cannot abort another owner's sweep.
         pins = {}
@@ -738,7 +732,13 @@ class Forge:
                 errors[name] = exc
 
         for repo in sorted(projects | pins.keys()):
+            if repo in errors:
+                continue
             try:
+                if repo in pins and not self.store.exists(self.ledger_for(repo)):
+                    # A missing ledger is not evidence of an abandoned pin.
+                    # Only import pins accounted for by an older handoff.
+                    self._ledgers.require_legacy_pins(repo, pins[repo])
                 self._change(repo, lambda journal: None)
                 for name in pins.get(repo, ()):
                     self._change(
@@ -761,25 +761,25 @@ class Forge:
         item = proposals.proposal(tag)
         if item.base.session != repo:
             raise ValueError("Proposal changed projects during recovery")
-        records = journal.cache.get(_project_key(item.base.session), [])
+        records = journal.cache.get(project_key(item.base.session), [])
         if any(r.get("tag") == name and r["state"] == "open" for r in records):
             return
         # Publication and withdrawal compete on the ledger before deletion.
         # A stale creator cannot publish after the tag has been withdrawn.
         row = _pin(item)
-        journal.cache[_INTENT + repo] = {"release": row}
+        journal.cache[INTENT + repo] = {"release": row}
         _commit(journal, {"tool": "ws-gh", "action": "withdraw-pin"})
         self._release(journal, row)
 
     def _publish(self, journal, row, item):
         if self.store.tags.info(item.name) is None:
             raise ValueError("Proposal preparation was cancelled. Retry creation.")
-        records = journal.cache.get(_project_key(row["repo"]), [])
+        records = journal.cache.get(project_key(row["repo"]), [])
         visible = self._visible()
         if not {row["repo"], row["author"]} <= visible or any(
             r.get("head") == row["head"] and r["state"] == "open" for r in records
         ):
-            journal.cache[_INTENT + row["repo"]] = {"release": row}
+            journal.cache[INTENT + row["repo"]] = {"release": row}
             _commit(journal, {"tool": "ws-gh", "action": "withdraw-pin"})
             self._release(journal, row)
             raise ValueError(
@@ -796,7 +796,7 @@ class Forge:
         # never ask the caller to repeat a create or comment.
         if not self.notify:
             return
-        key = _OUTBOX + project
+        key = OUTBOX + project
         pending = journal.cache.get(key, {})
         delivered = []
         for event, (recipient, repo, text) in pending.items():
@@ -929,7 +929,7 @@ class Forge:
         return output
 
     def _receipt(self, journal, item):
-        record = journal.cache.get(_REVIEWS, {}).get(item.name)
+        record = journal.cache.get(REVIEWS, {}).get(item.name)
         if (
             not record
             or record["proposal"] != asdict(item)
@@ -945,12 +945,12 @@ class Forge:
 
     @staticmethod
     def _forget(journal, name):
-        receipts = journal.cache.get(_REVIEWS, {})
+        receipts = journal.cache.get(REVIEWS, {})
         if receipts.pop(name, None) is not None:
-            journal.cache[_REVIEWS] = receipts
+            journal.cache[REVIEWS] = receipts
 
     def _record(self, journal, reviewed):
-        receipts = journal.cache.get(_REVIEWS, {})
+        receipts = journal.cache.get(REVIEWS, {})
         token = uuid4().hex
         receipts[reviewed.proposal.name] = dict(
             token=token,
@@ -960,20 +960,20 @@ class Forge:
             check=self._check_token,
             passed=False,
         )
-        journal.cache[_REVIEWS] = receipts
+        journal.cache[REVIEWS] = receipts
         _commit(journal, {"tool": "ws-gh", "action": "review"})
         return token
 
     def _passed(self, reviewed, token):
         def finish(journal):
-            receipts = journal.cache.get(_REVIEWS, {})
+            receipts = journal.cache.get(REVIEWS, {})
             row = receipts.get(reviewed.proposal.name)
             if not row or row["token"] != token:
                 raise ValueError(
                     "Review superseded during checks. Inspect the PR again."
                 )
             row["passed"] = True
-            journal.cache[_REVIEWS] = receipts
+            journal.cache[REVIEWS] = receipts
             _commit(journal, {"tool": "ws-gh", "action": "passed"})
 
         # Retry only publication of the result. Never rerun guest code.
@@ -1059,7 +1059,7 @@ class Forge:
         if check is not None and passed is not check:
             raise ValueError(f"Run ws-gh pr checks {req.number} before merging")
         decision = uuid4().hex
-        journal.cache[_INTENT + req.repo] = dict(
+        journal.cache[INTENT + req.repo] = dict(
             repo=req.repo,
             number=req.number,
             tag=item.name,
@@ -1071,7 +1071,7 @@ class Forge:
         try:
             return proposals.accept(ws, replace(reviewed, decision=decision))
         except (ValueError, WorkspaceError) as exc:
-            if self.store.provider.heads()[self.ledger] != journal.head:
+            if self.store.provider.heads()[journal.session] != journal.head:
                 raise _Retry from exc
             if isinstance(exc, LandConflict):
                 self._abort(journal, item)

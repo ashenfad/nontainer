@@ -98,20 +98,61 @@ owner to complete an unrelated decision. The
 landings and tag deletes, concurrent decisions, inaccessible owners,
 orphan pins, undeliverable notices and restarts.
 
-The issue and PR lists retain their existing keys so the lab can still
-inspect and restore a handoff. Each owner now has a separate pending
-decision (`:intent:<owner>`) and outbox (`:notices:<owner>`). The first
-operation on an older ledger moves the previous pending entries in one
-guarded commit, preserving approval state and event IDs. Stop all old
-writers before testing. Never run an older coordinator on the new layout.
+## Automatic routing
 
-Explicit recovery discovers pending work from ledger keys and scoped
-tags, including work for an owner outside the current participant list.
-It tries each owner independently. An `ExceptionGroup` identifies failed
-projects or pins after the pass. Delivery remains best effort with
-durable retry. Ledger access and enumerating tags are shared dependencies.
-A store outage can still stop the pass, and a slow owner can delay the
-serial sweep. Ordinary commands can continue in other workers.
+One `Forge(store, sessions=...)` registration handles all visible owners.
+An explicit `--repo`, PR creation's `--base`, or the caller's own session
+selects the owner. A project can include multiple applications, libraries
+and other files. They share one issue and PR numbering sequence.
+
+| Command | Journal |
+| --- | --- |
+| `ws-gh issue create -R calendar -t Slots` | `.forge.calendar` |
+| `ws-gh pr create --base team.staff --head fix -t Shifts` | `.forge.team.staff` |
+| `ws-gh pr list` run in `calendar` | `.forge.calendar` |
+
+The [router](../../nontainer/recipes/_forge_ledgers.py) derives the session
+ID directly. It preserves the entire owner suffix, including leading
+dots. A custom namespace uses `.forge-<hex-encoded namespace>.<owner>`
+to avoid ambiguity. The constructor reserves these generated prefixes.
+Forge excludes journals from registration and visibility even when
+the host enumerates every session. The store still lists them. Hosts
+must exclude them from other agent access paths. A dot is a naming
+convention and supplies no access control.
+
+A first writer claims a pristine session with a marker containing the
+format, namespace and owner. It commits that marker and any imported
+state under one head guard. Competitors retry from the winning state.
+A name collision with existing work fails closed. An interrupted empty
+initialization can be retried. Listing an untouched project on a new
+store and calling `forge.records(owner)` allocate no journal. Host
+inspection reads stored records without running recovery.
+
+### Upgrading a disposable copy
+
+Freeze old writers. Keep the old shared session and its tags intact.
+The first command for an owner copies just its records, review receipts,
+decision and notices with their existing IDs. Both older pending-work
+layouts are supported. A claimed journal takes precedence from then on.
+The old session is a source for projects yet to be imported. Never rewind,
+delete or reuse a journal or owner ID. Losing a journal can make an old
+snapshot look current again. There is no online cutover, downgrade or
+garbage collection of the source in this spike.
+
+### Restart discovery
+
+Explicit recovery enumerates matching sessions, checks ownership markers
+and looks for pending work. It also checks legacy pending entries and
+scoped proposal tags. It can finish a durable decision after a visibility
+change. Errors are collected per project or pin and reported as an
+`ExceptionGroup` after the pass. An inaccessible journal does not block
+other projects. A pin with no corresponding journal or legacy evidence
+is retained for inspection. Delivery remains best effort with durable
+retry. Startup scanning scales with the journal and tag counts. A slow
+owner can delay the serial sweep. A store outage can still stop the pass.
+
+See the [routing tests](../../tests/test_forge_ledgers.py) for collision,
+restart, import interruption and read-only inspection cases.
 
 ## Evidence and reproduction
 
@@ -122,7 +163,6 @@ python -m pytest -q tests/test_forge*.py tests/test_ws_gh.py
 python -m benchmarks.forge_coordination --workers 4 --count 25
 python -m benchmarks.forge_coordination --workers 8 --count 25
 python -m benchmarks.forge_coordination --workers 8 --count 25 --projects 8
-python -m benchmarks.forge_coordination --workers 8 --count 25 --projects 8 --separate-ledgers
 ```
 
 The [race tests](../../tests/test_forge_coordination.py) pause the
@@ -144,7 +184,7 @@ throughput.
 | 4 | 100 | 100 | 118 | 46 |
 | 8 | 200 | 200 | 147 | 188 |
 
-After project isolation, three runs per configuration with eight
+Before automatic routing, three runs per configuration with eight
 processes each gave the following ranges. Every run created all 200
 issues with contiguous numbers per owner, delivered 200 notices and
 drained the outboxes after recovery.
@@ -155,20 +195,30 @@ drained the outboxes after recovery.
 | 8 | 1 | 379–457 | 139–180 |
 | 8 | 8 | 0 | 0 |
 
-Separate ledgers are a control using existing `Forge(ledger=...)`
-instances with one fixed destination per worker. A single registration
-still points at one ledger. Separate projects on that ledger have
-independent recovery but can still exhaust the 32-attempt write budget.
+The last row was a control with a manually selected ledger for each
+worker. With automatic routing, every worker used the default constructor.
+In three more runs per configuration, every run still delivered 200
+issues and 200 notices with no failed submissions.
 
-The focused Forge run passed 127 tests. The offline lab
-replay of Rounds 51–60 passed 41 and skipped two requiring the archived
-Round 55C prototype. No live models were used.
+| Projects | Automatic ledgers | Initialization conflicts | Create conflicts | Acknowledgement conflicts |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 1 | 5–7 | 118–122 | 198–199 |
+| 8 | 8 | 0 | 0 | 0 |
+
+This isolates unrelated writers. A busy single owner still shares one
+head and a caller can exhaust the 32-attempt budget. The benchmark counts
+conflicts recorded at the Forge commit boundary.
+
+The focused Forge run passed 135 tests. The offline lab replay of Rounds
+51–60 passed 41 and skipped two requiring the archived Round 55C
+prototype. No live models were used.
 
 ## What to change before shipping
 
-- **Contention.** Consider routing each owner to its own ledger if
-  concurrent writes are common. That needs a plan for existing data,
-  ledger discovery and recovery across projects.
+- **Lifecycle.** Decide whether to support migration of real installations,
+  how to retire shared ledgers and how to distinguish a deleted journal
+  from an owner that has never had one. Reserve names across all host
+  session discovery paths.
 - **Recovery cost.** Recovery scans tag names, and finding a landed
   decision can read the owner's history.
   Duplicate create or comment requests after an ambiguous transport

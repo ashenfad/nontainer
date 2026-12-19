@@ -167,7 +167,10 @@ def test_legacy_pending_work_splits_without_helping_unrelated_owner(tmp_path):
     with two_projects(tmp_path) as (calendar, staffing, author):
         row = gh(author, "pr view 1 -R calendar")
         store = calendar.store
+        # Recreate a handoff from the single-ledger version.
+        store.delete(".forge.calendar")
         with store.open(".forge", autocommit=False) as journal:
+            journal.cache["calendar"] = [row]
             journal.cache[":intent"] = {
                 "repo": "calendar",
                 "number": 1,
@@ -196,8 +199,13 @@ def test_legacy_pending_work_splits_without_helping_unrelated_owner(tmp_path):
         assert gh(author, "pr view 1 -R calendar")["decision"] == "existing"
         assert len(author.inbox().pending()) == 2
         assert len(store.inbox("staffing").pending()) == 1
-        with store.open(".forge") as journal:
-            assert not any(k.startswith((":intent", ":notices")) for k in journal.cache)
+        with store.open(".forge") as old:
+            assert old.cache[":intent"]["decision"] == "existing"
+        for repo in ("staffing", "calendar"):
+            with store.open(forge.ledger_for(repo), root="/", create=False) as journal:
+                assert not any(
+                    k.startswith((":intent", ":notices")) for k in journal.cache
+                )
 
 
 def test_recovery_continues_scanning_pins_when_owner_fails(tmp_path, monkeypatch):

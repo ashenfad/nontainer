@@ -113,7 +113,9 @@ def test_historical_diff_reads_exact_original_refs_without_approval(flow, action
     assert gh(author, "pr diff 1 -R calendar") == expected
     assert json.loads(gh(owner, "pr diff 1 --json"))["diff"] == expected
     assert owner.store.provider.heads() == heads
-    with owner.store.open(forge.ledger) as journal:
+    with owner.store.open(
+        forge.ledger_for(owner.session), root="/", create=False
+    ) as journal:
         assert row["tag"] not in journal.cache.get(":reviews", {})
     gh(owner, "pr checks 1", "Already closed")
     if action == "close":
@@ -138,7 +140,9 @@ def test_historical_diff_reads_exact_original_refs_without_approval(flow, action
     ]
     assert owner.ref == before
     assert not proposals.pending(owner.store, owner.session)
-    with owner.store.open(forge.ledger) as journal:
+    with owner.store.open(
+        forge.ledger_for(owner.session), root="/", create=False
+    ) as journal:
         assert row["tag"] not in journal.cache.get(":reviews", {})
     if action == "close":
         gh(owner, "pr merge 1", "Already closed")
@@ -267,7 +271,7 @@ def test_reused_tag_cannot_transfer_review_to_changed_offer(flow):
     store.tags.delete(item.name)
     store.tags.add(item.result, item.name, info=info)
     gh(owner, "pr merge 1", "closed or changed")
-    with store.open(forge.ledger) as journal:
+    with store.open(forge.ledger_for(owner.session), root="/", create=False) as journal:
         records = journal.cache[owner.session]
         records[0]["title"] = info["summary"]
         journal.cache[owner.session] = records
@@ -469,7 +473,7 @@ def test_project_snapshot_preserves_external_files(tmp_path, sweep):
         if sweep:
             jobs.calls.sweep(idle=0, min_age=0)
             assert not store.exists(answer.branch)
-        expected = {*people, forge.ledger}
+        expected = {*people, forge.ledger_for(owner.session)}
         if not sweep:
             expected.add(answer.branch)
         assert set(store.sessions()) == expected
@@ -530,7 +534,10 @@ def test_failed_ledger_write_releases_new_proposal(flow, monkeypatch):
     commit = type(owner).commit
 
     def fail_ledger(ws, *args, **kwargs):
-        if ws.session == forge.ledger:
+        if (
+            ws.session == forge.ledger_for(owner.session)
+            and args[0].get("action") == "prepare-pin"
+        ):
             raise OSError("Ledger unavailable")
         return commit(ws, *args, **kwargs)
 
@@ -608,7 +615,9 @@ PY""",
     assert seen == [("calendar", "calendar", before.commit, True)]
     # A probe now records the invalidation of any prior check receipt.
     after = owner.store.provider.heads()
-    assert after.pop(forge.ledger) != heads.pop(forge.ledger)
+    assert after.pop(forge.ledger_for(owner.session)) != heads.pop(
+        forge.ledger_for(owner.session)
+    )
     assert after == heads
     assert owner.files.read("owner.txt") == b"new"
     assert owner.files.read("slots.py") == b"old"

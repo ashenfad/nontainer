@@ -51,7 +51,9 @@ def interrupt(monkeypatch, owner, action, after):
 
     def fault(obj, *args, **kwargs):
         if method == "commit" and (
-            obj.session != ".forge" or not args or args[0].get("action") != action
+            obj.session != ".forge.calendar"
+            or not args
+            or args[0].get("action") != action
         ):
             return write(obj, *args, **kwargs)
         if after:
@@ -105,7 +107,7 @@ def test_interrupted_merge(tmp_path, monkeypatch, action, after):
         assert landed[0].info["decision"] == row["decision"]
         assert not proposals.pending(store, "calendar")
         assert len(store.inbox("audit").pending()) == 1
-        with store.open(".forge") as ledger:
+        with store.open(forge.ledger_for("calendar"), root="/", create=False) as ledger:
             assert sum(c.info.get("action") == "merge" for c in ledger.log()) == 1
 
 
