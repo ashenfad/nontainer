@@ -1121,7 +1121,7 @@ def run_with_call(ws: Any, code: str, **options: Any):
     program = "".join(lines[:head]) + preamble + "".join(lines[head:])
     if options.get("keep"):
         options["keep"] = options["keep"] | {CALL}
-    result = ws.runtime.exec_python(program, view=_view(ws), **options)
+    result = ws.runtime.exec_python(program, view=_view(ws, entry=True), **options)
     # Drop generated names and aliases of the helper, including under keep.
     helper = result.namespace.get(CALL)
     generated = {CALL, REGISTRY, SESSION, *(f"nt__handler_{name}" for name in modules)}
@@ -1803,15 +1803,16 @@ def _pins(selector: str, name: str, *, whole: bool = False) -> bool:
     )
 
 
-def _view(ws: Any) -> Any:
+def _view(ws: Any, *, entry: bool = False) -> Any:
     """The execution view test code runs under: the contract classes a
     handler sees, so a test can name ``Request`` / ``Response`` /
     ``HttpError``, plus the host half of ``call``."""
     from .apps.contract import HANDLER_CONTRACT
     from .apps.testing import CONTRACT
-    from .protocol import ViewSpec
+    from .protocol import ViewSpec, _EntryView
 
-    return ViewSpec(
+    spec = _EntryView if entry else ViewSpec
+    return spec(
         extra_classes=(*HANDLER_CONTRACT, *CONTRACT),
         allow_method_overrides=bool(
             getattr(ws.runtime.executor, "method_override_names", ())

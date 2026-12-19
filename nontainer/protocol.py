@@ -1158,6 +1158,15 @@ class ViewSpec:
     support this. No override is installed by merely enabling the view."""
 
 
+@dataclass(frozen=True)
+class _EntryView(ViewSpec):
+    """An ordinary authoring program with added contract classes.
+
+    Keep the host's authoring grants when an entry helper needs a separate
+    worker. Handler and test views always use the base ViewSpec.
+    """
+
+
 def keep_names(keep: Collection[str] | None) -> frozenset[str] | None:
     """``keep`` as a frozenset of names, or ``None`` for every binding.
 

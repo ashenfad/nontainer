@@ -78,6 +78,7 @@ from .protocol import (
     HarvestLost,
     StagedDiff,
     ViewSpec,
+    _EntryView,
     clear_way,
     keep_names,
 )
@@ -529,6 +530,10 @@ def _past_deadline(deadline: float, duration: float) -> PythonResult:
     )
 
 
+def _authoring(view: ViewSpec | None) -> bool:
+    return view is None or isinstance(view, _EntryView)
+
+
 def _view_key(view: ViewSpec) -> tuple:
     """A hashable identity for a view.
 
@@ -540,6 +545,7 @@ def _view_key(view: ViewSpec) -> tuple:
     depends on, while a worker also embodies the fs/cache views.
     """
     return (
+        _authoring(view),  # Workers also retain their subprocess RPC handlers.
         bool(view.readonly_fs),
         bool(view.readonly_cache),
         view.timeout,
@@ -1270,7 +1276,7 @@ class LocalExecutor:
         rpc_handlers = None
         if cfg.isolation != "none":
             rpc_handlers = {}
-            if cfg.subprocess and view is None and not ctx.frozen:
+            if cfg.subprocess and _authoring(view) and not ctx.frozen:
                 from .virtual_process import TARGET, dispatch
 
                 rpc_handlers[TARGET] = dispatch
@@ -1543,7 +1549,7 @@ class LocalExecutor:
         from contextlib import ExitStack
 
         ctx = self._require_ctx()
-        if ctx.python_config.subprocess and view is None:
+        if ctx.python_config.subprocess and _authoring(view):
             from .virtual_process import require_outer
 
             require_outer(ctx.workspace, "Starting another Python script")
@@ -1591,7 +1597,7 @@ class LocalExecutor:
             modules = {HOST_MODULE: host_module}
             start = time.monotonic()
             options: dict[str, Any] = {}
-            if ctx.python_config.subprocess and view is None and not ctx.frozen:
+            if ctx.python_config.subprocess and _authoring(view) and not ctx.frozen:
                 from .virtual_process import authoring, environment
 
                 modules["subprocess"] = stack.enter_context(authoring(ctx))
