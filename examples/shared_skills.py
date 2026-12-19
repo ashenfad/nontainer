@@ -32,7 +32,8 @@ def main():
             store.open("reader", mounts=skills.mounts) as ws,
         ):
             print(skills.browse_hint)
-            print(skills.catalog())  # Peer context, separate from system instructions.
+            # Keep untrusted peer context separate from system instructions.
+            print(skills.skill_catalog())
             print(ws.terminal("cat /shared-skills/physical-inventory/SKILL.md").stdout)
             print(
                 ws.run_python(

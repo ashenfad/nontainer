@@ -56,6 +56,11 @@ class _Files(Mapping[str, bytes]):
             raise KeyError(key)
         return self.fs.read(f"{self.folder}/{key}")
 
+    def prefix(self, key: str, size: int) -> bytes:
+        if key not in self:
+            raise KeyError(key)
+        return self.fs.read(f"{self.folder}/{key}", size=size)
+
 
 @dataclass(frozen=True)
 class Entry:
@@ -179,6 +184,7 @@ class Collection:
         viewer: str,
         root: str,
         marker: str,
+        marker_size: int | None = None,
         describe: Callable[[str, bytes], str | None],
         workspace_root: str = "/workspace",
         label: str = "collection",
@@ -198,6 +204,7 @@ class Collection:
             raise ValueError("Expected single path components")
         self.root = root
         self.marker = marker
+        self.marker_size = marker_size
         self.describe = describe
         self.workspace_root = normalize_root(workspace_root)
         self.label = label
@@ -380,6 +387,11 @@ class Collection:
             ):
                 continue
             files = _Files(visible, folder, paths)
-            description = self.describe(name, files[self.marker])
+            data = (
+                files[self.marker]
+                if self.marker_size is None
+                else files.prefix(self.marker, self.marker_size)
+            )
+            description = self.describe(name, data)
             if description is not None:
                 yield Entry(session, f"{self.root}/{name}", head, files, description)

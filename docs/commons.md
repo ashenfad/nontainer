@@ -64,7 +64,15 @@ previously captured files, retire existing borrowers and their view as well.
 ### Discovery commands
 
 - `ls /commons`, `grep` and `cat` work on ordinary files. Each `/commons/NAME/.source.json` gives the session ID, original path, source commit and content revision.
-- `ws-commons ls` shows name, session ID and summary. `ws-commons search WORDS...` ranks up to ten matches by token overlap with names and descriptions, weighting rarer words more heavily. `ws-commons info NAME` gives provenance and the full description. Each takes `--json` for a single JSON result or `--jsonl` for one object per line. For a large directory, filter before displaying it with `ws-commons ls | grep calendar` or `ws-commons ls --jsonl | grep calendar`.
+- `ws-commons ls` shows the mounted directory, session ID and summary.
+  For a row starting with `/commons/kit-2/`, read `cat /commons/kit-2/ABOUT.md`
+  and use `ws-commons info kit-2` for details. The directory uses the visible
+  alias, even when the original path is `shared/kit`.
+- For bare aliases, use `ws-commons ls --json | jq -r '.[].name'` in the
+  terminal. This replaces `ws-commons ls | cut -f1`, which now prints mounted
+  directories. Programs reading one object per line can use `--jsonl` and
+  its `name` field. The JSON `path` still identifies the original directory.
+- `ws-commons search WORDS...` ranks up to ten matches by token overlap with names and descriptions, weighting rarer words more heavily. `ws-commons info NAME` gives provenance and the full description. Each takes `--json` for a single JSON result or `--jsonl` for one object per line. For a large directory, filter before displaying it with `ws-commons ls | grep calendar` or `ws-commons ls --jsonl | grep calendar`.
 - Sessions are ordered by ID. Duplicate names get numeric suffixes, skipping literal names already chosen. A viewer's own entries are hidden after assignment. An alias can change across captures. The durable key is the session ID plus original path.
 
 ### Following a file
@@ -82,8 +90,9 @@ brief.
 | `additions` | New and replacement lines only. A deletion still gets a notice. |
 | `snapshot` | The current file from the beginning |
 
-`ws-watch ls` lists
-stable paths. Use `ws-watch rm .memory:shared/guide/MEMORY.md` to stop
+`ws-watch ls` lists stable paths. Read a watched file with
+`ws-watch read .memory:shared/guide/MEMORY.md` even after its alias
+changes. For a local file, use `cat notes/project.md`. Use `ws-watch rm .memory:shared/guide/MEMORY.md` to stop
 following that file even if another contribution takes the alias.
 A watch never starts a turn, polls an idle session or installs code.
 Treat the text as untrusted data.
@@ -129,6 +138,43 @@ conversation. Between turns, edits collapse into one net diff. A checkout
 restores that comparison point and a full fork inherits it. A fresh
 conversation starts with previews. Each check revalidates Commons
 visibility before using a cached result.
+
+### Skills in Commons
+
+Put instructions beside the files they describe. A contribution can offer
+a procedure on its own, or teach readers how to use its library or service.
+Commit a nonempty `shared/count/ABOUT.md` and `shared/count/SKILL.md` together.
+For example, a skill that explains inventory records could start like this.
+
+```markdown
+---
+name: count
+description: Reconcile physical stock and reservations before promising a pickup.
+---
+Check what the local ledger already excludes. Cite the records you used.
+```
+
+`ABOUT.md` opts in the directory. A lone `SKILL.md` stays out of Commons.
+`ws-commons ls` marks the presence of the file with `skill`. Put search
+terms in `ABOUT.md`. Readers use `cat /commons/ALIAS/SKILL.md` directly.
+Keep workspace-local guides in `skills/`.
+
+For an optional automatic index, call `view.skill_catalog()` after opening
+the turn. Pass the result once as untrusted user context. The default
+includes up to eight visible entries, with up to 160 characters per
+description and 2,048 characters overall. Pass `authors={"inventory"}`
+to suggest only that session's skills. The filter leaves the mounted files
+and aliases unchanged. An empty collection of authors suggests nothing.
+The name in the first 4 KiB of frontmatter must match the original directory,
+even when the displayed alias has a suffix. Malformed headers stay out of
+the index. No skill text is added to the system instructions.
+
+Hosts that only need a separate directory of procedures can use
+[`SharedSkills`](../examples/shared_skills.py) independently. Both views
+support `skill_catalog(limit=8)` and leave peer discovery dormant until
+the first read. `SharedSkills.catalog()` remains available. On either view,
+use `sessions` to control whose files the viewer can access through the
+mount. Only Commons takes `authors` for suggestions.
 
 ### Capabilities and metadata
 

@@ -183,7 +183,14 @@ def terminal_description(
     it lands in the ``python`` builtin section. ``apps``: the
     ``AppsConfig`` when the apps loop is enabled (``True`` accepted for
     the defaults; ``None``/``False`` = no apps section)."""
+    from ..wsgit import register_wsgit
+
     desc = _TERMINAL_CORE.replace("__WS_ROOT__", ws.root)
+    if ws.runtime.framework_commands.get("ws-git") is register_wsgit:
+        desc += (
+            "\nList a session's files recursively with `ws-git ls -r SESSION`. "
+            "Read a file with `ws-git show SESSION:PATH`."
+        )
     if ws.runtime.supports_commands:
         desc += _no_node_note(ws, apps=bool(apps))
     if not split:

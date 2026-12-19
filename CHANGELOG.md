@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Discovery
+
+- `ws-commons ls` now shows mounted directories such as `/commons/kit/`
+  in the first column. For bare aliases, read the `name` field from
+  `--json` or `--jsonl`. Search and info output are unchanged.
+- The terminal primer shows how to list and read session files when
+  `ws-git` is registered.
+- Use `skill_catalog(limit=...)` on Commons or SharedSkills for a bounded
+  index of peer procedures. Commons accepts an optional `authors` filter
+  for suggestions. Existing `SharedSkills.catalog()` calls still work.
+
 ## 0.32.0 - 2026-12-19
 
 - MonkeyFS 0.3.3 lets kvgit workspaces open and fork without scanning

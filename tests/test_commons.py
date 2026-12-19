@@ -81,6 +81,27 @@ def test_only_opted_in_committed_files_from_eligible_sessions(store):
         assert ws.terminal("ws-lib ls")
 
 
+def test_text_listing_uses_mounted_alias_and_keeps_script_names(store):
+    publish(store, "first", version="one")
+    publish(store, "second", version="two")
+    with consumer(store, "first", "second") as ws:
+        listing = ws.terminal("ws-commons ls | grep second")
+        assert listing.stdout.startswith(
+            "/commons/kit-1/\tsecond\tCalendar toolkit two"
+        )
+        mounted = listing.stdout.split("\t")[0]
+        assert "toolkit two" in ws.terminal(f"cat {mounted}ABOUT.md").stdout
+        aliases = ws.terminal("ws-commons ls --json | jq -r '.[].name'")
+        assert aliases and aliases.stdout.splitlines() == ["kit", "kit-1"]
+        item = json.loads(ws.terminal("ws-commons ls --jsonl | grep second").stdout)
+        assert item["name"] == "kit-1" and item["path"] == "shared/kit"
+        assert item == json.loads(ws.terminal("ws-commons ls --json").stdout)[1]
+        assert ws.terminal(f"ws-commons info {item['name']}").stdout.startswith(
+            "kit-1\tsecond:shared/kit\t"
+        )
+        assert ws.terminal("ws-commons search two").stdout.startswith("kit-1\tsecond\t")
+
+
 def test_aliases_reserved_before_hiding_self_and_lookup(store):
     for sid in ("viewer", "x", "y"):
         publish(store, sid)
