@@ -707,9 +707,9 @@ class KvgitProvider:
     @property
     def fs(self) -> Any:
         if self._fs is None:
-            from monkeyfs import VirtualFS
+            from ._kvgit_fs import KvgitFS
 
-            self._fs = VirtualFS(self._state)
+            self._fs = KvgitFS(self._state)
         return self._fs
 
     @property

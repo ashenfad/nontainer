@@ -97,6 +97,49 @@ def test_reopen_does_not_create_another_init_commit(tmp_path):
         assert not reopened.uncommitted
 
 
+@pytest.mark.parametrize("root", ["/workspace", "/mnt/project"])
+def test_open_and_fork_do_not_enumerate_the_worktree(tmp_path, monkeypatch, root):
+    from kvgit import Worktree
+
+    with Store(tmp_path) as store, store.open("parent", root=root) as ws:
+        ws.files.write("src/file", b"contents")
+        head = ws.head
+
+    scans = []
+    keys = Worktree.keys
+
+    def counted(tree):
+        scans.append(tree.branch)
+        return keys(tree)
+
+    monkeypatch.setattr(Worktree, "keys", counted)
+    with Store(tmp_path) as store, store.open("parent", root=root) as parent:
+        assert parent.head == head
+        assert parent.files.fs.getcwd() == root
+        with parent.fork("child") as child:
+            assert child.files.fs.getcwd() == root
+            assert child.files.fs.exists(root)
+            assert child.files.read("src/file") == b"contents"
+            assert scans == []
+
+
+def test_implicit_directories_follow_the_worktree_after_checkout(tmp_path):
+    with Store(tmp_path) as store:
+        with store.open("parent") as ws:
+            empty = ws.head
+            # No mkdir and no metadata row for the implicit parent.
+            ws._provider.fs.write_many({"implicit/file": b"contents"})
+            populated = ws.commit()
+        with store.open("parent") as ws:
+            fs = ws.files.fs
+            assert fs.isdir("implicit") and fs.exists("implicit")
+            assert not fs.isdir("implicit/file")
+            ws.checkout(empty)
+            assert not fs.isdir("implicit") and not fs.exists("implicit")
+            ws.checkout(populated)
+            assert fs.isdir("implicit") and fs.read("implicit/file") == b"contents"
+
+
 def test_predirty_provider_preserves_staging_without_init_commit():
     p = KvgitProvider.open(None, session="predirty")
     p.kv["caller-pending"] = {"keep": True}
