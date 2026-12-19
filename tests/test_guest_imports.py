@@ -31,7 +31,10 @@ _BLOCK_KVGIT = textwrap.dedent(
 )
 
 
-@pytest.mark.parametrize("module", ["nontainer", "nontainer.apps.dispatch"])
+@pytest.mark.parametrize(
+    "module",
+    ["nontainer", "nontainer.apps.dispatch", "nontainer.recipes", "nontainer.wswatch"],
+)
 def test_imports_without_kvgit(module):
     code = _BLOCK_KVGIT + f"\nimport {module}\nassert 'kvgit' not in sys.modules\n"
     done = subprocess.run(

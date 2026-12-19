@@ -22,7 +22,8 @@ from .dependencies import Dependencies, collect, show
 from .migrate import current_layout
 from .protocol import validate_session_id
 from .services import BINDINGS_FILE, Offer, check_offer
-from .workspace.config import Mount, _MountPolicy
+from .workspace.config import Mount
+from .wswatch import _WatchPolicy, register_wswatch
 
 if TYPE_CHECKING:
     from .store import Store
@@ -44,7 +45,7 @@ def _about(name: str, data: bytes) -> str | None:
 
 
 @dataclass(frozen=True, eq=False, kw_only=True)
-class _CommonsPolicy(_MountPolicy):
+class _CommonsPolicy(_WatchPolicy):
     view: Commons
 
 
@@ -155,6 +156,7 @@ vendor/ and ws-libs.toml are read-only. To customize behavior, wrap the installe
         library = "ws-lib and read-only. Use ws-lib update or keep custom code outside vendor/."
         self._policy = _CommonsPolicy(
             view=self,
+            watch_collection=self._collection,
             import_roots=("shared", "vendor"),
             protected={
                 "vendor": library,
@@ -215,6 +217,13 @@ vendor/ and ws-libs.toml are read-only. To customize behavior, wrap the installe
             viewer=session,
             root=self._root,
         )
+
+    def __enter__(self) -> Commons:
+        self._collection._check_open()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
 
     def close(self) -> None:
         """Release retained commits after all borrowers, including forks, finish."""
@@ -323,7 +332,6 @@ vendor/ and ws-libs.toml are read-only. To customize behavior, wrap the installe
         """Share the mount's capture for discovery. Resolve consumers on demand."""
         from .wslib import command
         from .wsservice import command as service_command
-        from .wswatch import register_wswatch
 
         mount = ws._settings.mounts.get("/commons")
         if (
