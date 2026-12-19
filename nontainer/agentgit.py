@@ -73,6 +73,7 @@ from .protocol import (
     expand_commit,
     read_files,
 )
+from .virtual_process import require_outer
 
 #: Reserved store key holding the agent's index and commit graph. Not a
 #: file key (the VFS prefixes its own), so no path can collide with it.
@@ -707,6 +708,7 @@ class AgentGit:
         the composition is left open, so the agent can try again.
         """
         self._writable("ws-git commit")
+        require_outer(self._ws, "ws-git commit")
         blob = self._read()
         head = blob["head"]
         modified = self._modified(head, blob["base"])
@@ -1108,6 +1110,7 @@ class AgentGit:
         ``removed``, so the verb can say so.
         """
         self._writable("ws-git checkout")
+        require_outer(self._ws, "ws-git checkout")
         provider = self._provider
         entry = self.entry(commit)
         if entry is None:

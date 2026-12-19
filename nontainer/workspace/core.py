@@ -90,6 +90,7 @@ from ..views import (
     parse_seed,
     parse_view,
 )
+from ..virtual_process import nested_command, require_outer
 from .config import Mount, Profile, PythonConfig, _Settings, normalize_root
 from .facades import WorkspaceFiles, WorkspaceIndex, WorkspaceTags
 from .fs import (
@@ -1257,6 +1258,7 @@ class Workspace:
         with self._lock:
             self._check_open()
             self._check_writable("commit")
+            require_outer(self, "Committing")
             return self._provider.commit(info)
 
     def checkout(self, commit: str) -> str:
@@ -1294,6 +1296,7 @@ class Workspace:
         """
         with self._lock:
             self._check_writable("checkout")
+            require_outer(self, "Checking out a commit")
             commit = self._expand_commit(str(commit))
             try:
                 if self._elsewhere(commit, self.session):
@@ -1380,6 +1383,8 @@ class Workspace:
         """
         with self._lock:
             self._check_writable("take")
+            if self._autocommit:
+                require_outer(self, "Committing a path checkout")
             return self._take(ref, paths)
 
     def _take(self, ref: "str | Ref", paths: "Iterable[str] | str") -> str:
@@ -1906,6 +1911,7 @@ class Workspace:
                 at = self.head  # nothing here to land: the child sees none of it
             if at is None and self._provider.caps.versioned and self._provider.dirty:
                 self._check_writable("fork")
+                require_outer(self, "Committing before a fork")
                 self._provider.commit(
                     {"tool": "fork", "child": name, "inherit": inherit}
                     | ({"paths": list(seed)} if seed else {})
@@ -2281,6 +2287,7 @@ class Workspace:
         with self._lock:
             self._check_open()
             self._check_writable("merge")
+            require_outer(self, "Merging")
             if self._provider.dirty:
                 raise WorkspaceError(
                     "uncommitted changes on this session; a merge needs a "
@@ -2544,6 +2551,7 @@ class Workspace:
         with self._lock:
             self._check_open()
             self._check_writable("land")
+            require_outer(self, "Landing changes")
             caps = self._provider.caps
             if not (caps.versioned and caps.land):
                 raise NotSupportedError(
@@ -2761,6 +2769,7 @@ class Workspace:
         with self._lock:
             self._check_open()
             self._check_writable(verb)
+            require_outer(self, verb)
             if self._provider.dirty:
                 raise WorkspaceError(
                     f"uncommitted changes on this session; a {verb} needs a "
@@ -2842,6 +2851,7 @@ class Workspace:
     def discard(self) -> None:
         """Drop writes since the last commit (staging providers)."""
         with self._lock:
+            require_outer(self, "Discarding pending changes")
             self._provider.discard()
             self._mark_executor_stale()  # see checkout()
 
@@ -3259,7 +3269,7 @@ class Workspace:
         commit's id, or None when nothing was committed (no changes,
         autocommit off, unversioned provider, or a nested write
         inside an operation that will commit for itself)."""
-        if self._defer_commits:
+        if self._defer_commits or nested_command(self):
             return None
         if self._autocommit and self._provider.dirty:
             return self._provider.commit(info={"tool": tool})

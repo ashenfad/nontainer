@@ -450,11 +450,8 @@ def _refuse_reserved_host_name(cfg: PythonConfig) -> None:
             "rename yours."
         )
     for grant in flatten_grants(cfg):
-        if (
-            cfg.subprocess_commands
-            and (grant.name or grant.module.__name__) == "subprocess"
-        ):
-            raise ValueError("Choose either a subprocess grant or subprocess_commands")
+        if cfg.subprocess and (grant.name or grant.module.__name__) == "subprocess":
+            raise ValueError("Choose either a subprocess grant or subprocess=True")
         if (grant.name or grant.module.__name__) == HOST_MODULE:
             raise ValueError(
                 f"Reserved module grant name: {HOST_MODULE!r} is the module "
@@ -1273,7 +1270,7 @@ class LocalExecutor:
         rpc_handlers = None
         if cfg.isolation != "none":
             rpc_handlers = {}
-            if cfg.subprocess_commands and view is None and not ctx.frozen:
+            if cfg.subprocess and view is None and not ctx.frozen:
                 from .virtual_process import TARGET, dispatch
 
                 rpc_handlers[TARGET] = dispatch
@@ -1546,6 +1543,10 @@ class LocalExecutor:
         from contextlib import ExitStack
 
         ctx = self._require_ctx()
+        if ctx.python_config.subprocess and view is None:
+            from .virtual_process import require_outer
+
+            require_outer(ctx.workspace, "Starting another Python script")
         # Counted from here, so a worker started for this call counts.
         taken = time.monotonic()
         deadline = view.deadline if view is not None else None
@@ -1590,11 +1591,7 @@ class LocalExecutor:
             modules = {HOST_MODULE: host_module}
             start = time.monotonic()
             options: dict[str, Any] = {}
-            if (
-                ctx.python_config.subprocess_commands
-                and view is None
-                and not ctx.frozen
-            ):
+            if ctx.python_config.subprocess and view is None and not ctx.frozen:
                 from .virtual_process import authoring, environment
 
                 modules["subprocess"] = stack.enter_context(authoring(ctx))
@@ -1759,6 +1756,10 @@ class LocalExecutor:
 
         self._check_open()
         ctx = self._require_ctx()
+        if ctx.python_config.subprocess:
+            from .virtual_process import require_outer
+
+            require_outer(ctx.workspace, "Starting another terminal")
         # Snapshot per call: command mutations of the env dict must not
         # leak across calls (termish shares the dict it is given).
         env = dict(ctx.shell_env or {})

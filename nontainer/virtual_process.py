@@ -8,17 +8,8 @@ from contextvars import ContextVar
 from subprocess import PIPE, CalledProcessError, CompletedProcess
 from time import monotonic
 
-# Deliberately exclude command dispatchers (find -exec, xargs, python),
-# session control and commands that own commits.
-VERBS = {
-    "ws-env": ("reset",),
-    "ws-git": ("ls", "ls-tree"),
-    "ws-lib": ("outdated",),
-    "ws-service": ("ls",),
-}
-SUPPORTED = frozenset(VERBS) | frozenset(
-    "echo printf cat grep wc sort head tail tee jq pwd ls true false ws-curl".split()
-)
+from .errors import WorkspaceError
+
 TARGET = "termish:argv"
 MAX_BYTES = 1024 * 1024
 MAX_CALLS = 32
@@ -36,7 +27,9 @@ class Invocation:
         self.busy = False
 
     def invoke(self, argv, data):
-        from termish import run_argv
+        from termish import ArgvResult, run_argv
+
+        from .runtime import RESERVED_COMMANDS
 
         if _current.get() is not self or self.busy:
             raise PermissionError("Inactive or recursive workspace command")
@@ -53,32 +46,42 @@ class Invocation:
         ):
             raise ValueError("Workspace command input too large")
         ctx = self.ctx
-        name = argv[0]
-        if name not in SUPPORTED or name not in ctx.python_config.subprocess_commands:
-            raise FileNotFoundError(f"{name}: unavailable in workspace subprocess")
-        if name in VERBS and (len(argv) < 2 or argv[1] not in VERBS[name]):
-            raise PermissionError(
-                f"Allowed {name} operations: {', '.join(VERBS[name])}"
-            )
         if self.remaining <= 0 or monotonic() >= self.until:
             raise TimeoutError("Workspace command budget exhausted")
         self.remaining -= 1
+        # Termish resolves command, xargs and find -exec from this same table.
+        # Omit both Python bridges, including for indirect calls and discovery.
+        commands = {k: v for k, v in ctx.commands.items() if k not in RESERVED_COMMANDS}
+        cwd = ctx.fs.getcwd()
         self.busy = True
         try:
-            # Dispatch on the caller's stack. Do not enter Workspace.terminal,
-            # which would harvest and commit in the middle of the Python call.
             result = run_argv(
-                argv,
-                ctx.fs,
-                stdin=data,
-                commands={name: ctx.commands[name]} if name in ctx.commands else {},
-                env=environment(ctx),
+                argv, ctx.fs, stdin=data, commands=commands, env=environment(ctx)
             )
+        except WorkspaceError as exc:
+            result = ArgvResult(1, b"", f"{exc}\n".encode())
         finally:
             self.busy = False
+            # Commands share files, but a child cannot cd its parent.
+            if ctx.fs.getcwd() != cwd:
+                ctx.fs.chdir(cwd)
         if len(result.stdout) + len(result.stderr) > MAX_BYTES:
             raise ValueError("Workspace command output exceeds 1 MiB after execution")
         return result.returncode, result.stdout, result.stderr
+
+
+def nested_command(ws) -> bool:
+    current = _current.get()
+    return current is not None and current.busy and current.ctx.workspace is ws
+
+
+def require_outer(ws, operation: str) -> None:
+    """Keep the parent workspace in charge of its worker and commit."""
+    if nested_command(ws):
+        raise WorkspaceError(
+            f"{operation} would interrupt the active Python call. "
+            "Run it directly in the terminal."
+        )
 
 
 def dispatch(method, args, kwargs):
