@@ -1244,7 +1244,12 @@ class AppRuntime:
         if not re.search(rf"^[ \t]*def[ \t]+{verb}[ \t]*\(", source, re.M):
             raise HttpError(405, f"{request.method} not supported by {name}")
 
-        return self._run_handler(name, verb, source, request, binding)
+        if self._frozen or verb == "get" or self._config.readonly_handlers:
+            return self._run_handler(name, verb, source, request, binding)
+        with self._ws.rollback_if_clean() as rollback:
+            return self._run_handler(
+                name, verb, source, request, binding, readonly=False, rollback=rollback
+            )
 
     def _run_handler(
         self,
@@ -1255,14 +1260,11 @@ class AppRuntime:
         binding: tuple[tuple[str, str], ...] = (),
         *,
         max_entries: int | None = None,
+        readonly: bool = True,
+        rollback: Callable[[], None] | None = None,
     ) -> WireResponse:
-        # Frozen serving: every verb is read-only (no mutation, so
-        # requests are concurrent). Authoring: GET is read-only, and so is
-        # every verb under readonly_handlers; otherwise mutating verbs
-        # stage writes with per-request atomicity.
-        readonly = self._frozen or verb == "get" or self._config.readonly_handlers
+        # Scheduled and frozen requests always use the read-only default.
         ws = self._ws
-        atomic = not readonly and ws.caps.staging and not ws.uncommitted
 
         # The view declares the intent; the executor realizes it (a
         # restricted sandbox held exclusively for this call — so a
@@ -1319,8 +1321,8 @@ class AppRuntime:
         if result.stdout:
             self._log(f"[{where}] stdout:\n{result.stdout}")
         if result.deadline_exceeded:
-            if atomic:
-                ws.discard()
+            if rollback is not None:
+                rollback()
             deadline = self._config.request_deadline
             self._log(
                 f"[{where}] DEADLINE: stopped at the {deadline:g}s request "
@@ -1332,8 +1334,8 @@ class AppRuntime:
                 504, f"the handler did not answer within {deadline:g}s"
             )
         if result.error is not None:
-            if atomic:
-                ws.discard()
+            if rollback is not None:
+                rollback()
             from ..hints import error_hint
 
             hint = error_hint(result.error)
@@ -1346,15 +1348,15 @@ class AppRuntime:
         try:
             resp, note = _read_wire(result.namespace.get(_WIRE))
         except _Refused as e:
-            if atomic:
-                ws.discard()
+            if rollback is not None:
+                rollback()
             self._log(f"[{where}] BAD RETURN: {e}")
             return _error_response(500, str(e))
         except _Unacceptable as e:
             # The response depended on the request's Accept, so it says
             # so: a cache must not answer a JSON request with this.
-            if atomic:
-                ws.discard()
+            if rollback is not None:
+                rollback()
             self._log(f"[{where}] NOT ACCEPTABLE: {e}")
             return WireResponse(
                 406, error_body(str(e)), "application/json", {"vary": "Accept"}
@@ -1365,8 +1367,8 @@ class AppRuntime:
             # tuple was replaced, or never arrived (an executor that
             # drops a value it cannot carry, such as one over its size
             # limit, drops it silently).
-            if atomic:
-                ws.discard()
+            if rollback is not None:
+                rollback()
             reason = (
                 "no response came back from the handler's execution (an "
                 "executor leaves out a value it cannot carry, such as a "
@@ -1385,8 +1387,8 @@ class AppRuntime:
             len(resp.content), resp.content_type, text_limit, binary_limit, carry_limit
         )
         if refusal is not None:
-            if atomic:
-                ws.discard()
+            if rollback is not None:
+                rollback()
             self._log(f"[{where}] BAD RETURN: {refusal}")
             return _error_response(500, refusal)
         return resp

@@ -2852,8 +2852,38 @@ class Workspace:
         """Drop writes since the last commit (staging providers)."""
         with self._lock:
             require_outer(self, "Discarding pending changes")
-            self._provider.discard()
-            self._mark_executor_stale()  # see checkout()
+            self._discard_staged()
+
+    @contextmanager
+    def rollback_if_clean(self) -> Iterator[Callable[[], None] | None]:
+        """Offer a single rollback for the duration of a locked operation.
+
+        Only an initially empty staging area belongs entirely to this
+        operation. Never grant a nested command a general discard.
+        """
+        with self._lock:
+            if not self.caps.staging or self.uncommitted:
+                yield None
+                return
+
+            active = True
+
+            def rollback() -> None:
+                nonlocal active
+                with self._lock:
+                    if not active:
+                        raise WorkspaceError("Rollback is no longer active")
+                    active = False
+                    self._discard_staged()
+
+            try:
+                yield rollback
+            finally:
+                active = False
+
+    def _discard_staged(self) -> None:
+        self._provider.discard()
+        self._mark_executor_stale()  # see checkout()
 
     # ------------------------------------------------------------------
     # tags (gated by caps.tags)
