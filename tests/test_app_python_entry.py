@@ -158,3 +158,33 @@ def test_forked_tool():
             """python -c 'from host import call; print(call("items").json)'"""
         )
         assert not reply.is_error and "[1, 2]" in reply.text, reply
+
+
+@pytest.mark.parametrize("isolation", ["process", "none"])
+def test_call_keeps_authoring_subprocess_out_of_test_and_handler_views(isolation):
+    cfg = PythonConfig(isolation=isolation, subprocess=True)
+    with Store(memory=True) as store, store.open("a", python=cfg) as ws:
+        enable_apps(ws)
+        ws.runtime.env["PROBE_COLOR"] = "green"
+        ws.files.write("app/api/items.py", "def get(req): return [1, 2]")
+        ws.files.write(
+            "app/api/restricted.py",
+            "def get(req):\n    import subprocess\n    return 1",
+        )
+        ws.files.write(
+            "tests/test_restricted.py",
+            "def test_probe():\n    import subprocess",
+        )
+        code = """from host import call
+import os, subprocess
+print(call("items").json)
+print(subprocess.check_output(["echo", os.environ["PROBE_COLOR"]], text=True).strip())
+"""
+        result = ws.run_python(code)
+        assert not result.error and result.stdout == "[1, 2]\ngreen\n", result
+        assert not ws.terminal("ws-curl -f $APP_ORIGIN/api/restricted")
+        tests = ws.terminal("ws-pytest -q")
+        assert not tests and "subprocess" in tests.stdout, tests
+        ws.runtime.env["PROBE_COLOR"] = "blue"
+        again = ws.terminal("python - <<'PY'\n" + code + "PY")
+        assert again and again.stdout == "[1, 2]\nblue\n", again
