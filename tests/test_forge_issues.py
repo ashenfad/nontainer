@@ -208,3 +208,18 @@ def test_validation_and_no_grants():
         assert not store.exists(forge.ledger)
         with store.open(forge.ledger) as ledger, pytest.raises(ValueError):
             forge.register(ledger)
+
+
+def test_project_id_with_reserved_cache_prefix():
+    with (
+        Store(memory=True) as store,
+        store.open("audit") as author,
+        store.open("__reports") as owner,
+    ):
+        forge = Forge(store, sessions=["audit", "__reports"])
+        forge.register(author)
+        forge.register(owner)
+        gh(author, "issue create -R __reports -t Repro")
+        assert "Repro" in gh(owner, "issue list")
+        gh(owner, "issue close 1")
+        assert "closed" in gh(author, "issue view 1 -R __reports")
