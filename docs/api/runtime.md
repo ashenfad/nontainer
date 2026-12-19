@@ -402,6 +402,7 @@ Writing an executor of your own is
 class PythonConfig:
     modules: Sequence[ModuleType | ModuleGrant | Sequence[...]] = ()
     stdlib: bool = True                     # curated safe-stdlib set
+    subprocess_commands: tuple[str, ...] = ()  # selected workspace commands
     host_objects: Mapping[str, Any | HostObject] = {}   # read-only once built
     network: bool = False
     isolation: "none" | "process" | "kernel" = "none"
@@ -447,6 +448,8 @@ class PythonConfig:
   `gettempdir`. Paths use the workspace filesystem. Use context managers
   for cleanup and flush a named file before reopening it by name.
   `stdlib=False` gives a bare cell.
+- [Workspace subprocesses](#workspace-subprocesses) let ordinary scripts
+  invoke specific terminal commands and read workspace environment variables.
 - `pickle` is intentionally excluded: deserialization executes
   attacker-selected reducers outside the sandbox's normal call gating,
   and serialization can invoke object reduction hooks. Trusted
@@ -725,6 +728,58 @@ class PythonConfig:
   so a client and its credentials stay there. An executor that copies
   the tree into a machine of its own (`copies_tree`, `DudExecutor`)
   refuses it, since the copy would read all of it.
+
+### Workspace subprocesses
+
+Set `PythonConfig(subprocess_commands=("ws-curl", "ws-env"))` to let
+ordinary `run_python` and terminal Python scripts call those commands.
+Register the commands as usual. For example, enable apps with a
+[test environment](../apps.md) called `test`. A script can then check
+the same preview records that the browser and `ws-pytest` see.
+
+```python
+import json
+import os
+import subprocess
+
+url = os.environ["APP_ORIGIN"] + "/api/lessons"
+response = subprocess.run(
+    ["ws-curl", "--env", "test", "-w", "\\n%{http_code}", url],
+    capture_output=True, text=True, check=True,
+)
+body, status = response.stdout.rsplit("\n", 1)
+assert status == "200", response.stderr
+lessons = json.loads(body)
+```
+
+**Granting `ws-curl` permits live requests.** Pass `--env test` on each
+preview request. `ws-env reset test` clears the test data without
+changing the default for later requests.
+
+The grant defaults to empty. Use `LocalExecutor` with the standard Python
+policy. Frozen snapshots, app handlers and other restricted views do not
+receive the injected module or the environment. Dud uses its own shell
+and refuses this option. The supported command names are
+
+- `echo`, `printf`, `cat`, `grep`, `wc`, `sort`, `head`, `tail`, `tee`, `jq`,
+  `pwd`, `ls`, `true`, `false`, and `ws-curl`
+- `ws-env` (reset), `ws-git` (ls and ls-tree), `ws-service` (ls) and
+  `ws-lib` (outdated). Grant the command name alone.
+
+`subprocess.run` and `check_output` take a list or tuple of literal
+strings. Termish runs one command in the current workspace directory.
+There is no host process, executable search or shell expansion.
+Use `input`, `text`, `capture_output`, `stdout=PIPE`, `stderr=PIPE` and
+`check`. A checked failure raises `CalledProcessError`. The outer Python
+call owns the workspace commit. Each call gets a copy of workspace
+variables in `os.environ` and `os.getenv`, including `HOME` and `PWD`.
+Changes to that copy stay in Python. Nested commands use workspace values.
+
+Each Python call can dispatch up to 32 commands. Each command accepts
+up to 4,096 arguments including its name and 1 MiB of arguments plus stdin.
+The 1 MiB combined output limit is checked after capture, so a failed
+call may already have written data. The time check runs before dispatch
+and cannot interrupt a running command.
 
 ## Skills (`nontainer.skills`)
 

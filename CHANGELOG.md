@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- `PythonConfig(subprocess_commands=("ws-curl",))` lets ordinary workspace
+  Python run selected Termish commands with literal arguments. Termish
+  0.9.0 supplies `run_argv` and Sandtrap 0.10.0 supplies a private copy
+  of the workspace environment on each call. This is opt-in on LocalExecutor.
 - `ws-curl -w` and `--write-out` now preserve the response body and print
   the requested format without adding newlines. Include `\n` in the format
   to separate the status from the body or terminate the output.

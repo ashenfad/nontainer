@@ -450,6 +450,11 @@ def _refuse_reserved_host_name(cfg: PythonConfig) -> None:
             "rename yours."
         )
     for grant in flatten_grants(cfg):
+        if (
+            cfg.subprocess_commands
+            and (grant.name or grant.module.__name__) == "subprocess"
+        ):
+            raise ValueError("Choose either a subprocess grant or subprocess_commands")
         if (grant.name or grant.module.__name__) == HOST_MODULE:
             raise ValueError(
                 f"Reserved module grant name: {HOST_MODULE!r} is the module "
@@ -1268,6 +1273,10 @@ class LocalExecutor:
         rpc_handlers = None
         if cfg.isolation != "none":
             rpc_handlers = {}
+            if cfg.subprocess_commands and view is None and not ctx.frozen:
+                from .virtual_process import TARGET, dispatch
+
+                rpc_handlers[TARGET] = dispatch
             if ctx.cache_enabled:
                 cache_obj = _ReadOnlyCache(Cache(ctx.kv)) if ro_cache else None
                 rpc_handlers["cache"] = self._cache_rpc_handler(cache_obj)
@@ -1578,8 +1587,18 @@ class LocalExecutor:
                 sb = self._session_sandbox()
 
             host_module = self._bind_names(namespace, sb, view)
+            modules = {HOST_MODULE: host_module}
             start = time.monotonic()
-            limit: dict[str, float] = {}
+            options: dict[str, Any] = {}
+            if (
+                ctx.python_config.subprocess_commands
+                and view is None
+                and not ctx.frozen
+            ):
+                from .virtual_process import authoring, environment
+
+                modules["subprocess"] = stack.enter_context(authoring(ctx))
+                options["environ"] = environment(ctx)
             if deadline is not None:
                 left = deadline - (start - taken)
                 if left <= 0:
@@ -1587,7 +1606,7 @@ class LocalExecutor:
                     # can't be cut short, but the code needn't run, and a
                     # pooled worker is kept for the next call.
                     return _past_deadline(deadline, 0.0)
-                limit["deadline"] = left
+                options["deadline"] = left
             call = object()
             with self._running_lock:
                 self._running[call] = sb
@@ -1595,14 +1614,14 @@ class LocalExecutor:
                 exec_result = sb.exec(
                     code,
                     namespace=namespace,
-                    modules={HOST_MODULE: host_module},
+                    modules=modules,
                     stdin=stdin,
                     argv=argv,
                     echo=echo,
                     # a worker leaves an unselected binding behind
                     # unpickled
                     keep=keep_names(keep),
-                    **limit,
+                    **options,
                 )
             finally:
                 with self._running_lock:
