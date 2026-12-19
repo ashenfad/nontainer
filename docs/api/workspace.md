@@ -426,9 +426,16 @@ class Profile:
     root: str = "/workspace"                   # normalized
     ignore: tuple[str, ...] = ()
 
+    def with_mounts(self, *groups: Mapping[str, Mount]) -> Profile
+
     @classmethod
     def of(cls, ws: Workspace) -> Profile      # read one back
 ```
+
+`profile.with_mounts(first, second)` derives a profile with independent
+mount groups. It rejects duplicate, nested or noncanonical points, including
+collisions with the original profile. It borrows the sources. See
+[composing workspace recipes](../recipes.md) for lifetime and usage.
 
 What the world a session's agent works in holds, and where its code
 runs. `store.open(session, profile=profile)` and

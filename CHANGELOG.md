@@ -18,6 +18,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   index of peer procedures. Commons accepts an optional `authors` filter
   for suggestions. Existing `SharedSkills.catalog()` calls still work.
 
+### Workspace recipes
+
+- Compose trusted primer text and access Commons and SharedSkills through
+  `nontainer.recipes`. Both views support context managers. Add their
+  mounts with `Profile.with_mounts` to check for overlapping paths.
+
 ## 0.32.0 - 2026-12-19
 
 - MonkeyFS 0.3.3 lets kvgit workspaces open and fork without scanning

@@ -18,15 +18,16 @@ from typing import TYPE_CHECKING, Any
 
 from termish import CommandResult
 
-from .commons import _mounted
 from .commons_metadata import CONTRIBUTION_NAME
 from .errors import WorkspaceError
 from .inbox import Note
 from .planes import CONVERSATION_PREFIX
 from .protocol import validate_session_id
+from .workspace.config import _MountPolicy
 from .wsverb import abspath
 
 if TYPE_CHECKING:
+    from ._collection import Collection
     from .workspace import Workspace
 
 _LOG = logging.getLogger(__name__)
@@ -205,13 +206,29 @@ class WatchUpdate:
             raise
 
 
+@dataclass(frozen=True, eq=False, kw_only=True)
+class _WatchPolicy(_MountPolicy):
+    """The host grants access to a collection, never a mount path alone."""
+
+    watch_collection: Collection
+
+
+def _watch_source(ws: Workspace) -> Collection | None:
+    mount = ws._settings.mounts.get("/commons")
+    if mount and isinstance(mount._policy, _WatchPolicy):
+        source = mount._policy.watch_collection
+        if mount.fs is source.fs and ws.store is source.store:
+            return source
+    return None
+
+
 class Watches:
     def __init__(self, ws: Workspace):
         self.ws = ws
         self.presented: ContextVar[WatchUpdate | None] = ContextVar(
             "presented", default=None
         )
-        self.view = _mounted(ws)
+        self.source = _watch_source(ws)
         self._last: tuple[set[str], dict[str, str | None], dict[str, str]] | None = None
 
     def _path(self, cwd: str, arg: str) -> str:
@@ -220,7 +237,7 @@ class Watches:
             absolute = abspath(cwd, arg)
             if absolute.startswith("/commons/"):
                 alias, _, leaf = absolute[len("/commons/") :].partition("/")
-                row = self.view._collection.rows.get(alias) if self.view else None
+                row = self.source.rows.get(alias) if self.source else None
                 if row is None:
                     raise ValueError(
                         "Unknown contribution. Use ws-watch ls for stable paths"
@@ -318,22 +335,17 @@ class Watches:
     def _shared(self, paths: set[str]) -> dict[str, str]:
         # Recheck visibility even on a cache hit. Only open the watched owners,
         # and only read the opt-in file and watched leaves of each contribution.
-        view = self.view
-        if (
-            not paths
-            or view is None
-            or view._collection.closed
-            or view._store is not self.ws.store
-        ):
+        source = self.source
+        if not paths or source is None or source.closed:
             return {}
         targets = {p: p.split("/", 2) for p in paths}
         sources = {f"{prefix}/{name}" for prefix, name, _ in targets.values()}
-        heads = view._collection.heads(sources)
+        heads = source.heads(sources)
         last = self._last
         if last and last[:2] == (paths, heads):
             return last[2]
         found = {}
-        with view._collection.lookup(sources, heads=heads) as entries:
+        with source.lookup(sources, heads=heads) as entries:
             for row in entries.values():
                 for path, (_, _, leaf) in targets.items():
                     if path != f"{row.source}/{leaf}" or leaf not in row.files:

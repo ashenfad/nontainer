@@ -1,5 +1,7 @@
 # Session commons
 
+[Composing workspace recipes](recipes.md) covers adding and removing this view, standalone peer skills and host-owned profiles.
+
 An embedder can give a workspace a read-only view of eligible peers'
 committed contributions. Supply the mount at open time, register the
 Commons commands and include `view.primer` in the agent's instructions.

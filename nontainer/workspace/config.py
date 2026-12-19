@@ -639,6 +639,15 @@ class Profile:
         object.__setattr__(self, "root", normalize_root(self.root))
         object.__setattr__(self, "ignore", tuple(self.ignore))
 
+    def with_mounts(self, *groups: Mapping[str, Mount]) -> Profile:
+        """Derive a profile, rejecting duplicate or nested mount points.
+
+        Pass each group separately so no entry is overwritten before checking.
+        Filesystem objects are borrowed. Keep each source alive until every
+        workspace using the profile, including its forks, has closed.
+        """
+        return replace(self, mounts=_combine_mounts(self.mounts, *groups))
+
     @classmethod
     def selected(cls, ws: Workspace) -> Profile:
         """Derive a helper profile from the resources selected for this run.

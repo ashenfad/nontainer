@@ -1,9 +1,7 @@
 """Read a hand-authored peer procedure with python -m examples.shared_skills."""
 
-from contextlib import closing
-
 from nontainer import Store
-from nontainer.shared_skills import SharedSkills
+from nontainer.recipes import SharedSkills
 
 GUIDE = """---
 name: physical-inventory
@@ -26,12 +24,10 @@ def main():
     with Store(memory=True) as store:
         publish(store)
         with (
-            closing(
-                SharedSkills(store, sessions=["author"], viewer="reader")
-            ) as skills,
+            SharedSkills(store, sessions=["author"], viewer="reader") as skills,
             store.open("reader", mounts=skills.mounts) as ws,
         ):
-            print(skills.browse_hint)
+            print(skills.primer)
             # Keep untrusted peer context separate from system instructions.
             print(skills.skill_catalog())
             print(ws.terminal("cat /shared-skills/physical-inventory/SKILL.md").stdout)

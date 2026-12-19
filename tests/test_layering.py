@@ -1,17 +1,18 @@
 """The layering rule, made executable.
 
-nontainer is one package with five layers:
+nontainer is one package with six layers:
 
     CORE          everything under ``nontainer/`` that is not one of the
-                  four below -- Store, Workspace, Runtime, the providers,
+                  five below -- Store, Workspace, Runtime, the providers,
                   the executors, the ws-git fiction (``agentgit``,
                   ``wsgit``) and the verb ferry (``wsverb``, ``wscurl``)
+    RECIPES       ``nontainer.recipes``
     SESSIONS      ``nontainer.sessions``
     APPS          ``nontainer.apps.*``
     TESTING VERBS ``nontainer.wspytest``, ``nontainer.wsvitest``
     ADAPTERS      ``nontainer.adapters.*``
 
-The rule: **core imports nothing from the other four; the other four
+The rule: **core imports nothing from the other five; the other five
 run on core's public API.** One package, one direction. A later split
 into distributions would then be a repackaging rather than a redesign,
 and until then the seam stays honest without anybody remembering it.
@@ -35,15 +36,16 @@ import pathlib
 
 PKG = pathlib.Path(__file__).resolve().parents[1] / "nontainer"
 
+RECIPES = "nontainer.recipes"
 SESSIONS = "nontainer.sessions"
 APPS = "nontainer.apps"
 ADAPTERS = "nontainer.adapters"
 TESTING_VERBS = ("nontainer.wspytest", "nontainer.wsvitest")
 
-#: The four layers core must not reach into. Core is defined by
+#: The five layers core must not reach into. Core is defined by
 #: subtraction: every module under ``nontainer/`` that is not one of
 #: these.
-NOT_CORE = (SESSIONS, APPS, ADAPTERS, *TESTING_VERBS)
+NOT_CORE = (RECIPES, SESSIONS, APPS, ADAPTERS, *TESTING_VERBS)
 
 
 def _module_name(path: pathlib.Path) -> str:
@@ -144,13 +146,18 @@ def test_import_of_a_submodule_by_name_is_an_import_of_it():
 
 
 def test_core_imports_nothing_above_it():
-    """Core is the bottom layer: it may not import sessions, apps, the
+    """Core is the bottom layer: it may not import recipes, sessions, apps, the
     testing verbs or an adapter, not even lazily inside a function."""
     offenders = _offenders(_is_core, allowed=())
     assert not offenders, (
         "core imports from a layer above it (core runs on its own; the "
         "other layers run on core):\n" + "\n".join(offenders)
     )
+
+
+def test_recipes_use_only_core():
+    offenders = _offenders(lambda m: _in_layer(m, RECIPES), allowed=(RECIPES,))
+    assert not offenders, "recipe assembly reaches above core:\n" + "\n".join(offenders)
 
 
 def test_sessions_imports_only_core():
