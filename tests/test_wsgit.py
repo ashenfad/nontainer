@@ -710,7 +710,8 @@ def test_register_gated_on_supports_commands():
         def __init__(self):
             self.commands = {}
 
-        def register_command(self, name, fn, *, rebind=None):
+        def register_command(self, name, fn, *, rebind=None, in_place=False):
+            assert in_place
             self.commands[name] = fn
             seen.append((name, fn, rebind))
 

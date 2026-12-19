@@ -1,5 +1,7 @@
 # Unit tests: `ws-pytest` and `ws-vitest`
 
+For a disposable test with fresh resources, see [`ws-env run`](disposable-commands.md).
+
 What the agent types, and the host-side record behind it. The request
 tier above these is [apps.md](apps.md); every signature named here is
 in the [API reference](api.md).

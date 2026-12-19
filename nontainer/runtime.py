@@ -217,6 +217,7 @@ class Runtime:
         # arguments: like commands themselves, factories arrive after
         # construction.
         self._framework_commands: dict[str, Callable[[Workspace], None]] = {}
+        self._in_place_commands: frozenset[str] = frozenset()
         # Shell environment for script executions: `$VAR` expansion on
         # the termish rung, exported into the guest on dud rungs.
         # Runtime-owned (not ExecutionContext) so post-construction
@@ -626,12 +627,18 @@ class Runtime:
         closures."""
         return self._framework_commands
 
+    @property
+    def in_place_commands(self) -> frozenset[str]:
+        """Names that require a Toolset terminal call on this workspace."""
+        return self._in_place_commands
+
     def register_command(
         self,
         name: str,
         fn: Callable[..., Any],
         *,
         rebind: "Callable[[Workspace], None] | None" = None,
+        in_place: bool = False,
     ) -> None:
         """Add a terminal command after construction (termish
         ``CommandFunc`` signature). Used by extras (e.g. apps' `curl`);
@@ -641,9 +648,12 @@ class Runtime:
         ``rebind`` marks a framework-owned command: a factory taking
         the new workspace (usually the same function that called this)
         that rebuilds the command bound to a fork/snapshot.
-        Without it the fork would inherit the parent-bound closure and
-        dispatch into the parent — the fork-bleed. Embedder commands
-        omit it and copy across as-is.
+        By default, commands without a factory copy across as-is.
+
+        With ``in_place=True``, a Toolset terminal script naming this
+        command runs here even under ``calls="fork"``. The command stays
+        local to this runtime unless a ``rebind`` factory registers a
+        fresh instance on the child.
 
         The ``ws-`` prefix is reserved the same way: user-injected
         commands cannot claim it, so framework verbs never fight an
@@ -661,6 +671,8 @@ class Runtime:
         if name in self._commands:
             raise ValueError(f"Terminal command already registered: {name!r}")
         self._commands[name] = fn
+        if in_place:
+            self._in_place_commands |= {name}
         if rebind is not None:
             self._framework_commands[name] = rebind
 
@@ -684,9 +696,13 @@ class Runtime:
     def forkable_commands(self) -> dict[str, Callable[..., Any]]:
         """User commands safe to inherit: everything except the
         reserved bridge names (a new runtime re-adds them) and
-        framework-owned commands, which the fork rebuilds bound to
-        itself instead of inheriting parent-bound."""
-        skip = RESERVED_COMMANDS | self._framework_commands.keys()
+        in-place or framework-owned commands. A factory can register
+        a fresh command bound to the fork."""
+        skip = (
+            RESERVED_COMMANDS
+            | self._framework_commands.keys()
+            | self._in_place_commands
+        )
         return {k: v for k, v in self._commands.items() if k not in skip}
 
     # ------------------------------------------------------------------

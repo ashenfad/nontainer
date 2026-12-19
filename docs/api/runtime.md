@@ -41,7 +41,8 @@ rt.exec_python(code, *, inputs=None, stdin=None, argv=None,
                echo=None, view=None, keep=None) -> PythonResult
                                             # raw: no lock, no commit
 rt.exec_shell(script) -> TerminalResult     # raw: no lock, no commit
-rt.register_command(name, fn, *, rebind=None) -> None
+rt.register_command(name, fn, *, rebind=None, in_place=False) -> None
+rt.in_place_commands -> frozenset[str]
 rt.env -> MutableMapping[str, str]  # the shell environment, live
                                     # (rt.env["X"] = "1"; del rt.env["X"];
                                     #  dict(rt.env); a fork replays it)
@@ -62,6 +63,13 @@ rt.close() -> None
 rt.drain(timeout: float = 10.0) -> DrainResult  # close, then confirm what
                                       # execution started is gone
 ```
+
+Use `rt.register_command("report", report, in_place=True)` for a command
+that needs the live workspace. With `Toolset(calls="fork")`, a terminal
+script naming it runs in full on that workspace. Forks and snapshots
+omit the command. To provide a child with its own instance, pass a
+`rebind(child)` factory that registers a fresh command on the child.
+Ordinary registrations without either option copy across as-is.
 
 Executors never commit. A runtime returns results and the workspace
 decides what becomes a commit — which is why `ws.terminal` and

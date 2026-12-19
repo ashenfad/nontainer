@@ -11,6 +11,7 @@ Public surface:
     Workspace           -- one session: files + shell + python + cache,
                            versioned; ws.files / ws.index / ws.tags
     Runtime             -- ws.runtime: how code runs against that state
+    EnvironmentRunner   -- one disposable project command or check
     PythonConfig        -- what sandboxed code may touch
     Profile             -- a session's world as one value: grants, mounts, ...
     TerminalResult, PythonResult, WriteOutcome, RemoveOutcome, EditOutcome
@@ -128,6 +129,7 @@ from .workspace import (
     WriteOutcome,
     workspace,
 )
+from .wsenv import EnvironmentRunner
 
 __all__ = [
     "ArtifactPath",
@@ -148,6 +150,7 @@ __all__ = [
     "PythonConfig",
     "EnvironmentContext",
     "EnvironmentScope",
+    "EnvironmentRunner",
     "WorkerSetup",
     "SetupEvent",
     "Profile",

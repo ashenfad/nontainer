@@ -1763,9 +1763,9 @@ def enable_apps(ws: Workspace, config: AppsConfig | None = None) -> AppRuntime:
             target.runtime.python_entry = run_with_call
         register_wsvitest(target)
         if test := target_runtime.config.test_environment:
-            from ..environments import register_wsenv
+            from ..wsenv import register_wsenv
 
-            register_wsenv(target, test, _register)
+            register_wsenv(target, test)
         return target_runtime
 
     return _register(ws)
