@@ -32,6 +32,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Calls default to live and support the app's named test environment.
   Python callers can inspect `services.ServiceError.status` for HTTP failures.
 
+### Application testing
+
+- `ws-pytest` supports literal `pytest.mark.parametrize` cases and
+  `with pytest.raises(...)` checks.
+- With apps enabled, Python entry scripts and `run_python` can import
+  `call` from `host` to probe handlers using current resources. Tool
+  descriptions explain how to select named test data for HTTP requests.
+- `ws-curl -o /dev/null` discards the response body and preserves
+  `--write-out` output.
+
 ## 0.32.0 - 2026-12-19
 
 - MonkeyFS 0.3.3 lets kvgit workspaces open and fork without scanning

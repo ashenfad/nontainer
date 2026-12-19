@@ -1,10 +1,9 @@
 """``call``: the one piece of test support a handler needs.
 
-A handler is the one unit ordinary Python cannot reach. Importing it
-and calling its verb by hand fails — ``db`` and ``cache`` live in the
-dispatch namespace, not in the module's globals — and it would skip the
-envelope anyway: the liberal return, ``HttpError`` becoming a status,
-the 400 a missing field earns.
+Calling a handler by hand can miss bindings such as ``db`` and
+``cache`` from the dispatch namespace. It also skips return value
+normalization, conversion of ``HttpError`` to a status and the 400
+response for a missing field.
 
 So a test says::
 
@@ -15,9 +14,8 @@ So a test says::
         assert resp.status == 200
         assert resp.json["scores"] == ["ANN", "BOB"]
 
-``call`` is a bare name in the test's own namespace rather than
-something it imports, for the same reason ``db`` is a bare name in a
-handler: the handler has to run in the TEST's namespace. Re-entering
+The entry program's ``from host import call`` binds a local helper.
+Tests also support the older bare spelling. Re-entering
 dispatch would give it a fresh view sandbox where the ``MagicMock`` the
 test built does not exist — it would work under ``isolation="none"`` by
 accident of shared memory and break under ``"process"``. So each
@@ -352,10 +350,10 @@ def uses_call(source: str) -> bool:
     return False
 
 
-def _call_bindings(tree: ast.AST) -> set[str]:
+def _call_bindings(tree: ast.AST, *, bare: bool) -> set[str]:
     """The names this file means the helper by: ``call``, plus whatever
     ``from host import call as ...`` renamed it to."""
-    names = {CALL_NAME}
+    names = {CALL_NAME} if bare else set()
     for node in ast.walk(tree):
         if (
             isinstance(node, ast.ImportFrom)
@@ -363,14 +361,14 @@ def _call_bindings(tree: ast.AST) -> set[str]:
             and node.module == HOST_MODULE
         ):
             names.update(
-                alias.asname
+                alias.asname or alias.name
                 for alias in node.names
-                if alias.name == CALL_NAME and alias.asname
+                if alias.name == CALL_NAME
             )
     return names
 
 
-def called_modules(source: str) -> dict[str, set[str | None]]:
+def called_modules(source: str, *, bare: bool = True) -> dict[str, set[str | None]]:
     """Handler names in order and the keywords potentially substituted.
 
     A ``None`` keyword means **kwargs. Only inspect a helper import tree
@@ -385,7 +383,7 @@ def called_modules(source: str) -> dict[str, set[str | None]]:
         tree = ast.parse(source)
     except SyntaxError:
         return {}
-    helpers = _call_bindings(tree)
+    helpers = _call_bindings(tree, bare=bare)
     found: dict[str, set[str | None]] = {}
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
@@ -631,6 +629,9 @@ def _splice(source: str, edits: Any) -> str:
     ):
         first, last = node.lineno - 1, (node.end_lineno or node.lineno) - 1
         start, end = node.col_offset, node.end_col_offset or 0
+        # AST columns count UTF-8 bytes. Slice the decoded lines by character.
+        start = len(lines[first].encode()[:start].decode())
+        end = len(lines[last].encode()[:end].decode())
         if first == last:
             lines[first] = lines[first][:start] + text + lines[first][end:]
             continue
@@ -768,7 +769,7 @@ def _helper_names(
 
 
 def compose(
-    ws: Any, modules: dict[str, set[str | None]], app_root: str
+    ws: Any, modules: dict[str, set[str | None]], app_root: str, *, bare: bool = True
 ) -> tuple[str, list[tuple[str, int, int]]]:
     """The preamble a test program carries: one closure per handler the
     tests name, plus ``call``.
@@ -786,6 +787,10 @@ def compose(
     spans: list[tuple[str, int, int]] = []
     registry: list[str] = []
     for module, keywords in modules.items():
+        if not module.isidentifier() or module.startswith("_"):
+            raise CallError(
+                f"Expected a handler name like call('items'), got {module!r}"
+            )
         path = f"{app_root}/api/{module}.py"
         rel = path[len(ws.root) + 1 :] if ws.root != "/" else path.lstrip("/")
         if not fs.exists(path):
@@ -845,7 +850,8 @@ def compose(
     )
     # The bare name too: `from host import call` is what a test should
     # write, and a test written before that spelling existed still runs.
-    lines.append(f"{CALL_NAME} = {CALL}")
+    if bare:
+        lines.append(f"{CALL_NAME} = {CALL}")
     return "\n".join(lines) + "\n", spans
 
 

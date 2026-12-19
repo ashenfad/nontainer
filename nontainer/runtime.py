@@ -143,6 +143,11 @@ class Runtime:
             stdout/stderr.
     """
 
+    # An extension may install a handler on a single runtime. Returning None
+    # leaves the normal executor path untouched. Explicit execution views
+    # (handlers, tests and the extension's own execution) bypass it.
+    python_entry: Callable[..., PythonResult | None] | None = None
+
     def __init__(
         self,
         ws: Workspace,
@@ -486,6 +491,18 @@ class Runtime:
         # so a host-side write is visible to every one of them.
         self.sync_if_stale()
         names = keep_names(keep)
+        if view is None and self.python_entry is not None:
+            prepared = self.python_entry(
+                self._ws,
+                code,
+                inputs=inputs,
+                stdin=stdin,
+                argv=argv,
+                echo=echo,
+                keep=names,
+            )
+            if prepared is not None:
+                return prepared
         selects = names is not None and _accepts_keep(self._executor)
         result = self._executor.exec_python(
             code,

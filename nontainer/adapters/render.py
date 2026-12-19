@@ -183,6 +183,7 @@ def terminal_description(
     it lands in the ``python`` builtin section. ``apps``: the
     ``AppsConfig`` when the apps loop is enabled (``True`` accepted for
     the defaults; ``None``/``False`` = no apps section)."""
+    from ..environments import python_environment_note
     from ..wsgit import register_wsgit
 
     desc = _TERMINAL_CORE.replace("__WS_ROOT__", ws.root)
@@ -191,6 +192,7 @@ def terminal_description(
             "\nList a session's files recursively with `ws-git ls -r SESSION`. "
             "Read a file with `ws-git show SESSION:PATH`."
         )
+    desc += python_environment_note(ws, "Plain `python`")
     if ws.runtime.supports_commands:
         desc += _no_node_note(ws, apps=bool(apps))
     if not split:
@@ -247,10 +249,13 @@ def python_description(
     (``True`` accepted for the defaults; ``None``/``False`` = no apps).
     It selects where the description tells the agent to keep reusable
     code, which differs once a tree can be published."""
+    from ..environments import python_environment_note
+
     shared = _SHARED_CODE_APP if apps else _SHARED_CODE_HELPERS
     desc = _PYTHON_TOOL_CORE.replace("__SHARED_CODE__", shared).replace(
         "__WS_ROOT__", ws.root
     )
+    desc += python_environment_note(ws, "`run_python`")
     if "ws-pytest" in ws.runtime.commands:
         desc += _TEST_NOTE
     if "ws-vitest" in ws.runtime.commands:

@@ -1725,7 +1725,7 @@ def enable_apps(ws: Workspace, config: AppsConfig | None = None) -> AppRuntime:
     already carrying an app is not reconfigured by asking for one
     again.
     """
-    from ..wspytest import register_wspytest
+    from ..wspytest import register_wspytest, run_with_call
     from ..wsvitest import register_wsvitest
     from .wscurl import make_curl_command
 
@@ -1755,6 +1755,12 @@ def enable_apps(ws: Workspace, config: AppsConfig | None = None) -> AppRuntime:
         # without an app too, which is why this is a no-op when already
         # there.
         register_wspytest(target)
+        if (
+            not target.frozen
+            and target.runtime.python_entry is None
+            and "call" not in target.runtime.python_config.host_objects
+        ):
+            target.runtime.python_entry = run_with_call
         register_wsvitest(target)
         if test := target_runtime.config.test_environment:
             from ..environments import register_wsenv

@@ -1106,3 +1106,135 @@ def test_explicit_exit_does_not_pass_suite(ws):
     )
     report = run_pytest(ws)
     assert not report.ok and "SystemExit" in report.collection_error, report
+
+
+def test_pytest_subset_raises(ws):
+    write(
+        ws,
+        "tests/test_errors.py",
+        """import pytest
+
+def test_subclass():
+    with pytest.raises(LookupError) as exc:
+        raise KeyError("missing")
+    assert isinstance(exc.value, KeyError)
+
+def test_wrong():
+    with pytest.raises(ValueError):
+        raise TypeError("wrong")
+
+def test_missing():
+    with pytest.raises(ValueError):
+        pass
+""",
+    )
+    report = run_pytest(ws)
+    assert (report.passed, report.failed) == (1, 2), render_report(report)
+    _, wrong, missing = report.outcomes
+    assert wrong.message == "TypeError: wrong"
+    assert wrong.line == 10
+    assert "DID NOT RAISE" in missing.message and "ValueError" in missing.message
+    assert missing.line == 13
+
+
+def test_pytest_subset_cases(ws):
+    write(
+        ws,
+        "tests/test_cases.py",
+        """import pytest
+
+events = []
+def setup_function(fn):
+    events.append("up")
+def teardown_function(fn):
+    events.append("down")
+
+@pytest.mark.parametrize(
+    'bad', [{}, None, [2], [''], 'fixture-a']
+)
+def test_bad(bad):
+    assert events[-1] == "up"
+    events.append(bad)
+    assert bad != [2], "two"
+
+def test_events():
+    assert events == [x for v in [{}, None, [2], [''], 'fixture-a'] for x in ['up',v,'down']] + ['up']
+""",
+    )
+    path = "tests/test_cases.py::test_bad"
+    report = run_pytest(ws)
+    assert (report.passed, report.failed) == (5, 1), render_report(report)
+    assert [o.name for o in report.outcomes[:5]] == [f"{path}[{i}]" for i in range(5)]
+    assert report.outcomes[2].line == 15
+    assert run_pytest(ws, [path]).collected == 5
+    assert run_pytest(ws, [path + "[3]"]).passed == 1
+    assert run_pytest(ws, [path + "[5]"]).exit_code == 4
+    assert run_pytest(ws, ["-k", "bad[2]"]).failed == 1
+    assert len(run_pytest(ws, ["-x"]).outcomes) == 3
+
+
+def test_pytest_subset_methods(ws):
+    write(
+        ws,
+        "tests/test_cases.py",
+        """import pytest
+events = []
+class TestCases:
+    def setup_method(self):
+        assert not hasattr(self, 'used')
+        self.used = True
+    @pytest.mark.parametrize('x, y', [(-1, 1), [0, 0]])
+    def test_point(self, y, x):
+        assert self.used and x == -y and x <= 0
+    def teardown_method(self):
+        events.append('down')
+
+def test_events():
+    assert events == ['down', 'down']
+""",
+    )
+    report = run_pytest(ws)
+    assert report.passed == 3, render_report(report)
+    assert run_pytest(ws, ["tests/test_cases.py::TestCases::test_point[1]"]).passed == 1
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        "'x', [danger()]",
+        "'x', []",
+        "'x', [1], ids=['foo']",
+        "'other', [1]",
+        "'x', [" + "0," * 257 + "]",
+    ],
+)
+def test_pytest_subset_rejects_unsupported_cases(ws, spec):
+    write(
+        ws,
+        "tests/test_cases.py",
+        f"""import pytest
+def danger():
+    print("unexpected")
+@pytest.mark.parametrize({spec})
+def test_case(x):
+    print("unexpected")
+""",
+    )
+    report = run_pytest(ws)
+    assert report.errors == 1 and not report.stdout
+    assert "pytest.mark.parametrize" in report.outcomes[0].message
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from pytest import raises",
+        "import pytest as pt",
+        "import pytest\ndef test_bad(): pytest.raises(ValueError)",
+    ],
+)
+def test_pytest_subset_refuses_unsupported_imports_and_bare_raises(ws, source):
+    write(ws, "tests/test_cases.py", source)
+    report = run_pytest(ws)
+    assert report.exit_code == 2
+    assert "pytest" in report.collection_error

@@ -351,3 +351,27 @@ def test_module_and_function_hooks_read_the_same_on_both_rungs(request):
     assert "tests/test_hooks.py::test_one PASSED" in text
     assert "tests/test_hooks.py::test_two FAILED" in text
     assert "ERROR at teardown of test_two" in text
+
+
+def test_pytest_subset_reads_the_same_on_both_rungs():
+    reports = []
+    for rung in ("local", "dud"):
+        w = _ws(rung, "pytest-subset")
+        try:
+            w.files.fs.write(
+                "/workspace/tests/test_cases.py",
+                b"""import pytest
+@pytest.mark.parametrize("value", ["x", "1"])
+def test_case(value):
+    with pytest.raises(ValueError):
+        int(value)
+""",
+            )
+            result = w.terminal("ws-pytest -v tests/test_cases.py")
+            assert result.exit_code == 1
+            assert "test_case[0] PASSED" in result.stdout
+            assert "test_case[1] FAILED" in result.stdout
+            reports.append(_normalize(result.stdout))
+        finally:
+            w.close()
+    assert reports[0] == reports[1]
