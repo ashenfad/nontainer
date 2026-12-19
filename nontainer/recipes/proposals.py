@@ -113,13 +113,15 @@ def offer(
     summary: str,
     *,
     root: str | None = None,
+    _ledger: str | None = None,
     _before_pin: Callable[[Proposal], None] | None = None,
 ) -> Proposal:
     """Pin the whole answer by default, or just its changes under a project root."""
     if base.tag or base.path or result.path:
         raise ValueError("Expected an owner session and whole revisions")
     with _snapshot(store, base, result, root) as (delta, source):
-        name = PREFIX + uuid4().hex
+        namespace = f"forge/{_ledger}/" if _ledger is not None else ""
+        name = PREFIX + namespace + uuid4().hex
         info = dict(base=str(delta.base), result=str(source), summary=summary)
         snapshot = None
         if root is not None:
@@ -134,6 +136,10 @@ def offer(
 
 def proposal(tag):
     row = tag.info
+    # A tag and its optional metadata can be read on opposite sides of
+    # concurrent deletion. Missing metadata never authenticates a pin.
+    if not isinstance(row, dict):
+        raise ValueError("Proposal is closed or changed")
     item = Proposal(
         Ref.parse(row["base"]),
         Ref.parse(row["result"]),
