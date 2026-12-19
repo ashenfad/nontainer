@@ -7,18 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## 0.32.0 - 2026-12-19
+
 - MonkeyFS 0.3.3 lets kvgit workspaces open and fork without scanning
   the worktree when the workspace root has a directory entry. Batch
-  edits look up metadata for the affected paths and their ancestors.
-- PostgreSQL workspaces use kvgit 0.5.4 or later for binary transfer
-  on reads and batch writes. Existing stores need no migration.
-- `PythonConfig(subprocess=True)` lets ordinary workspace Python run
-  terminal commands, including embedder commands, with literal arguments. Termish
-  0.9.0 supplies `run_argv` and Sandtrap 0.10.0 supplies a private copy
-  of the workspace environment on each call. This is opt-in on LocalExecutor.
+  edits look up metadata for the affected paths and their ancestors (#537).
+- kvgit 0.5.4 uses binary transfer for PostgreSQL reads and batch writes.
+  Existing stores need no migration (#537).
+- On `LocalExecutor`, opt in with `PythonConfig(subprocess=True)` to run
+  workspace commands from Python via `subprocess.run` and `check_output`.
+  Termish 0.9.0 passes literal arguments to registered commands and Sandtrap
+  0.10.0 gives each call a private copy of the workspace environment (#536).
 - `ws-curl -w` and `--write-out` now preserve the response body and print
   the requested format without adding newlines. Include `\n` in the format
-  to separate the status from the body or terminate the output.
+  to separate the status from the body or terminate the output (#536).
 
 ## 0.31.0 - 2026-12-18
 
