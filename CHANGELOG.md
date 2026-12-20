@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- Agno session and store adapters now fetch the most recent run bodies
+  first for `get_session(..., runs_limit=N)`. They read earlier bodies
+  only when a missing run leaves a gap.
+
 ## 0.33.1 - 2026-12-20
 
 - On live kvgit workspaces, listing a subdirectory now sends only matching

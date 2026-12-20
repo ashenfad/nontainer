@@ -539,7 +539,9 @@ class KvgitSessionDb(JsonDb):
         found = conversation.read_runs(_kv(self._ws), run_ids)
         return _runs_from(found, run_ids)
 
-    def _assembled(self, record: dict[str, Any]) -> dict[str, Any]:
+    def _assembled(
+        self, record: dict[str, Any], *, runs_limit: int | None = None
+    ) -> dict[str, Any]:
         """The session dict agno expects: the record with its
         ``run_ids`` resolved back into a ``runs`` list.
 
@@ -548,7 +550,16 @@ class KvgitSessionDb(JsonDb):
         db therefore stores; some agno versions index ``runs[0]`` after
         a bare ``is not None`` check and raise on the empty list."""
         data = {k: v for k, v in record.items() if k != "run_ids"}
-        data["runs"] = self._read_runs(list(record.get("run_ids") or [])) or None
+        ids = record.get("run_ids") or []
+        if runs_limit is not None and 0 < runs_limit < len(ids):
+            runs = self._read_runs(ids[-runs_limit:])
+            # A named run can have no stored body. Count only present
+            # runs toward the limit, as a full read followed by a slice does.
+            if len(runs) < runs_limit:
+                runs = self._read_runs(ids[:-runs_limit]) + runs
+        else:
+            runs = self._read_runs(ids)
+        data["runs"] = (runs[-runs_limit:] if runs_limit is not None else runs) or None
         return data
 
     @staticmethod
@@ -595,9 +606,7 @@ class KvgitSessionDb(JsonDb):
             record, session_id=session_id, user_id=user_id, session_type=session_type
         ):
             return None
-        data = self._assembled(record)
-        if runs_limit is not None and data["runs"]:
-            data["runs"] = data["runs"][-runs_limit:] or None
+        data = self._assembled(record, runs_limit=runs_limit)
         if not deserialize:
             return data
         return AgentSession.from_dict(data)

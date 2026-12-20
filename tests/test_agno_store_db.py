@@ -100,6 +100,27 @@ def test_turns_route_to_the_live_workspace_and_commit_once(registry, tmp_path):
     assert len(db.get_session("chat-1").runs) == 1
 
 
+def test_get_session_fetches_only_the_requested_runs(registry, tmp_path, monkeypatch):
+    db, ws, agent = build(registry, tmp_path, "chat-1")
+    run_turn(agent, write_turn("a.txt", "A"))
+    run_turn(agent, write_turn("b.txt", "B"))
+    full = db.get_session(ws.session)
+    assert len(full.runs) == 2
+    batches = []
+    read_runs = conversation.read_runs
+
+    def capture(kv, run_ids, index=None):
+        ids = list(run_ids)
+        batches.append(ids)
+        return read_runs(kv, ids, index)
+
+    monkeypatch.setattr(conversation, "read_runs", capture)
+    limited = db.get_session(ws.session, runs_limit=1)
+    latest = full.runs[-1].run_id
+    assert [r.run_id for r in limited.runs] == [latest]
+    assert batches == [[latest]]
+
+
 def test_get_session_of_an_unknown_id_creates_nothing(registry, tmp_path):
     db, ws, agent = build(registry, tmp_path, "chat-1")
     assert db.get_session("never-opened") is None

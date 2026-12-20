@@ -118,7 +118,10 @@ exactly one session: the one the conversation's index names. There is
 no routing. Whatever agno writes through it lands in that branch.
 
 - `get_session(session_id)` returns the branch's session when the id
-  matches, else `None`.
+  matches, else `None`. With a positive `runs_limit`, both session and
+  store adapters fetch only the most recent run bodies requested. If
+  the index names a missing body, they look further back to fill the
+  limit. The branch keeps its full history.
 - `get_sessions(...)` returns a list of at most one.
 - `upsert_session(session)` with a `session_id` that does not match
   the branch's (once one is recorded) raises `NotSupportedError`.
