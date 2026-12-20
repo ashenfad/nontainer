@@ -272,9 +272,9 @@ def test_reused_tag_cannot_transfer_review_to_changed_offer(flow):
     store.tags.add(item.result, item.name, info=info)
     gh(owner, "pr merge 1", "closed or changed")
     with store.open(forge.ledger_for(owner.session), root="/", create=False) as journal:
-        records = journal.cache[owner.session]
-        records[0]["title"] = info["summary"]
-        journal.cache[owner.session] = records
+        row = journal.cache[":record:1"]
+        row["title"] = info["summary"]
+        journal.cache[":record:1"] = row
         journal.commit()
     gh(owner, "pr merge 1", "pr diff")
     assert owner.files.read("slots.py") == b"old"

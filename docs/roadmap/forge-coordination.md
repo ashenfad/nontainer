@@ -127,6 +127,27 @@ initialization can be retried. Listing an untouched project on a new
 store and calling `forge.records(owner)` allocate no journal. Host
 inspection reads stored records without running recovery.
 
+### Numbered records
+
+Format 2 keeps a project counter and one cache entry per issue or PR.
+A create advances the counter and writes the record under the same head
+guard as any receipt and notices. Opening a PR also indexes its head and
+tag. Closing or merging removes both entries in the guarded decision.
+This lets duplicate checks and pin recovery look up open PRs directly.
+Commenting on a closed PR leaves those indexes alone, even if a newer
+PR proposes the same head.
+
+Numbered commands read the requested record. Lists and host inspection
+read all records in number order. Each comment rewrites that discussion,
+so a single long thread can still accumulate substantial history.
+
+Stop older writers before upgrading. On the first command or recovery
+for a format 1 project, Forge replaces its list with numbered records
+and builds the indexes in one guarded commit. Request receipts, review
+state, pending decisions and notices keep their existing keys. Host
+inspection alone can read either version without upgrading it. Existing
+history remains in the store.
+
 ### Moving from a shared ledger
 
 Freeze old writers. Keep the old shared session and its tags intact.
@@ -175,6 +196,23 @@ A local four-process probe repeated the same ten creates and ten comments
 from each worker. All 80 calls succeeded with ten issues, ten comments
 and twenty passive notices. Receipts live as long as the journal, using one
 small cache entry per distinct accepted request ID.
+
+### Storage comparison
+
+A local disk-backed kvgit probe created short issues in one project,
+with a separate reporter and normal notice delivery. Each cell is the
+median size in MiB of the entire closed store across three fresh runs.
+The ID runs used a distinct ID per issue and retried the first, middle
+and latest submissions at each checkpoint without advancing the journal.
+
+| Issues | List | Numbered | List with IDs | Numbered with IDs |
+| ---: | ---: | ---: | ---: | ---: |
+| 100 | 1.70 | 1.25 | 2.44 | 1.59 |
+| 365 | 14.67 | 5.52 | 17.64 | 6.69 |
+| 1,000 | 95.13 | 16.88 | 104.84 | 19.95 |
+
+These sizes include version history and storage overhead. They describe
+new projects and do not predict savings on existing revisions.
 
 ## Evidence and reproduction
 
@@ -242,6 +280,6 @@ requiring the archived Round 55C prototype. No live models were used.
 - **Recovery cost.** Recovery scans tag names, and finding a landed
   decision can read the owner's history.
 - **Provider coverage.** Forge still uses kvgit for proposal retention.
-  Custom providers for Forge, PostgreSQL, mixed-version deployments and
-  live host resources remain unverified. Fault tests interrupt
-  individual writes and reopen the disk store.
+  Cross-process tests exercise disk and PostgreSQL stores, including
+  interruption after a commit and before delivery. Custom providers for
+  Forge, mixed-version deployments and live host resources remain unverified.

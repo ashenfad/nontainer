@@ -125,8 +125,10 @@ the host. Successful commands retry delivery for the addressed project.
 Event IDs deduplicate retries within the inbox's retention window.
 A delivery failure is logged and leaves the accepted report in place.
 
-Each change rewrites one project's list. Only writers on that project
-compete to advance its journal. No central catalog is required.
+Each issue or PR has its own numbered record, including its comments.
+Updating it leaves the project's other records untouched. Only writers
+on that project compete to advance its journal. Listing issues or PRs
+still reads the project's records in number order.
 
 For host inspection, `forge.records(owner)` returns a detached copy of
 the saved issues and PRs without replaying decisions, retrying delivery
