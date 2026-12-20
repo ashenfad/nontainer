@@ -1,8 +1,5 @@
 """Compare and commit a workspace decision, then refresh a clean handle."""
 
-import subprocess
-import sys
-
 import pytest
 from dict_provider import DictStore
 
@@ -48,23 +45,21 @@ def test_guard_rejects_unrelated_refs_and_reserved_info():
 
 
 @pytest.mark.parametrize("dirty", [True, False])
-def test_guard_across_processes_and_retry(tmp_path, dirty):
+def test_guard_across_processes_and_retry(tmp_path, store_child, dirty):
     with Store(tmp_path) as store, store.open("ledger", autocommit=False) as ws:
         base = ws.ref
         if dirty:
             ws.files.write("a", "local")
             ws.cache["local"] = 1
         code = """
-from nontainer import Store
+from store_process import child_store
 import sys
-with Store(sys.argv[1]) as store, store.open("ledger",create=False,autocommit=False) as ws:
+with child_store(sys.argv[1]) as store, store.open("ledger",create=False,autocommit=False) as ws:
     ws.files.write("b","other")
     ws.cache["other"]=2
     print(ws.commit(expect_head=ws.ref))
 """
-        tip = subprocess.check_output(
-            [sys.executable, "-c", code, str(tmp_path)], text=True, timeout=30
-        ).strip()
+        tip = store_child(code).stdout.strip()
         with pytest.raises(HeadMoved) as error:
             ws.commit(expect_head=base)
         assert (error.value.expected, error.value.head) == (base.commit, tip)

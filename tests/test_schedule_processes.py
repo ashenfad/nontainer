@@ -4,35 +4,19 @@ import json
 import multiprocessing
 import time
 from concurrent.futures import Future, ProcessPoolExecutor
-from contextlib import closing, contextmanager
 from dataclasses import asdict
 from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
+from store_process import open_store as _open_store
 
-from nontainer import Store, TerminalResult, WorkspaceError
+from nontainer import TerminalResult, WorkspaceError
 from nontainer.adapters.tools import Toolset
 from nontainer.schedule_fires import run_fire
 from nontainer.schedule_registry import ScheduleRegistry
 from nontainer.schedule_tests import ScheduleTest
 from nontainer.scheduler import ScheduleOccurrence, Scheduler
-
-
-@contextmanager
-def _open_store(path, dsn, table):
-    if dsn is None:
-        with Store(path) as store:
-            yield store
-        return
-
-    from kvgit.kv.postgres import Postgres
-
-    with (
-        closing(Postgres(dsn, table=table, max_size=2)) as kv,
-        Store(path, kv=kv) as store,
-    ):
-        yield store
 
 
 def _run_in_process(connection, started, due, ready, outcomes):
