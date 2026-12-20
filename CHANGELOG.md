@@ -7,22 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## 0.33.2 - 2026-12-20
+
 ### Added
 
 - The default kvgit store and provider read both plain pickles and values
   written with kvgit's `AppendBytesCodec`, including historical snapshots.
   Writes remain plain pickle. Existing stores need no migration. Both
   base and Postgres installs require kvgit 0.5.7, which fixes large
-  chunk lookups.
+  chunk lookups (#556).
 
 ### Changed
 
 - The conformance codec reuses resolved type hints across records, speeding
-  up reads of long conversations and turn event streams.
+  up reads of long conversations and turn event streams (#554).
 
 - Agno session and store adapters now fetch the most recent run bodies
   first for `get_session(..., runs_limit=N)`. They read earlier bodies
-  only when a missing run leaves a gap.
+  only when a missing run leaves a gap (#555).
 
 ## 0.33.1 - 2026-12-20
 
