@@ -68,9 +68,9 @@ text. Keep them in ordinary context, separate from host instructions.
 
 ## Report issues between sessions
 
-> This branch experiments with multiple trusted kvgit workers. See the
-> [coordination notes](roadmap/forge-coordination.md) before trying it
-> on a disposable store. Every writer must use the same protocol.
+> Forge supports cooperating workers in a trusted kvgit store. Every
+> writer must use the same protocol. See the
+> [coordination notes](roadmap/forge-coordination.md) for upgrade limits.
 
 Use `Forge` in a trusted store. A project is the target owner session.
 Register the command once on a participant. Forge routes requests to
@@ -124,7 +124,6 @@ To retry interrupted deliveries, call `forge.recover()` when starting
 the host. Successful commands retry delivery for the addressed project.
 Event IDs deduplicate retries within the inbox's retention window.
 A delivery failure is logged and leaves the accepted report in place.
-Check the list before submitting again if you lose a command response.
 
 Each change rewrites one project's list. Only writers on that project
 compete to advance its journal. No central catalog is required.
@@ -141,6 +140,33 @@ can import its old state without modifying that session. Stop older
 writers before trying this and preserve both layouts. Route inspections
 through `records()` because direct reads of the old session become stale.
 See [routing and upgrade limits](roadmap/forge-coordination.md#automatic-routing).
+
+### Retry an interrupted submission
+
+Use `--request-id` on the **first** attempt to create an issue or PR or
+post a comment. Save a fresh ID for each intended action. For example,
+a scheduled reviewer writing one report per fire can run
+
+```sh
+ws-gh issue create -R reports -t 'CSV header missing' --request-id "$CRON_FIRE/header"
+```
+
+On a lost response, repeat the command with the same ID and inputs.
+Forge returns the current record, including later comments or decisions.
+A failed write that never committed can be tried again. Without an ID,
+inspect the list or discussion before submitting again.
+
+- IDs are scoped to the author session and target project in one Forge
+  namespace. Use 1–256 printable UTF-8 bytes without whitespace.
+- Changing the operation, item number, title, body, PR delegate name or
+  PR workspace root requires a new ID. Option order, aliases, `--json`
+  and passing the same body via stdin do not affect matching. A retry
+  works after the original delegate is swept. A new fix from a delegate
+  with a reused name always needs a fresh ID.
+- The journal retains a compact receipt alongside the record. It has no
+  expiry. Preserve the journal across restarts. Rewinding or deleting it
+  also removes its protection against duplicate submissions. This guarantee
+  covers Forge records. Notice delivery uses the inbox's retention window.
 
 ## Review a proposed change
 
@@ -237,6 +263,5 @@ recovery again. Inbox delivery failures are logged and remain queued.
 
 The final decision, pending notices and instruction to release the pin
 commit together. Cleanup can be retried. An interrupted submission
-without a durable PR also releases its pin. After a lost response,
-inspect `pr list --state all` or `pr view` before resubmitting. An
-authorized retry of a completed merge returns the recorded result.
+without a durable PR also releases its pin during explicit recovery.
+An authorized retry of a completed merge returns the recorded result.

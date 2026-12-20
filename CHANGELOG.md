@@ -70,6 +70,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Forge
 
+- Retry `ws-gh issue` and `ws-gh pr` creation and comments with an
+  optional `--request-id`. Each accepted ID stays with its project.
+- Coordinate multiple trusted kvgit workers through independent project
+  journals. Inspect records with `Forge.records(owner)` and locate a
+  journal with `Forge.ledger_for(owner)`. Recovery can complete an
+  authorized merge during a later command on that project. Stop older
+  workers before switching from a shared ledger and reserve the journal
+  sessions for host use. See the [recovery contract](docs/recipes.md#recovery-contract).
 - Enable `ws-gh issue` to report, discuss and close issues across a
   host-selected set of sessions. The optional Forge recipe includes
   a read-only guide and retryable passive notices.
