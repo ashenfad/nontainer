@@ -33,6 +33,9 @@ it belongs to, its runs in order, and the session it was forked from.
 Forking, deleting and reading run lineage need nothing else, so core
 never parses a harness's own record."""
 
+CONVERSATION_PAGE_PREFIX = CONVERSATION_PREFIX + "pages/"
+"""A paged index's complete groups of run IDs, numbered from zero."""
+
 CONVERSATION_RECORD_KEY = CONVERSATION_PREFIX + "record"
 """The harness's own session record, opaque to core."""
 

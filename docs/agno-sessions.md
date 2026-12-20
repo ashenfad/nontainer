@@ -37,6 +37,7 @@ harness-neutral conversation plane ([`nontainer.conversation`](api/conversation.
 ```
 __conversation__/index         core's index: harness "agno", the session,
                                run ids in order, the session it forked from
+__conversation__/pages/<n>     complete groups of IDs when paging is enabled
 __conversation__/record        the session dict minus its runs
 __conversation__/runs/<id>     one run dict each
 ```
@@ -121,7 +122,10 @@ no routing. Whatever agno writes through it lands in that branch.
   matches, else `None`. With a positive `runs_limit`, both session and
   store adapters fetch only the most recent run bodies requested. If
   the index names a missing body, they look further back to fill the
-  limit. The branch keeps its full history.
+  limit. The branch keeps its full history. With a
+  [paged index](api/conversation.md#paging-long-conversations) a limited
+  read and a matching write-back normally need only the most recent
+  ID pages. Older checkpoints and gaps can require the full index.
 - `get_sessions(...)` returns a list of at most one.
 - `upsert_session(session)` with a `session_id` that does not match
   the branch's (once one is recorded) raises `NotSupportedError`.

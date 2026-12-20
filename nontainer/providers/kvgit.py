@@ -61,7 +61,13 @@ from monkeyfs import VirtualFS
 
 from ..agentgit import BLOB_KEY as _WS_BLOB_KEY
 from ..errors import CommitNotFoundError, NotSupportedError, WorkspaceError
-from ..planes import CACHE_PREFIX, COMPACTION_PREFIX, CONVERSATION_PREFIXES
+from ..planes import (
+    CACHE_PREFIX,
+    COMPACTION_PREFIX,
+    CONVERSATION_INDEX_KEY,
+    CONVERSATION_PAGE_PREFIX,
+    CONVERSATION_PREFIXES,
+)
 from ..protocol import (
     SHORT_ID_RE,
     Capabilities,
@@ -762,12 +768,29 @@ class KvgitProvider:
             return self._state.snapshot.commit
         return self._wt.head
 
+    def _paged_changes(self, staged: Collection[str]) -> bool:
+        """A header and its pages must land against the same base.
+
+        Concurrent disjoint edits could otherwise merge into a layout
+        neither writer produced. Removing pages includes a downgrade.
+        """
+        from ..conversation import PAGED_FORMAT
+
+        if CONVERSATION_INDEX_KEY in staged:
+            header = self._wt.get(CONVERSATION_INDEX_KEY)
+            if isinstance(header, Mapping) and header.get("format") == PAGED_FORMAT:
+                return True
+        return any(k.startswith(CONVERSATION_PAGE_PREFIX) for k in staged)
+
     def commit(self, info: dict[str, Any] | None = None) -> str:
         """Commit staged fs + kv writes atomically; returns the commit
         hash. No staged changes → no new commit (returns current)."""
         self._refuse_frozen("commit")
-        if not self._wt.status():
+        staged = self._wt.status()
+        if not staged:
             return self._wt.head
+        if self._paged_changes(staged.updated | staged.removed):
+            return self.commit_if_head(self.head, info)
         result = self._wt.commit(info=info)
         if not result.merged:
             raise WorkspaceError(
@@ -1088,6 +1111,10 @@ class KvgitProvider:
         """
         return self._snapshot(commit).get(key)
 
+    def keys_at(self, commit: str, keys: Iterable[str]) -> dict[str, Any]:
+        """Batch historical bookkeeping reads against one snapshot."""
+        return self._snapshot(commit).get_many(*keys)
+
     def branch_head(self, session: str) -> str:
         """Another session's current commit on this store. Unknown
         names raise ``ValueError``."""
@@ -1186,12 +1213,21 @@ class KvgitProvider:
             row = vfs.metadata_key(path)
             if row in staged:
                 pending.add(row)
-        from kvgit import MergeConflict
+        from kvgit import BranchMovedError, MergeConflict
 
+        # Even a files-only commit advances the worktree base. Never
+        # rebase a staged paged index across a concurrent update.
+        guarded = self._paged_changes(staged)
+        if guarded:
+            conversation = {k for k in staged if k.startswith(CONVERSATION_PREFIXES)}
+            if conversation & pending and not conversation <= pending:
+                raise WorkspaceError("Cannot commit part of a paged conversation")
         try:
             try:
-                result = self._wt.commit(keys=pending, info=info)
-            except MergeConflict as e:
+                result = self._wt.commit(
+                    keys=pending, info=info, on_moved="raise" if guarded else "merge"
+                )
+            except (BranchMovedError, MergeConflict) as e:
                 # kvgit three-way merges a concurrent write on other
                 # keys and raises only where both sides touched one.
                 # Either way this is the CAS story, in this layer's

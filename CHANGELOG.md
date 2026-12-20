@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Added
+
+- Conversations can opt into a paged run ID index. Use
+  `conversation.stage_paging(ws)` to migrate an existing conversation
+  and `conversation.stage_paging(ws, False)` to switch back. New
+  conversations still default to flat indexes. Upgrade all readers
+  before enabling paging, including readers of historical commits.
+
 ## 0.33.2 - 2026-12-20
 
 ### Added

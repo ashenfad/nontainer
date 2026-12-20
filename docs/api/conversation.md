@@ -12,11 +12,13 @@ class Index:
     runs: tuple[str, ...] = ()    # run ids, in order
     forked_from: str | None = None
     legacy: bool = False          # read from the old __agno__/ plane (not stored)
+    partial: bool = False         # a limited read omitted earlier IDs
 
-read_index(kv) -> Index | None            # index_of(ws), index_at(provider, commit)
+read_index(kv, *, limit=None) -> Index | None            # index_of(ws), index_at(provider, commit)
 read_record(kv, index=None) -> Any        # the harness's own session record (a copy)
 read_runs(kv, run_ids, index=None) -> dict[str, Any]   # by id, one batched read
-write(kv, index, *, record=..., runs=None, drop=())     # staged; migrates an old plane
+write(kv, index, *, record=..., runs=None, drop=(), paged=None)     # staged; migrates an old plane
+stage_paging(ws, enabled=True, *, harness=None) -> bool
 rebind(kv, child, *, parent) -> bool      # a full fork's: the index names the child
 wipe(kv) -> bool                          # a fresh fork's: both planes and compaction
 clear(kv) -> bool                         # both planes, compaction kept
@@ -35,6 +37,62 @@ adapter's `__agno__/` keys. Those read through the same `Index`
 (`legacy=True`), and the next `write` moves them, removing the old keys
 in the same write. History keeps the old plane, so a checkout or fork
 of an older commit reads it again and migrates on its next write.
+
+### Paging long conversations
+
+By default every turn writes the complete ordered list of run IDs.
+For a long conversation that adds one run per commit, the stored copies
+of that list grow quadratically. Paging keeps the most recent 0–127 IDs
+with the header and each complete group of 128 under
+`__conversation__/pages/<number>`. Run bodies and session records keep
+their existing keys.
+
+**Upgrade every reader and writer before enabling paging.** New versions
+read either format and the legacy Agno plane. Earlier Nontainer versions
+cannot read paged conversations. The change applies to one conversation.
+
+On a clean, writable workspace with an existing conversation, stage the
+migration and commit it. To switch back, pass `False` as the second
+argument. A layout change is staged with any other pending work. Discarding
+before commit abandons the entire pending buffer.
+
+```python
+from nontainer import conversation
+
+with ws.lock:
+    base = ws.head
+    if conversation.stage_paging(ws):
+        ws.commit(info={"tool": "page-conversation"}, expect_head=base)
+```
+
+For a new conversation, supply its harness name, for example
+`conversation.stage_paging(ws, harness="agex")`. The first turn can
+commit the index with its own changes. For lower-level callers,
+`write(..., paged=True)` opts in and `paged=False` flattens. Omitting
+the argument preserves the current layout. A migration updates only
+the index unless the conversation is still on the legacy Agno plane,
+in which case the normal migration also moves its record and bodies.
+
+- A positive `read_index(kv, limit=n)` returns the most recent n IDs,
+  counting IDs even when a body is absent. A truncated result has
+  `partial=True` and cannot be written back. Full reads batch the pages.
+- A normal new turn or a checkpoint of the latest run reads a bounded
+  suffix. When IDs have missing bodies, or an older ID needs checking,
+  writes can read the full index. A deletion near the start can rewrite
+  all subsequent pages. Use the conversation APIs for all mutations so
+  the header can track whether every indexed ID has a body key.
+- With kvgit, a paged header or page write uses a guarded commit. A
+  concurrent branch advance raises `HeadMoved` and leaves pending work
+  intact. Save any needed changes, discard, refresh, and rebuild the
+  update against the new head. A keyed commit cannot split a staged
+  paged conversation or silently rebase it over a concurrent write.
+- Full forks inherit the layout and rebind the header. Fresh forks and
+  clearing the conversation remove the opt-in. Branch merges keep the
+  receiving branch's conversation. A checkout restores the format at
+  that commit. Switching back to flat leaves paged snapshots in history
+  and those snapshots still require a compatible reader.
+
+See [benchmark details](../../benchmarks/conversation_pages.md).
 
 ## `nontainer.traces` — a conversation rendered as files
 
