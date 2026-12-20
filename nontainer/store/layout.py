@@ -46,6 +46,24 @@ def _backend_for(kv: Any) -> Any:
     return Postgres(kv, table=os.environ.get(KV_TABLE_ENV) or "kvgit")
 
 
+def _workspace_repo(backend: Any, *, codecs: str | None = None) -> Any:
+    """Read plain and chunked pickle histories, keep writing plain pickle.
+
+    A store can be opened by several workers during an upgrade. Readers
+    must understand the new format before any worker starts writing it.
+    Explicit non-pickle codecs retain their own encoder and decoder.
+    """
+    import pickle
+
+    from kvgit import Repo
+    from kvgit.codecs import AppendBytesCodec, compose
+
+    if codecs and codecs != "pickle":
+        return Repo(backend, codec=codecs)
+    _, decode = compose(AppendBytesCodec())
+    return Repo(backend, codec=(pickle.dumps, decode))
+
+
 def _disk_backend(path: Path, create: bool) -> Any:
     """The on-disk kvgit backend under ``path`` (the store's ``kvgit``
     directory), or ``None`` where nothing was ever written and nothing

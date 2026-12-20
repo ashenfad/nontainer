@@ -56,6 +56,7 @@ from .layout import (
     _check_frozen_settings,
     _disk_backend,
     _recorded_ignore,
+    _workspace_repo,
 )
 from .publications import _Publishing
 from .refs import Ref, StoreTags
@@ -1614,13 +1615,12 @@ class Store(_Publishing, _Changes):
             return self._kvgit
         with self._kvgit_lock:
             if self._kvgit is None and self._memory:
-                from kvgit import Repo
                 from kvgit.kv.memory import Memory
 
                 if self._memory_backend is None:
                     self._memory_backend = Memory()
                 self._owns_backend = True
-                self._kvgit = Repo(self._memory_backend)
+                self._kvgit = _workspace_repo(self._memory_backend)
             if self._kvgit is None:
                 kv = self._kv if self._kv is not None else os.environ.get(KV_ENV)
                 self._owns_backend = not kv or isinstance(kv, str)
@@ -1630,9 +1630,7 @@ class Store(_Publishing, _Changes):
                     backend = _disk_backend(self._kvgit_path(), create)
                     if backend is None:
                         return None
-                from kvgit import Repo
-
-                self._kvgit = Repo(backend)
+                self._kvgit = _workspace_repo(backend)
             return self._kvgit
 
     @contextmanager
