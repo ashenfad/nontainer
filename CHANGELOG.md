@@ -7,9 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## 0.33.1 - 2026-12-20
+
 - On live kvgit workspaces, listing a subdirectory now sends only matching
   keys to Python. MonkeyFS 0.4.1 uses kvgit 0.5.5's in-memory key index,
-  which the first listing builds and later listings reuse.
+  which the first listing builds and later listings reuse (#553).
 
 ## 0.33.0 - 2026-12-20
 
