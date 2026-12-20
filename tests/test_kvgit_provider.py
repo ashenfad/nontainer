@@ -98,11 +98,12 @@ def test_reopen_does_not_create_another_init_commit(tmp_path):
 
 
 @pytest.mark.parametrize("root", ["/workspace", "/mnt/project"])
-def test_open_and_fork_do_not_enumerate_the_worktree(tmp_path, monkeypatch, root):
+def test_open_fork_and_subtree_list_avoid_full_key_exports(tmp_path, monkeypatch, root):
     from kvgit import Worktree
 
     with Store(tmp_path) as store, store.open("parent", root=root) as ws:
         ws.files.write("src/file", b"contents")
+        ws.files.write("src-old/other", b"unrelated")
         head = ws.head
 
     scans = []
@@ -125,6 +126,11 @@ def test_open_and_fork_do_not_enumerate_the_worktree(tmp_path, monkeypatch, root
             child.files.write("src/file", b"edited")
             assert child.files.read("src/file") == b"edited"
             assert parent.files.read("src/file") == b"contents"
+            assert scans == []
+            # A first listing can build the native key set. Only matching
+            # keys should cross into Python, even on a fresh fork.
+            assert child.files.list("src", recursive=True) == ["src/file"]
+            assert parent.files.list("src") == ["src/file"]
             assert scans == []
 
 
