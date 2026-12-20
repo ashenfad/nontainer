@@ -94,6 +94,10 @@ class Store(_Publishing, _Changes):
             yours to close. The publication registry is kept in that
             backend too, so every process and host sharing it shares
             the registry.
+        chunk_files_at: Opt into chunked writes for kvgit workspace files
+            at least this many bytes long (minimum 1024). The default,
+            ``None``, keeps writing plain pickles. Upgrade every reader
+            before enabling. Existing history stays in its original format.
         provider: A caller-owned StoreProvider for opening sessions,
             discovering heads and resolving frozen session snapshots.
             Operations requiring a built-in layout remain unavailable.
@@ -132,6 +136,7 @@ class Store(_Publishing, _Changes):
         *,
         backend: Backend = "kvgit",
         kv: Any = None,
+        chunk_files_at: int | None = None,
         provider: StoreProvider | None = None,
         provider_factory: "Callable[[str], WorkspaceProvider] | None" = None,
         memory: bool = False,
@@ -142,6 +147,18 @@ class Store(_Publishing, _Changes):
             raise ValueError(
                 "schedule_min_interval must be a positive whole number of seconds"
             )
+        if chunk_files_at is not None:
+            if type(chunk_files_at) is not int or chunk_files_at < 1024:
+                raise ValueError(
+                    "chunk_files_at must be an integer of at least 1024 bytes"
+                )
+            if (
+                backend != "kvgit"
+                or provider is not None
+                or provider_factory is not None
+            ):
+                raise ValueError("chunk_files_at requires the built-in kvgit store")
+        self._chunk_files_at = chunk_files_at
         self._schedule_min_interval = schedule_min_interval
         for harness, source in (traces or {}).items():
             if not callable(getattr(source, "read", None)):
@@ -1620,7 +1637,9 @@ class Store(_Publishing, _Changes):
                 if self._memory_backend is None:
                     self._memory_backend = Memory()
                 self._owns_backend = True
-                self._kvgit = _workspace_repo(self._memory_backend)
+                self._kvgit = _workspace_repo(
+                    self._memory_backend, chunk_files_at=self._chunk_files_at
+                )
             if self._kvgit is None:
                 kv = self._kv if self._kv is not None else os.environ.get(KV_ENV)
                 self._owns_backend = not kv or isinstance(kv, str)
@@ -1630,7 +1649,9 @@ class Store(_Publishing, _Changes):
                     backend = _disk_backend(self._kvgit_path(), create)
                     if backend is None:
                         return None
-                self._kvgit = _workspace_repo(backend)
+                self._kvgit = _workspace_repo(
+                    backend, chunk_files_at=self._chunk_files_at
+                )
             return self._kvgit
 
     @contextmanager
@@ -2050,6 +2071,7 @@ def store(
     *,
     backend: Backend = "kvgit",
     kv: Any = None,
+    chunk_files_at: int | None = None,
     provider: StoreProvider | None = None,
     provider_factory: "Callable[[str], WorkspaceProvider] | None" = None,
     memory: bool = False,
@@ -2061,6 +2083,7 @@ def store(
         path,
         backend=backend,
         kv=kv,
+        chunk_files_at=chunk_files_at,
         provider=provider,
         provider_factory=provider_factory,
         memory=memory,

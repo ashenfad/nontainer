@@ -76,3 +76,60 @@ def test_explicit_bytes_codec_is_preserved():
             provider.commit()
     finally:
         provider.close()
+
+
+@pytest.mark.parametrize("minimum", [True, 0, 1023, 1024.5, "32768"])
+def test_chunk_files_at_requires_a_supported_threshold(minimum):
+    with pytest.raises(ValueError, match="chunk_files_at"):
+        Store(memory=True, chunk_files_at=minimum)
+
+
+def test_chunk_files_at_requires_a_builtin_kvgit_store(tmp_path):
+    with pytest.raises(ValueError, match="chunk_files_at"):
+        Store(tmp_path, backend="agentfs", chunk_files_at=1024)
+    with pytest.raises(ValueError, match="chunk_files_at"):
+        Store(tmp_path, provider_factory=lambda session: None, chunk_files_at=1024)
+
+
+def test_threshold_only_applies_to_file_bytes():
+    from nontainer import store
+
+    with store(memory=True, chunk_files_at=32 * 1024) as st, st.open("main") as ws:
+        ws.cache["payload"] = b"c" * 65536
+        ws.cache["nested"] = {"blob": b"d" * 65536}
+        ws.files.write("f", b"a" * 32767)
+        ws.commit()
+        assert not list(st.repo.store.keys("kvgit:chunk:"))
+        ws.files.write("f", b"a" * 32768)
+        first = ws.commit()
+        chunks = set(st.repo.store.keys("kvgit:chunk:"))
+        assert len(chunks) == 1
+        ws.files.fs.write("f", b"tail", mode="a")
+        second = ws.commit()
+        assert set(st.repo.store.keys("kvgit:chunk:")) == chunks
+        assert ws.provider.files_at(first)["/workspace/f"] == b"a" * 32768
+        assert ws.provider.files_at(second)["/workspace/f"] == b"a" * 32768 + b"tail"
+
+
+def test_enable_then_disable_keeps_old_heads_readable(tmp_path):
+    from nontainer import workspace
+
+    with workspace("main", store=tmp_path) as ws:
+        ws.files.write("log", b"early" * 1000)
+        old = ws.commit()
+    with workspace("main", store=tmp_path, chunk_files_at=1024) as ws:
+        assert not list(ws.provider.repo.store.keys("kvgit:chunk:"))
+        ws.files.fs.write("log", b"more", mode="a")
+        chunked = ws.commit()
+        chunks = set(ws.provider.repo.store.keys("kvgit:chunk:"))
+        assert chunks
+    with Store(tmp_path) as st, st.open("main") as ws:
+        ws.files.write("log", b"new" * 20000)
+        ws.commit()
+        st.repo.gc(min_age=0, deep=True)
+        assert set(st.repo.store.keys("kvgit:chunk:")) == chunks
+        assert ws.provider.files_at(old)["/workspace/log"] == b"early" * 1000
+        assert (
+            ws.provider.files_at(chunked)["/workspace/log"] == b"early" * 1000 + b"more"
+        )
+        assert ws.files.read("log") == b"new" * 20000

@@ -46,8 +46,10 @@ def _backend_for(kv: Any) -> Any:
     return Postgres(kv, table=os.environ.get(KV_TABLE_ENV) or "kvgit")
 
 
-def _workspace_repo(backend: Any, *, codecs: str | None = None) -> Any:
-    """Read plain and chunked pickle histories, keep writing plain pickle.
+def _workspace_repo(
+    backend: Any, *, codecs: str | None = None, chunk_files_at: int | None = None
+) -> Any:
+    """Read mixed histories and optionally chunk large workspace files.
 
     A store can be opened by several workers during an upgrade. Readers
     must understand the new format before any worker starts writing it.
@@ -60,8 +62,22 @@ def _workspace_repo(backend: Any, *, codecs: str | None = None) -> Any:
 
     if codecs and codecs != "pickle":
         return Repo(backend, codec=codecs)
-    _, decode = compose(AppendBytesCodec())
-    return Repo(backend, codec=(pickle.dumps, decode))
+    encode, decode = compose(AppendBytesCodec())
+    if chunk_files_at is None:
+        return Repo(backend, codec=(pickle.dumps, decode))
+
+    from ..providers.kvgit import state_kind
+
+    def encode_file(value: Any, sink: Any) -> bytes:
+        # kvgit 0.5 tracks each key on the sink for reference accounting.
+        # If that context is unavailable, preserve the ordinary encoding.
+        if type(value) is bytes and len(value) >= chunk_files_at:
+            key = getattr(sink, "current_key", None)
+            if key is not None and state_kind(key) == "file":
+                return encode(value, sink)
+        return pickle.dumps(value)
+
+    return Repo(backend, codec=(encode_file, decode))
 
 
 def _disk_backend(path: Path, create: bool) -> Any:

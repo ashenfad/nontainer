@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Opt in to chunked workspace file writes with `chunk_files_at` on
+  `Store`, `store()` or `workspace()`. The default still writes plain
+  pickles. Upgrade every reader to 0.33.2 or newer before opting in.
 - Conversations can opt into a paged run ID index. Use
   `conversation.stage_paging(ws)` to migrate an existing conversation
   and `conversation.stage_paging(ws, False)` to switch back. New

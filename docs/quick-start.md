@@ -282,6 +282,35 @@ extensions), give it a writable `Mount`. Or implement
 `WorkspaceProvider` and bring your own — the protocol is in
 [extending.md](extending.md).
 
+### Keeping history for growing files
+
+The built-in kvgit store normally writes plain pickles. To share completed
+chunks between versions of a growing log, set a byte threshold on the
+writing store. For example, this enables chunking for files of 32 KiB
+and up.
+
+```python
+from nontainer import Store
+
+with Store("data", chunk_files_at=32 * 1024) as store:
+    with store.open("agent") as ws:
+        ws.terminal("echo done >> history.log")
+```
+
+**Upgrade all readers to Nontainer 0.33.2 or newer first.** This includes
+workers, schedulers and readers of old snapshots. A custom kvgit repository
+must register `AppendBytesCodec` for decoding. The option applies only to
+writes through this store handle. Existing history stays unchanged. Omitting
+the option resumes plain writes, but readers still need the codec for past
+and present chunked files.
+
+The minimum threshold is 1,024 bytes. Only file contents qualify. Cache
+entries, conversation data and metadata keep their normal encoding.
+A cold batch read can require an extra lookup per chunked file. Use a
+higher threshold if most files are read together. Chunking reduces
+retained history for repeated appends, but opening and hashing the file
+still process its full contents.
+
 ## Where code runs (the `[dud]` extra)
 
 The backend decides where state *lives*; the executor decides where

@@ -3657,11 +3657,14 @@ def workspace(
     profile: Profile | None = None,
     memory: bool = False,
     schedule_min_interval: int = 60,
+    chunk_files_at: int | None = None,
 ) -> Workspace:
     """Build a session's :class:`Workspace` (the one-liner entry point).
 
     The ``schedule_min_interval`` argument sets the workspace ``@every``
-    minimum in seconds on the underlying store.
+    minimum in seconds on the underlying store. ``chunk_files_at``
+    opts into chunking workspace files of at least that many bytes on
+    the built-in kvgit store. See :class:`Store` for compatibility.
 
     Sugar for ``Store(store, backend=backend).open(session, ...)``, and
     the shortest way in when a caller has one session in mind. Reach
@@ -3722,6 +3725,7 @@ def workspace(
             backend=backend,
             memory=memory,
             schedule_min_interval=schedule_min_interval,
+            chunk_files_at=chunk_files_at,
         ).open(
             session,
             create=create,
@@ -3750,6 +3754,7 @@ def workspace(
         store,
         backend=backend,
         provider_factory=lambda _: provider,
+        chunk_files_at=chunk_files_at,
         schedule_min_interval=schedule_min_interval,
     ).open(
         session,
