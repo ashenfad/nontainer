@@ -398,6 +398,25 @@ def test_a_stale_session_is_refused_and_writes_nothing(tmp_path):
     ws.close()
 
 
+@pytest.mark.parametrize("limit", [None, 0, -1, -3, 1, 2, 3, 8])
+def test_run_limit_slices_the_present_runs_in_order(tmp_path, limit):
+    ws = make_ws()
+    try:
+        db = KvgitSessionDb(ws, db_path=str(tmp_path / "agno"))
+        ids = ("a", "b", "missing", "c", "also-missing")
+        runs = [{"run_id": rid} for rid in ("a", "b", "c")]
+        conversation.write(
+            kv_of(ws),
+            conversation.Index(harness="agno", session=ws.session, runs=ids),
+            runs={run["run_id"]: run for run in runs},
+        )
+        data = db.get_session(ws.session, deserialize=False, runs_limit=limit)
+        expected = runs if limit is None else runs[-limit:]
+        assert data["runs"] == (expected or None)
+    finally:
+        ws.close()
+
+
 def test_a_limited_read_written_back_keeps_the_full_history(tmp_path):
     """agno 3.x reads the session with a run limit. The write after the
     turn then carries only the most recent runs plus the new one, and
