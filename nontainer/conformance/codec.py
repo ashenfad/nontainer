@@ -20,6 +20,7 @@ import json
 import types
 import typing
 from collections.abc import Mapping
+from functools import lru_cache
 from typing import Any, Literal, Union
 
 __all__ = ["dump", "dumps", "json_schema", "load"]
@@ -43,6 +44,9 @@ def dumps(obj: Any) -> str:
     return json.dumps(dump(obj), indent=2, sort_keys=True) + "\n"
 
 
+# Resolving postponed annotations on every message dominates long history
+# reads. The record classes have stable schemas, so reuse their hints.
+@lru_cache(maxsize=128)
 def _hints(cls: type) -> dict[str, Any]:
     return typing.get_type_hints(cls)
 
