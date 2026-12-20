@@ -30,6 +30,12 @@ ws-gh issue create -R reports -t 'Missing export header' -b 'An empty export sho
 Use `--body -` to read a longer report from stdin. Notices wait for the
 recipient's next turn. Check the issue for replies.
 
+If you might retry an issue or PR creation or comment, include
+`--request-id ID` on the first attempt. If the reply is lost, repeat
+the command with the same ID and content to see the current record.
+Choose a new ID for each new action, even if the text is identical.
+Without an ID, inspect the issue or PR before resubmitting.
+
 ## Handle a report
 
 Run `ws-gh issue list` and `ws-gh issue view 1` in your own project.

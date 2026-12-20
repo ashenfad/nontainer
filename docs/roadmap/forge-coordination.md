@@ -1,9 +1,8 @@
 # Can independent workers share Forge?
 
-Local experiment based on `a4fc0b3`. Keep this branch on disposable
-stores. Every host writing a ledger must follow the same protocol.
-The [recovery contract](../recipes.md#recovery-contract) here differs
-from the single coordinator on main.
+Every host writing a ledger must follow the same protocol. The
+[recovery contract](../recipes.md#recovery-contract) allows a worker to
+finish a decision authorized by a peer.
 
 **Result.** On disk-backed kvgit, independent workers can converge on
 one merge decision without a Forge lock or a lease. This is optimistic
@@ -11,15 +10,15 @@ coordination with bounded retries. There is no guarantee of progress
 for an individual caller. The workspace and backend retain their own
 synchronization. The trusted participant model is unchanged.
 
-## The failure on main
+## The original single-coordinator race
 
-A paused after committing the intent to merge a calendar fix. B listed
-PRs, saw an unchanged owner and cleared the intent. A then landed the
-fix. The ledger rejected A's update on `__cache__/:intent`. Further
+Worker A paused after recording its intent to merge a calendar fix.
+Worker B listed PRs, saw an unchanged owner and cleared the intent.
+A then landed the fix. The ledger rejected its update on `__cache__/:intent`. Further
 recovery still reported an open PR and the owner had the new files.
 Both individual branch writes obeyed the storage contract.
 
-## Protocol under test
+## Coordination protocol
 
 1. A worker records an explicit owner authorization, unique decision ID,
    proposal tag and reviewed head in the ledger. A concurrent decline
@@ -59,7 +58,7 @@ or rewinding an owner.
 With `Forge(..., review_policy="calendar-tests-v1")`, matching workers
 can perform diff, checks and merge on separate handles. Only give the
 same ID to hosts using equivalent code, resources and check policy.
-Rotate it when these change. With no ID, the experiment uses a random
+Rotate it when these change. With no ID, Forge uses a random
 per-instance value. Permission to merge is still per registration.
 
 Every new diff or check attempt supersedes the previous receipt for that
@@ -68,7 +67,7 @@ still match its attempt token. A slow passing check cannot reapprove a
 newer failure. The ledger retains review state and its history, including
 probe invalidations. The guest's scratch files remain disposable.
 
-## Guarded workspace follow-up
+## Guarded workspace commits
 
 The original spike forced a conflict by writing a fresh value to one
 common cache key on every ledger update. This branch drops that key.
@@ -128,7 +127,7 @@ initialization can be retried. Listing an untouched project on a new
 store and calling `forge.records(owner)` allocate no journal. Host
 inspection reads stored records without running recovery.
 
-### Upgrading a disposable copy
+### Moving from a shared ledger
 
 Freeze old writers. Keep the old shared session and its tags intact.
 The first command for an owner copies just its records, review receipts,
@@ -137,7 +136,7 @@ layouts are supported. A claimed journal takes precedence from then on.
 The old session is a source for projects yet to be imported. Never rewind,
 delete or reuse a journal or owner ID. Losing a journal can make an old
 snapshot look current again. There is no online cutover, downgrade or
-garbage collection of the source in this spike.
+automatic cleanup of the source.
 
 ### Restart discovery
 
@@ -153,6 +152,29 @@ owner can delay the serial sweep. A store outage can still stop the pass.
 
 See the [routing tests](../../tests/test_forge_ledgers.py) for collision,
 restart, import interruption and read-only inspection cases.
+
+## Request deduplication
+
+The client supplies an optional [request ID](../recipes.md#retry-an-interrupted-submission).
+The project journal stores one key per author and ID with a digest of
+the parsed inputs and the assigned issue or PR number. A single guarded
+commit writes this receipt, the project record and any pending notices.
+A losing writer reopens the journal. Replays check current membership
+and resolve the saved number before reading delegate state. The same
+ID cannot authorize a different command.
+
+PR creation also checks the key after preparing the proposal tag.
+If a peer won meanwhile, withdraw the losing attempt's private pin using
+the ordinary recoverable cleanup path. A mismatched request fails after
+cleanup. No losing attempt can free the winner's pin.
+
+The [request tests](../../tests/test_forge_requests.py) interrupt writes
+on both sides of the commit, exit a process before notice delivery,
+interleave competing proposals and replay after a delegate is gone.
+A local four-process probe repeated the same ten creates and ten comments
+from each worker. All 80 calls succeeded with ten issues, ten comments
+and twenty passive notices. Receipts live as long as the journal, using one
+small cache entry per distinct accepted request ID.
 
 ## Evidence and reproduction
 
@@ -209,22 +231,17 @@ This isolates unrelated writers. A busy single owner still shares one
 head and a caller can exhaust the 32-attempt budget. The benchmark counts
 conflicts recorded at the Forge commit boundary.
 
-The focused Forge run passed 135 tests. The offline lab replay of Rounds
-51–60 passed 41 and skipped two requiring the archived Round 55C
-prototype. No live models were used.
+The offline lab replay of Rounds 51–60 passed 41 and skipped two
+requiring the archived Round 55C prototype. No live models were used.
 
-## What to change before shipping
+## Remaining limits
 
-- **Lifecycle.** Decide whether to support migration of real installations,
-  how to retire shared ledgers and how to distinguish a deleted journal
-  from an owner that has never had one. Reserve names across all host
-  session discovery paths.
+- **Lifecycle.** Keep the shared source intact after switching. A
+  deleted journal can look like an owner that has never had one.
+  Reserve names across all host session discovery paths.
 - **Recovery cost.** Recovery scans tag names, and finding a landed
   decision can read the owner's history.
-  Duplicate create or comment requests after an ambiguous transport
-  failure still require inspection. A stable client request ID could
-  address that independently.
 - **Provider coverage.** Forge still uses kvgit for proposal retention.
-  Custom providers for Forge, PostgreSQL, mixed-version deployments, full process
-  kills and live host resources remain unverified. Fault tests interrupt
+  Custom providers for Forge, PostgreSQL, mixed-version deployments and
+  live host resources remain unverified. Fault tests interrupt
   individual writes and reopen the disk store.

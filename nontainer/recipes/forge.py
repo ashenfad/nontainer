@@ -1,7 +1,8 @@
-"""Optional ws-gh recipe. Local optimistic coordination experiment."""
+"""Optional ws-gh recipe with per-project journals and guarded writes."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 from collections.abc import Callable, Iterable
@@ -59,6 +60,8 @@ Use -R or --repo SESSION to select another owner. Default is this session.
 For pr create, --base also selects the owner. Both must name the same session.
 Use the name of your completed fork delegate for --head.
 Use --body - for stdin and --json for structured output.
+For create and comment, add --request-id ID before the first attempt.
+Retry with the same ID and inputs to get the current record without repeating the write.
 PR authors can run configured environment checks with -R SESSION.
 You can still comment on a closed or merged PR.
 Only the owner can merge, after diff and any configured checks on this revision."""
@@ -100,7 +103,16 @@ def _parse(ctx, actor: str) -> Request | None:
         if key in ("--json", "--help"):
             options[key] = "yes"
         elif (
-            key in ("--repo", "--base", "--head", "--title", "--body", "--state")
+            key
+            in (
+                "--repo",
+                "--base",
+                "--head",
+                "--title",
+                "--body",
+                "--state",
+                "--request-id",
+            )
             and args
         ):
             options[key] = args.pop(0)
@@ -116,10 +128,10 @@ def _parse(ctx, actor: str) -> Request | None:
             "Use ws-gh pr diff NUMBER and ws-gh pr checks NUMBER to keep your workspace intact"
         )
     allowed = {
-        "create": {"--title", "--body"},
+        "create": {"--title", "--body", "--request-id"},
         "list": {"--state"},
         "view": set(),
-        "comment": {"--body"},
+        "comment": {"--body", "--request-id"},
         "close": set(),
     }
     if kind == "pr":
@@ -149,6 +161,17 @@ def _parse(ctx, actor: str) -> Request | None:
         raise ValueError("Expected a positive issue or PR number")
     if action == "run" and (not argv or not argv[0]):
         raise ValueError(_RUN)
+    if "--request-id" in options:
+        token = options["--request-id"]
+        if (
+            not token
+            or len(token.encode()) > 256
+            or not token.isprintable()
+            or any(c.isspace() for c in token)
+        ):
+            raise ValueError(
+                "Use a printable --request-id of 1 to 256 bytes without spaces"
+            )
     if options.get("--body") == "-":
         options["--body"] = ctx.stdin.read()
     title = options.get("--title", "")
@@ -171,6 +194,49 @@ def _parse(ctx, actor: str) -> Request | None:
         argv,
         ctx.stdin.read() if argv else "",
     )
+
+
+@dataclass(frozen=True)
+class _Submission:
+    """One stable caller ID in the target ledger, bound to parsed inputs."""
+
+    key: str
+    signature: str
+
+    @classmethod
+    def for_request(cls, req: Request, ws: Workspace) -> _Submission | None:
+        token = req.options.get("--request-id")
+        if token is None:
+            return None
+        # Flags, ordering and output format are immaterial. The delegate name
+        # identifies the submitted command even after its scratch branch expires.
+        payload = (
+            req.kind,
+            req.action,
+            req.number,
+            req.options.get("--title"),
+            req.options.get("--body", ""),
+            req.options.get("--head"),
+            ws.root if req.kind == "pr" and req.action == "create" else None,
+        )
+        # Keep IDs such as $CRON_FIRE (which contains "/") out of cache paths.
+        key = hashlib.sha256(json.dumps((ws.session, token)).encode()).hexdigest()
+        signature = hashlib.sha256(json.dumps(payload).encode()).hexdigest()
+        return cls(":request:" + key, signature)
+
+    def replay(self, journal, records):
+        saved = journal.cache.get(self.key)
+        if saved is None:
+            return None
+        signature, number = saved
+        if signature != self.signature:
+            raise ValueError(
+                "This --request-id was used for a different request. Use a new ID."
+            )
+        return records[number - 1]
+
+    def stage(self, journal, row):
+        journal.cache[self.key] = (self.signature, row["number"])
 
 
 def _listing(req, records):
@@ -289,7 +355,7 @@ def _pin(item):
 
 
 class Forge:
-    """Experimental multi-worker coordinator. Keep ledgers host-owned.
+    """Multi-worker coordinator for trusted kvgit stores. Keep ledgers host-owned.
 
     The ledger argument names a namespace. Each owner has an independent
     journal. Inspect it with records(owner) or locate it with ledger_for(owner).
@@ -302,8 +368,8 @@ class Forge:
     Set the same review_policy ID only on hosts with equivalent checks and
     resources. Without it a fresh coordinator requires fresh review. A worker
     may finish a durable owner decision while serving a later read of
-    that project. Other projects recover independently. All
-    writers must use this protocol. Reserve the ledger and its tag names.
+    that project. Other projects recover independently. All writers
+    must use this protocol. Reserve the journals and their tag names.
     """
 
     # Optional discovery text for hosts without a skill catalog.
@@ -544,12 +610,18 @@ class Forge:
         records = journal.cache.get(project_key(req.repo), [])
         if req.action == "list":
             return _listing(req, records)
+        submission = _Submission.for_request(req, ws)
+        if submission:
+            existing = submission.replay(journal, records)
+            if existing is not None:
+                return existing
         item = None
         if req.action == "create":
             row, item = self._create(journal, ws, calls, req, records)
             if item is not None:
                 return self._change(
-                    req.repo, lambda latest: self._publish(latest, row, item)
+                    req.repo,
+                    lambda latest: self._publish(latest, row, item, submission),
                 )
             records.append(row)
         else:
@@ -589,6 +661,8 @@ class Forge:
                     decision=journal.cache[INTENT + req.repo]["decision"],
                 )
 
+        if submission:
+            submission.stage(journal, row)
         self._save(journal, records, row, actor, req.action, visible)
         return row
 
@@ -771,23 +845,36 @@ class Forge:
         _commit(journal, {"tool": "ws-gh", "action": "withdraw-pin"})
         self._release(journal, row)
 
-    def _publish(self, journal, row, item):
-        if self.store.tags.info(item.name) is None:
-            raise ValueError("Proposal preparation was cancelled. Retry creation.")
+    def _publish(self, journal, row, item, submission):
         records = journal.cache.get(project_key(row["repo"]), [])
         visible = self._visible()
-        if not {row["repo"], row["author"]} <= visible or any(
-            r.get("head") == row["head"] and r["state"] == "open" for r in records
+        permitted = {row["repo"], row["author"]} <= visible
+        # Another worker may have won while we created our private pin.
+        # Retire only this attempt's tag, including on mismatched ID reuse.
+        repeated = submission is not None and submission.key in journal.cache
+        if (
+            not permitted
+            or repeated
+            or any(
+                r.get("head") == row["head"] and r["state"] == "open" for r in records
+            )
         ):
-            journal.cache[INTENT + row["repo"]] = {"release": row}
-            _commit(journal, {"tool": "ws-gh", "action": "withdraw-pin"})
-            self._release(journal, row)
+            if self.store.tags.info(item.name) is not None:
+                journal.cache[INTENT + row["repo"]] = {"release": row}
+                _commit(journal, {"tool": "ws-gh", "action": "withdraw-pin"})
+                self._release(journal, row)
+            if permitted and repeated:
+                return submission.replay(journal, records)
             raise ValueError(
                 "Session unavailable or an open proposal already covers this revision"
             )
+        if self.store.tags.info(item.name) is None:
+            raise ValueError("Proposal preparation was cancelled. Retry creation.")
         proposals.require_open(self.store, item)
         row["number"] = len(records) + 1
         records.append(row)
+        if submission:
+            submission.stage(journal, row)
         self._save(journal, records, row, row["author"], "create", visible)
         return row
 

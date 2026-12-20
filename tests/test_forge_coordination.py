@@ -216,12 +216,12 @@ def test_duplicate_proposal_race(tmp_path, monkeypatch):
     with project(tmp_path) as (owner, author, jobs):
         publish = Forge._publish
 
-        def pause(forge, journal, row, item):
+        def pause(forge, journal, row, item, submission):
             monkeypatch.setattr(Forge, "_publish", publish)
             with owner.store.open("audit") as second:
                 Forge(owner.store, sessions=PEOPLE).register(second, calls=jobs.calls)
                 gh(second, CREATE)
-            return publish(forge, journal, row, item)
+            return publish(forge, journal, row, item, submission)
 
         monkeypatch.setattr(Forge, "_publish", pause)
         assert "already covers" in author.terminal("ws-gh " + CREATE).stderr
