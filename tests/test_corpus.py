@@ -10,8 +10,10 @@ apart from any one harness.
 
 import json
 import time
+import typing
 import uuid
-from dataclasses import replace
+from dataclasses import dataclass, replace
+from unittest.mock import patch
 
 import pytest
 
@@ -743,6 +745,19 @@ def test_every_session_and_workspace_the_runner_opens_is_closed_once():
 @pytest.mark.parametrize("scenario", SCENARIOS, ids=lambda s: s.name)
 def test_every_scenario_reads_back_from_its_json(scenario):
     assert load(Scenario, json.loads(dumps(scenario))) == scenario
+
+
+def test_repeated_records_resolve_hints_once_and_validate_each_value():
+    @dataclass(frozen=True)
+    class Record:
+        text: str
+
+    with patch.object(typing, "get_type_hints", wraps=typing.get_type_hints) as hints:
+        assert load(Record, {"text": "one"}) == Record("one")
+        assert load(Record, {"text": "two"}) == Record("two")
+        with pytest.raises(ValueError, match="expected str"):
+            load(Record, {"text": 3})
+        hints.assert_called_once_with(Record)
 
 
 def test_every_scenario_fits_the_schema():
