@@ -69,12 +69,13 @@ def _workspace_repo(
     from ..providers.kvgit import state_kind
 
     def encode_file(value: Any, sink: Any) -> bytes:
-        # kvgit 0.5 tracks each key on the sink for reference accounting.
-        # If that context is unavailable, preserve the ordinary encoding.
-        if type(value) is bytes and len(value) >= chunk_files_at:
-            key = getattr(sink, "current_key", None)
-            if key is not None and state_kind(key) == "file":
-                return encode(value, sink)
+        # The worktree supplies the top-level key for this encoder call.
+        if (
+            type(value) is bytes
+            and len(value) >= chunk_files_at
+            and state_kind(sink.current_key) == "file"
+        ):
+            return encode(value, sink)
         return pickle.dumps(value)
 
     return Repo(backend, codec=(encode_file, decode))
