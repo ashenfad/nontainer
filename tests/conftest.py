@@ -1,8 +1,11 @@
-import hashlib
 import os
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 from plain_provider import PlainProvider
+from store_process import store_table
 
 from nontainer import Workspace
 
@@ -41,8 +44,6 @@ def plain_ws(tmp_path):
 # worker dropping a database the others are using would sever them.
 _postgres_dsn = None
 if os.environ.get("NONTAINER_TEST_KV") == "postgres":
-    import sys
-
     import psycopg
     from kvgit.kv.postgres import Postgres
     from psycopg_pool import ConnectionPool
@@ -79,8 +80,7 @@ if os.environ.get("NONTAINER_TEST_KV") == "postgres":
     )
 
     def _postgres_backend(path, create):
-        table = "t_" + hashlib.sha1(str(path).encode()).hexdigest()[:24]
-        return Postgres(pool=_pool, table=table)
+        return Postgres(pool=_pool, table=store_table(path))
 
     # Patched where Store looks it up. ``nontainer.store`` names the
     # store() sugar, which shadows the package, so the module is reached
@@ -101,6 +101,30 @@ if os.environ.get("NONTAINER_TEST_KV") == "postgres":
 def store_postgres_dsn():
     """Connection settings for subprocesses that do not load this conftest."""
     return _postgres_dsn
+
+
+@pytest.fixture
+def store_child(tmp_path, store_postgres_dsn):
+    """Run a fresh interpreter on this worker's store, without reinitializing pytest."""
+    env = os.environ.copy()
+    tests = str(Path(__file__).parent)
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, [tests, env.get("PYTHONPATH")]))
+    if store_postgres_dsn:
+        env["NONTAINER_CHILD_DSN"] = store_postgres_dsn
+    else:
+        env.pop("NONTAINER_CHILD_DSN", None)
+
+    def run(code, *args, check=True):
+        return subprocess.run(
+            [sys.executable, "-c", code, str(tmp_path), *args],
+            env=env,
+            check=check,
+            text=True,
+            stdout=subprocess.PIPE,
+            timeout=30,
+        )
+
+    return run
 
 
 def pytest_configure(config):

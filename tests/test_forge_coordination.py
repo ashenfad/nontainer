@@ -1,8 +1,6 @@
 """Interleave independent hosts at the actual persistence boundaries."""
 
 import json
-import subprocess
-import sys
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from threading import Barrier
@@ -14,26 +12,24 @@ from nontainer import Store
 from nontainer.recipes import Forge, proposals
 
 
-def peer(path, command):
+def peer(store_child, command):
     code = """
 import sys
-from nontainer import Store
+from store_process import child_store
 from nontainer.recipes import Forge
-with Store(sys.argv[1]) as store, store.open("audit", create=False) as ws:
+with child_store(sys.argv[1]) as store, store.open("audit", create=False) as ws:
     Forge(store, sessions=["audit","calendar"]).register(ws)
     result=ws.terminal("ws-gh "+sys.argv[2]+" --json")
     assert not result.exit_code, result
     print(result.stdout)
 """
-    return json.loads(
-        subprocess.check_output(
-            [sys.executable, "-c", code, str(path), command], timeout=30
-        )
-    )
+    return json.loads(store_child(code, command).stdout)
 
 
 @pytest.mark.parametrize("after", [False, True])
-def test_list_from_another_process_during_merge(tmp_path, monkeypatch, after):
+def test_list_from_another_process_during_merge(
+    tmp_path, store_child, monkeypatch, after
+):
     with project(tmp_path) as (owner, author, jobs):
         gh(author, CREATE)
         jobs.calls.sweep(idle=0, min_age=0)
@@ -43,7 +39,7 @@ def test_list_from_another_process_during_merge(tmp_path, monkeypatch, after):
         def pause(ws, review):
             if after:
                 commit = accept(ws, review)
-            rows = peer(tmp_path, "pr list -R calendar --state all")
+            rows = peer(store_child, "pr list -R calendar --state all")
             assert rows[0]["state"] == "merged"
             return commit if after else accept(ws, review)
 
@@ -57,7 +53,7 @@ def test_list_from_another_process_during_merge(tmp_path, monkeypatch, after):
         assert not proposals.pending(owner.store, "calendar")
 
 
-def test_prepared_is_a_durable_decision(tmp_path, monkeypatch):
+def test_prepared_is_a_durable_decision(tmp_path, store_child, monkeypatch):
     with project(tmp_path) as (owner, author, _):
         gh(author, CREATE)
         gh(owner, "pr diff 1")
@@ -65,7 +61,7 @@ def test_prepared_is_a_durable_decision(tmp_path, monkeypatch):
             interrupt(patch, owner, "land", False)
             assert owner.terminal("ws-gh pr merge 1").exit_code
         assert owner.files.read("slots.py") == b"original"
-    row = peer(tmp_path, "pr view 1 -R calendar")
+    row = peer(store_child, "pr view 1 -R calendar")
     assert row["state"] == "merged"
     with Store(tmp_path) as store, store.open("calendar") as owner:
         assert owner.head == row["commit"]
@@ -189,7 +185,7 @@ def test_concurrent_issues(tmp_path):
         assert len(owner.inbox().pending()) == 20
 
 
-def test_close_wins_before_prepare(tmp_path, monkeypatch):
+def test_close_wins_before_prepare(tmp_path, store_child, monkeypatch):
     """A decision calculated from an open record must CAS against that record."""
     with project(tmp_path) as (owner, author, _):
         gh(author, CREATE)
@@ -202,7 +198,7 @@ def test_close_wins_before_prepare(tmp_path, monkeypatch):
                 and info
                 and info.get("action") == "prepare-merge"
             ):
-                assert peer(tmp_path, "pr close 1 -R calendar")["state"] == "closed"
+                assert peer(store_child, "pr close 1 -R calendar")["state"] == "closed"
             return commit(ws, info, **kwargs)
 
         monkeypatch.setattr(type(owner), "commit", pause)

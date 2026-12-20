@@ -155,25 +155,20 @@ def test_duplicate_arrives_between_pin_and_publication(tmp_path, monkeypatch, ot
         assert len(Forge(owner.store, sessions=PEOPLE).records("calendar")) == 1
 
 
-def test_process_exits_after_commit_before_delivery(tmp_path):
-    import subprocess
-    import sys
-
+def test_process_exits_after_commit_before_delivery(tmp_path, store_child):
     with Store(tmp_path) as store, store.open("audit"), store.open("calendar"):
         pass
     code = """
 import os, sys
-from nontainer import Store
+from store_process import child_store
 from nontainer.recipes import Forge
-with Store(sys.argv[1]) as store, store.open("audit") as ws:
+with child_store(sys.argv[1]) as store, store.open("audit") as ws:
     forge = Forge(store, sessions=["audit", "calendar"])
     forge.register(ws)
     forge._send = lambda repo: os._exit(72)
     ws.terminal("ws-gh " + sys.argv[2])
 """
-    child = subprocess.run(
-        [sys.executable, "-c", code, str(tmp_path), ISSUE + ID], timeout=30, check=False
-    )
+    child = store_child(code, ISSUE + ID, check=False)
     assert child.returncode == 72
     with Store(tmp_path) as store, store.open("audit") as author:
         forge = Forge(store, sessions=PEOPLE)
