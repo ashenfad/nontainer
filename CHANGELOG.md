@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
+
+### Added
+
+- The default kvgit store and provider read both plain pickles and values
+  written with kvgit's `AppendBytesCodec`, including historical snapshots.
+  Writes remain plain pickle. Existing stores need no migration. Both
+  base and Postgres installs require kvgit 0.5.7, which fixes large
+  chunk lookups.
+
 ### Changed
 
 - The conformance codec reuses resolved type hints across records, speeding

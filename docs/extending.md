@@ -328,6 +328,13 @@ with it False, `commit` / `checkout` / `history` / `fork` all raise
 
 ### The bundled providers
 
+The default `Store` and `KvgitProvider.open` read both ordinary pickles
+and values chunked with kvgit's `AppendBytesCodec`. They continue to write
+ordinary pickles. Upgrade all readers, including workers and tools that
+open historical snapshots, before enabling chunked writes in a custom
+repository. Older readers cannot load chunked values. When you supply
+your own repository or a different codec, you control its decoder.
+
 ```python
 KvgitProvider.open(path=None, *, session, codecs=None)  # None → memory store
 KvgitProvider(repo, worktree, *, session)                # bring your own kvgit Repo

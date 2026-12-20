@@ -585,19 +585,18 @@ class KvgitProvider:
             codecs: Optional kvgit codec (e.g. ``"scientific"`` for
                 numpy/pandas chunk dedup); pickle when omitted.
         """
-        from kvgit import Repo
         from kvgit.kv.memory import Memory
+
+        from ..store.layout import _workspace_repo, open_disk
 
         _validate_branch(session)
         if path is None:
             backend: Any = Memory()
         else:
-            from ..store.layout import open_disk
-
             p = Path(path).expanduser()
             p.mkdir(parents=True, exist_ok=True)
             backend = open_disk(p)
-        repo = Repo(backend, codec=codecs or "pickle")
+        repo = _workspace_repo(backend, codecs=codecs)
         try:
             worktree = repo.worktree(session, create=True)
         except BaseException:
@@ -650,9 +649,7 @@ class KvgitProvider:
         beside concurrent writers; it only decides how long abandoned
         work lingers.
         """
-        from kvgit import Repo
-
-        from ..store.layout import open_disk
+        from ..store.layout import _workspace_repo, open_disk
 
         requested = set(sessions)  # once: ``sessions`` may be one-shot
         if not requested:
@@ -660,7 +657,7 @@ class KvgitProvider:
         p = Path(path).expanduser()
         if not p.is_dir():
             return  # never-materialized (or non-kvgit) store: nothing here
-        repo = Repo(open_disk(p))
+        repo = _workspace_repo(open_disk(p))
         try:
             cls.delete_in(repo, requested, min_age=min_age)
         finally:
