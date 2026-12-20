@@ -29,7 +29,7 @@ from ..calltable import CallTable
 from ..wsenv import EnvironmentCheck
 from ..wsverb import FerrySpec, tag
 from . import preview, proposals
-from ._forge_ledgers import INTENT, OUTBOX, REVIEWS, Ledgers, project_key
+from ._forge_ledgers import INTENT, OUTBOX, REVIEWS, Ledgers, Records
 
 _LOG = logging.getLogger(__name__)
 
@@ -233,7 +233,7 @@ class _Submission:
             raise ValueError(
                 "This --request-id was used for a different request. Use a new ID."
             )
-        return records[number - 1]
+        return records.read(number)
 
     def stage(self, journal, row):
         journal.cache[self.key] = (self.signature, row["number"])
@@ -456,8 +456,7 @@ class Forge:
         for _ in range(32):
             try:
                 with self.store.open(name, root="/", autocommit=False) as journal:
-                    if not self._ledgers.claimed(journal, repo):
-                        self._ledgers.seed(journal, repo)
+                    if self._ledgers.initialize(journal, repo):
                         _commit(journal, {"tool": "ws-gh", "action": "initialize"})
                     self._reconcile(journal, repo, self._visible())
                     return op(journal)
@@ -607,7 +606,7 @@ class Forge:
 
     def _execute(self, journal, ws, calls, merge, req, visible):
         actor = ws.session
-        records = journal.cache.get(project_key(req.repo), [])
+        records = Records(journal)
         if req.action == "list":
             return _listing(req, records)
         submission = _Submission.for_request(req, ws)
@@ -623,11 +622,12 @@ class Forge:
                     req.repo,
                     lambda latest: self._publish(latest, row, item, submission),
                 )
-            records.append(row)
         else:
-            if req.number > len(records) or records[req.number - 1]["kind"] != req.kind:
+            if req.number > len(records):
                 raise ValueError("No such issue or PR")
-            row = records[req.number - 1]
+            row = records.read(req.number)
+            if row["kind"] != req.kind:
+                raise ValueError("No such issue or PR")
             if req.action == "view":
                 return row
             if row["state"] != "open":
@@ -667,7 +667,7 @@ class Forge:
         return row
 
     def _save(self, journal, records, row, actor, action, visible):
-        journal.cache[project_key(row["repo"])] = records
+        records.save(row, action)
         if self.notify:
             verb = {
                 "create": "opened",
@@ -727,8 +727,8 @@ class Forge:
             return
         if intent["repo"] != repo:
             raise ValueError("Forge decision belongs to a different project")
-        records = journal.cache[project_key(repo)]
-        row = records[intent["number"] - 1]
+        records = Records(journal)
+        row = records.read(intent["number"])
         item = _proposal(row)
         if (
             row["state"] != "open"
@@ -835,8 +835,8 @@ class Forge:
         item = proposals.proposal(tag)
         if item.base.session != repo:
             raise ValueError("Proposal changed projects during recovery")
-        records = journal.cache.get(project_key(item.base.session), [])
-        if any(r.get("tag") == name and r["state"] == "open" for r in records):
+        records = Records(journal)
+        if records.is_open("tag", name):
             return
         # Publication and withdrawal compete on the ledger before deletion.
         # A stale creator cannot publish after the tag has been withdrawn.
@@ -846,19 +846,13 @@ class Forge:
         self._release(journal, row)
 
     def _publish(self, journal, row, item, submission):
-        records = journal.cache.get(project_key(row["repo"]), [])
+        records = Records(journal)
         visible = self._visible()
         permitted = {row["repo"], row["author"]} <= visible
         # Another worker may have won while we created our private pin.
         # Retire only this attempt's tag, including on mismatched ID reuse.
         repeated = submission is not None and submission.key in journal.cache
-        if (
-            not permitted
-            or repeated
-            or any(
-                r.get("head") == row["head"] and r["state"] == "open" for r in records
-            )
-        ):
+        if not permitted or repeated or records.is_open("head", row["head"]):
             if self.store.tags.info(item.name) is not None:
                 journal.cache[INTENT + row["repo"]] = {"release": row}
                 _commit(journal, {"tool": "ws-gh", "action": "withdraw-pin"})
@@ -872,7 +866,6 @@ class Forge:
             raise ValueError("Proposal preparation was cancelled. Retry creation.")
         proposals.require_open(self.store, item)
         row["number"] = len(records) + 1
-        records.append(row)
         if submission:
             submission.stage(journal, row)
         self._save(journal, records, row, row["author"], "create", visible)
@@ -952,7 +945,7 @@ class Forge:
             base, tip = table.delegate_refs(
                 req.options.get("--head", ""), parent=actor, source=req.repo
             )
-            if any(r.get("head") == str(tip) and r["state"] == "open" for r in records):
+            if records.is_open("head", str(tip)):
                 raise ValueError("An open proposal already covers this revision")
 
             def prepare_pin(item):

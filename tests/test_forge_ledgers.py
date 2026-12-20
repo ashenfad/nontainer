@@ -130,7 +130,7 @@ def test_check_receipt_survives_import_from_shared_ledger(tmp_path):
             store.open(".forge.calendar", root="/") as project_log,
             store.open(".forge") as old,
         ):
-            old.cache["calendar"] = project_log.cache["calendar"]
+            old.cache["calendar"] = [project_log.cache[":record:1"]]
             old.cache[":reviews"] = {**project_log.cache[":reviews"], "foreign": {}}
             old.commit()
         store.delete(".forge.calendar")
@@ -219,3 +219,62 @@ def test_interrupted_seed_never_tears_legacy_import(tmp_path, monkeypatch):
         assert forge.records("calendar")[0]["title"] == "Original"
         assert gh(owner, "issue create -t Second")["number"] == 2
         assert [r["title"] for r in forge.records("calendar")] == ["Original", "Second"]
+
+
+def test_numbered_operations_leave_unrelated_records_alone(tmp_path, monkeypatch):
+    from nontainer.cache import Cache
+
+    with project(tmp_path) as (owner, author, _):
+        forge = Forge(owner.store, sessions=PEOPLE)
+        gh(author, "issue create -R calendar -t First")
+
+        def trace(method):
+            def wrapped(cache, key, *args):
+                assert key != ":record:1", "accessed unrelated issue"
+                return method(cache, key, *args)
+
+            return wrapped
+
+        with monkeypatch.context() as patch:
+            patch.setattr(Cache, "__getitem__", trace(Cache.__getitem__))
+            patch.setattr(Cache, "__setitem__", trace(Cache.__setitem__))
+            assert gh(author, CREATE)["number"] == 2
+            comment = "pr comment 2 -R calendar -b Hello --request-id once"
+            assert gh(author, comment) == gh(author, comment)
+            assert len(gh(owner, "pr view 2")["comments"]) == 1
+            forge.recover()
+            gh(owner, "pr close 2")
+            assert gh(author, "issue create -R calendar -t Third")["number"] == 3
+        assert [r["number"] for r in forge.records("calendar")] == [1, 2, 3]
+        assert [r["number"] for r in gh(owner, "issue list")] == [1, 3]
+
+
+def test_project_list_upgrade_preserves_receipts_and_open_proposals(tmp_path):
+    with project(tmp_path) as (owner, author, _):
+        forge = Forge(owner.store, sessions=PEOPLE)
+        create = CREATE + " --request-id original"
+        original = gh(author, create)
+        name = forge.ledger_for("calendar")
+        # Reproduce the previous per-owner journal with its request receipt.
+        with owner.store.open(name, root="/") as ledger:
+            ledger.cache[":forge"] = (1, ".forge", "calendar")
+            ledger.cache["calendar"] = [ledger.cache.pop(":record:1")]
+            del ledger.cache[":count"]
+            for key in list(ledger.cache):
+                if key.startswith(":open:"):
+                    del ledger.cache[key]
+            ledger.commit()
+            head = ledger.head
+        assert forge.records("calendar") == [original]
+        assert owner.store.provider.heads()[name] == head
+        assert gh(author, create) == original
+        forge.recover()
+        assert "already covers" in author.terminal("ws-gh " + CREATE).stderr
+        gh(owner, "pr close 1")
+        assert gh(author, CREATE)["number"] == 2
+        gh(owner, "pr comment 1 -b Thanks")
+        assert "already covers" in author.terminal("ws-gh " + CREATE).stderr
+        assert gh(author, create)["state"] == "closed"
+        with owner.store.open(name, root="/") as ledger:
+            assert "calendar" not in ledger.cache
+            assert ledger.cache[":count"] == 2

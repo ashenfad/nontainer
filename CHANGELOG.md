@@ -72,6 +72,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Retry `ws-gh issue` and `ws-gh pr` creation and comments with an
   optional `--request-id`. Each accepted ID stays with its project.
+  Forge stores issues and PRs individually so a change only rewrites
+  the affected discussion.
 - Coordinate multiple trusted kvgit workers through independent project
   journals. Inspect records with `Forge.records(owner)` and locate a
   journal with `Forge.ledger_for(owner)`. Recovery can complete an
