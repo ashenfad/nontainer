@@ -12,6 +12,7 @@ That is all forking, deleting and lineage need.
 The plane (``planes.CONVERSATION_PREFIX``)::
 
     __conversation__/index        core's Index, as a dict
+    __conversation__/pages/<n>    complete pages of run IDs (format 2 only)
     __conversation__/record       the harness's own session record (opaque)
     __conversation__/runs/<id>    one run each, in the harness's format
 
@@ -25,21 +26,27 @@ so older commits keep the legacy plane, and a checkout or fork of one
 brings it back into a live head; it is read the same way and migrates on
 its next write.
 
-Every function here takes the mapping the keys live in: a workspace's
-``provider.kv``, a frozen snapshot, or a forked provider's ``kv``.
-Writes are staged; committing is the caller's.
+By default the index is one flat value. The opt-in paged layout
+keeps the latest IDs in that key and earlier groups of 128 in page
+keys. Both layouts expose the same Index. Upgrade all readers before
+calling stage_paging. Older versions cannot read paged snapshots.
+
+The mapping is a workspace's ``provider.kv``, a frozen snapshot, or a
+forked provider's ``kv``. Writes are staged. The caller commits.
 """
 
 from __future__ import annotations
 
 import copy
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
+from .errors import NotSupportedError
 from .planes import (
     COMPACTION_PREFIX,
     CONVERSATION_INDEX_KEY,
+    CONVERSATION_PAGE_PREFIX,
     CONVERSATION_PREFIX,
     CONVERSATION_RECORD_KEY,
     CONVERSATION_RUN_PREFIX,
@@ -53,6 +60,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "FORMAT",
+    "PAGED_FORMAT",
     "Index",
     "clear",
     "index_at",
@@ -61,13 +69,18 @@ __all__ = [
     "read_record",
     "read_runs",
     "rebind",
+    "stage_paging",
     "wipe",
     "write",
 ]
 
 FORMAT = 1
-"""The index's own format. Bumped only if the index's shape changes."""
+"""The default flat layout, also used by Index.to_dict()."""
 
+PAGED_FORMAT = 2
+"""The opt-in layout with a short tail and complete pages stored separately."""
+
+_PAGE_SIZE = 128
 _LEGACY_HARNESS = "agno"
 
 
@@ -91,10 +104,15 @@ class Index:
     legacy: bool = field(default=False, compare=False)
     """Read from the legacy ``__agno__/`` plane; not stored."""
 
+    partial: bool = False
+    """A limited read omitted prior IDs. A partial index cannot be written."""
+
     def __post_init__(self) -> None:
         object.__setattr__(self, "runs", tuple(str(r) for r in self.runs))
 
     def to_dict(self) -> dict[str, Any]:
+        if self.partial:
+            raise ValueError("cannot write a partial conversation index")
         return {
             "format": FORMAT,
             "harness": self.harness,
@@ -105,6 +123,8 @@ class Index:
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Index:
+        if data.get("format", FORMAT) != FORMAT:
+            raise ValueError("expected a flat conversation index")
         return cls(
             harness=str(data.get("harness") or ""),
             session=data.get("session"),
@@ -140,16 +160,73 @@ def _from_legacy(record: Mapping[str, Any]) -> Index:
     )
 
 
-def read_index(kv: Any) -> Index | None:
-    """The conversation's index, or ``None`` where no conversation is
-    stored. A head without an index is read from the legacy plane."""
-    data = kv.get(CONVERSATION_INDEX_KEY)
+def _page(number: int) -> str:
+    return CONVERSATION_PAGE_PREFIX + str(number)
+
+
+def _ids(ids: Any, length: int) -> list[str]:
+    if (
+        not isinstance(ids, list)
+        or len(ids) != length
+        or not all(isinstance(r, str) for r in ids)
+    ):
+        raise ValueError("missing or invalid conversation page")
+    return ids
+
+
+def _pages(data: Mapping[str, Any]) -> int:
+    count = data.get("runs")
+    if type(count) is not int or count < 0:
+        raise ValueError("invalid conversation run count")
+    pages, rest = divmod(count, _PAGE_SIZE)
+    _ids(data.get("tail"), rest)
+    if not isinstance(data.get("complete"), bool):
+        raise ValueError("invalid conversation completeness flag")
+    return pages
+
+
+def _index(
+    data: Mapping[str, Any],
+    batch: Callable[[list[str]], dict[str, Any]],
+    limit: int | None = None,
+) -> Index:
+    if data.get("format") == PAGED_FORMAT:
+        pages = _pages(data)
+        count = data["runs"]
+        start = max(0, count - limit) if limit is not None else 0
+        keys = [_page(i) for i in range(start // _PAGE_SIZE, pages)]
+        found = batch(keys) if keys else {}
+        ids = [rid for k in keys for rid in _ids(found.get(k), _PAGE_SIZE)]
+        ids.extend(data["tail"])
+        return Index(
+            harness=data["harness"],
+            session=data["session"],
+            forked_from=data.get("forked_from"),
+            runs=tuple(ids[start % _PAGE_SIZE :]),
+            partial=bool(start),
+        )
+    return Index.from_dict(data)
+
+
+def _read(kv: Any, data: Any, limit: int | None = None) -> Index | None:
     if isinstance(data, Mapping):
-        return Index.from_dict(data)
+        return _index(data, lambda keys: _get_many(kv, keys), limit)
     legacy = kv.get(LEGACY_SESSION_KEY)
-    if isinstance(legacy, Mapping):
-        return _from_legacy(legacy)
-    return None
+    return _from_legacy(legacy) if isinstance(legacy, Mapping) else None
+
+
+def read_index(kv: Any, *, limit: int | None = None) -> Index | None:
+    """Return the stored index, including legacy conversations.
+
+    A positive limit requests the most recent IDs. Paged heads fetch
+    only overlapping pages. The result counts IDs even without bodies.
+    """
+    if limit is not None and limit <= 0:
+        raise ValueError("limit must be positive")
+    index = _read(kv, kv.get(CONVERSATION_INDEX_KEY), limit)
+    if index is not None and limit is not None and len(index.runs) > limit:
+        return replace(index, runs=index.runs[-limit:], partial=True)
+    return index
 
 
 def index_of(ws: Workspace) -> Index | None:
@@ -162,7 +239,14 @@ def index_at(provider: Any, commit: str) -> Index | None:
     conversation as it stood there, whichever plane it was on."""
     data = provider.key_at(commit, CONVERSATION_INDEX_KEY)
     if isinstance(data, Mapping):
-        return Index.from_dict(data)
+
+        def batch(keys: list[str]) -> dict[str, Any]:
+            get_many = getattr(provider, "keys_at", None)
+            if get_many is not None:
+                return get_many(commit, keys)
+            return {k: provider.key_at(commit, k) for k in keys}
+
+        return _index(data, batch)
     legacy = provider.key_at(commit, LEGACY_SESSION_KEY)
     if isinstance(legacy, Mapping):
         return _from_legacy(legacy)
@@ -224,9 +308,14 @@ def write(
     record: Any = _KEEP,
     runs: Mapping[str, Any] | None = None,
     drop: Iterable[str] = (),
+    paged: bool | None = None,
 ) -> None:
     """Store ``index``, with ``record`` when given (``None`` removes it),
     the ``runs`` by id, and without the runs named in ``drop``. Staged.
+
+    Pass paged=True to migrate to sealed ID pages, or False to flatten
+    them. By default preserve this head's layout, using flat for a new
+    conversation. Switching changes only this head and its descendants.
 
     On a head still on the legacy plane, this is the migration: every
     run the new index keeps that the write does not supply is carried
@@ -237,6 +326,8 @@ def write(
     written are put back as they were before it raises, so no run body
     is left staged that the index does not name.
     """
+    if paged is not None and not isinstance(paged, bool):
+        raise TypeError("paged must be a bool or None")
     runs = dict(runs or {})
     dropped = {str(r) for r in drop}
     # Every change, in the order it is made: a key to its new value,
@@ -258,11 +349,145 @@ def write(
         plan[CONVERSATION_RUN_PREFIX + rid] = _DELETE
     for rid, body in runs.items():
         plan[CONVERSATION_RUN_PREFIX + str(rid)] = body
-    if record is None:
-        plan[CONVERSATION_RECORD_KEY] = _DELETE
-    elif record is not _KEEP:
-        plan[CONVERSATION_RECORD_KEY] = record
-    plan[CONVERSATION_INDEX_KEY] = index.to_dict()
+    _plan_record(plan, record)
+    _plan_index(kv, plan, index, paged)
+    _apply(kv, plan)
+
+
+def _plan_record(plan: dict[str, Any], record: Any) -> None:
+    if record is not _KEEP:
+        plan[CONVERSATION_RECORD_KEY] = record if record is not None else _DELETE
+
+
+def _plan_index(
+    kv: Any, plan: dict[str, Any], index: Index, paged: bool | None
+) -> None:
+    """Put the changed pages and header in the same plan as the bodies."""
+    data = index.to_dict()
+    old = kv.get(CONVERSATION_INDEX_KEY)
+    layout = old.get("format", FORMAT) if isinstance(old, Mapping) else FORMAT
+    if layout not in (FORMAT, PAGED_FORMAT):
+        raise ValueError("unknown conversation index format")
+    prior = _pages(old) if layout == PAGED_FORMAT else 0
+    if paged is None:
+        paged = layout == PAGED_FORMAT
+    pages = 0
+    if paged:
+        ids = data["runs"]
+        pages = len(ids) // _PAGE_SIZE
+        keys = [_page(i) for i in range(pages)]
+        before = _get_many(kv, keys[:prior])
+        for i, key in enumerate(keys):
+            page = ids[i * _PAGE_SIZE : (i + 1) * _PAGE_SIZE]
+            if before.get(key) != page:
+                plan[key] = page
+        # Complete means a missing body key proves an ID is new. An
+        # index may legitimately name a run with no stored body.
+        complete = all(
+            plan[k] is not _DELETE if k in plan else k in kv
+            for k in (CONVERSATION_RUN_PREFIX + rid for rid in ids)
+        )
+        data.update(
+            format=PAGED_FORMAT,
+            runs=len(ids),
+            tail=ids[pages * _PAGE_SIZE :],
+            complete=complete,
+        )
+    for i in range(pages, prior):
+        plan[_page(i)] = _DELETE
+    plan[CONVERSATION_INDEX_KEY] = data
+
+
+def stage_paging(
+    ws: Workspace, enabled: bool = True, *, harness: str | None = None
+) -> bool:
+    """Stage a layout switch on this workspace. Commit or discard as usual.
+
+    Supply the harness to start a new paged conversation. Existing
+    conversations keep their harness. Returns whether a change was staged.
+    Older clients cannot read paged heads or historical paged commits.
+    """
+    if not isinstance(enabled, bool):
+        raise TypeError("enabled must be a bool")
+    with ws.lock:
+        if ws.frozen or not ws.caps.staging:
+            raise NotSupportedError("paging needs a writable, staging workspace")
+        kv = ws.provider.kv
+        current = kv.get(CONVERSATION_INDEX_KEY)
+        index = _read(kv, current)
+        if index is None:
+            if not enabled:
+                return False
+            if not harness:
+                raise ValueError("a new conversation needs harness=")
+            index = Index(harness=harness, session=ws.session)
+        if harness is not None and harness != index.harness:
+            raise ValueError(f"conversation belongs to {index.harness!r}")
+        if enabled == (
+            isinstance(current, Mapping) and current.get("format") == PAGED_FORMAT
+        ):
+            return False
+        write(kv, index, paged=enabled)
+        return True
+
+
+def _for_upsert(kv: Any, incoming: Sequence[str]) -> Index | None:
+    """Read enough IDs to validate a tail and at most one new run.
+
+    When every indexed ID has a body, a missing key proves an ID is
+    new. A known key outside the tail might be an older checkpoint or
+    an unindexed body. Use the full index for that and sparse layouts.
+    """
+    data = kv.get(CONVERSATION_INDEX_KEY)
+    if (
+        isinstance(data, Mapping)
+        and data.get("format") == PAGED_FORMAT
+        and data.get("complete") is True
+    ):
+        recent = _index(data, lambda keys: _get_many(kv, keys), max(1, len(incoming)))
+        if (
+            not incoming
+            or incoming[-1] in recent.runs
+            or CONVERSATION_RUN_PREFIX + incoming[-1] not in kv
+        ):
+            return recent
+    return _read(kv, data)
+
+
+def _write_upsert(
+    kv: Any,
+    previous: Index | None,
+    index: Index,
+    *,
+    record: Any = _KEEP,
+    runs: Mapping[str, Any] | None = None,
+) -> None:
+    """Stage a validated suffix update without replacing earlier IDs."""
+    if previous is None or not previous.partial:
+        write(kv, index, record=record, runs=runs)
+        return
+    data = kv[CONVERSATION_INDEX_KEY]
+    pages = _pages(data)
+    count = len(previous.runs)
+    if index.runs[:count] != previous.runs or len(index.runs) > count + 1:
+        raise ValueError(
+            "expected an unchanged conversation suffix and at most one new run"
+        )
+    plan = {CONVERSATION_RUN_PREFIX + rid: body for rid, body in (runs or {}).items()}
+    _plan_record(plan, record)
+    header = dict(data, session=index.session, forked_from=index.forked_from)
+    if len(index.runs) > count:
+        rid = index.runs[-1]
+        tail = [*data["tail"], rid]
+        if len(tail) == _PAGE_SIZE:
+            plan[_page(pages)] = tail
+            tail = []
+        header.update(
+            runs=data["runs"] + 1,
+            tail=tail,
+            complete=CONVERSATION_RUN_PREFIX + rid in plan,
+        )
+    plan[CONVERSATION_INDEX_KEY] = header
     _apply(kv, plan)
 
 
@@ -314,10 +539,14 @@ def rebind(kv: Any, child: str, *, parent: str) -> bool:
     ``parent`` when it names none. The harness's record is untouched:
     the index is what says whose conversation it is.
     """
-    index = read_index(kv)
+    # Only the header changes on a paged fork. The partial path keeps
+    # all sealed IDs and the tail in place.
+    index = _read(kv, kv.get(CONVERSATION_INDEX_KEY), limit=0)
     if index is None or index.session == child:
         return False
-    write(kv, replace(index, session=child, forked_from=index.session or parent))
+    _write_upsert(
+        kv, index, replace(index, session=child, forked_from=index.session or parent)
+    )
     return True
 
 
@@ -332,10 +561,12 @@ def reclaim(kv: Any, session: str, *, lineage: str | None = None) -> bool:
     one records being forked from, or else the session the restored
     index names.
     """
-    index = read_index(kv)
+    index = _read(kv, kv.get(CONVERSATION_INDEX_KEY), limit=0)
     if index is None or index.session in (None, session):
         return False
-    write(kv, replace(index, session=session, forked_from=lineage or index.session))
+    _write_upsert(
+        kv, index, replace(index, session=session, forked_from=lineage or index.session)
+    )
     return True
 
 

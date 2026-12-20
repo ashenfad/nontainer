@@ -687,7 +687,11 @@ class Turn:
         if self._run_id is None:
             raise ValueError("storing a run needs its id: bind it first")
         kv = self._ws.provider.kv
-        index = conversation.read_index(kv)
+        kwargs: dict[str, Any] = {}
+        if record is not _KEEP:
+            kwargs["record"] = record
+        previous = conversation._for_upsert(kv, [self._run_id])
+        index = previous
         harness = self.harness or (index.harness if index is not None else None)
         if harness is None:
             raise ValueError("storing a run needs the harness's name: harness=")
@@ -702,11 +706,9 @@ class Turn:
         if self._run_id not in runs:
             runs = (*runs, self._run_id)
         index = replace(index, harness=harness, session=self._ws.session, runs=runs)
-        kwargs: dict[str, Any] = {}
-        if record is not _KEEP:
-            kwargs["record"] = record
-        conversation.write(
+        conversation._write_upsert(
             kv,
+            previous,
             index,
             runs={self._run_id: body} if body is not None else None,
             **kwargs,

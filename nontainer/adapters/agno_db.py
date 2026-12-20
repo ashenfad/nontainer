@@ -16,6 +16,7 @@ Layout: the harness-neutral conversation plane (see
 
     __conversation__/index         core's index: harness "agno", the
                                    session, run ids in order, lineage
+    __conversation__/pages/<n>     ordered groups of IDs when paged
     __conversation__/record        agno's session dict minus its runs
     __conversation__/runs/<id>     one run dict each
 
@@ -111,11 +112,11 @@ def _agno_record(index: Index, record: Any) -> dict[str, Any]:
     return data
 
 
-def _read_agno(kv: Any) -> dict[str, Any] | None:
+def _read_agno(kv: Any, *, limit: int | None = None) -> dict[str, Any] | None:
     """The stored session, as :func:`_agno_record` assembles it, or
     ``None`` where none is stored. A conversation another harness wrote
     is not agno's to read, and reads as none."""
-    index = conversation.read_index(kv)
+    index = conversation.read_index(kv, limit=limit)
     if index is None or index.harness != HARNESS:
         return None
     return _agno_record(index, conversation.read_record(kv, index))
@@ -145,13 +146,14 @@ def _store(
     *,
     runs: dict[str, Any] | None = None,
     drop: Any = (),
+    previous: Index | None = None,
 ) -> None:
     """Write agno's session dict (with ``run_ids``) to the plane: the
     index from its session, lineage and run ids, the record from the
     rest, and ``runs`` by id. Staged; on a branch still on the legacy
     plane, this is its migration. A conversation another harness wrote
     is refused rather than overwritten."""
-    held = conversation.read_index(kv)
+    held = previous if previous is not None else conversation.read_index(kv)
     if held is not None and held.harness != HARNESS:
         raise NotSupportedError(
             f"This branch holds a conversation written by {held.harness!r}; "
@@ -165,7 +167,12 @@ def _store(
         forked_from=lineage,
     )
     record = {k: v for k, v in data.items() if k != "run_ids"}
-    conversation.write(kv, index, record=record, runs=runs, drop=drop)
+    if previous is not None and previous.partial:
+        if drop:
+            raise ValueError("run deletion requires the full index")
+        conversation._write_upsert(kv, previous, index, record=record, runs=runs)
+    else:
+        conversation.write(kv, index, record=record, runs=runs, drop=drop)
 
 
 def _same(held: Any, run: Any) -> bool:
@@ -529,11 +536,20 @@ class KvgitSessionDb(JsonDb):
 
     # -- keys ----------------------------------------------------------
 
-    def _record(self) -> dict[str, Any] | None:
+    def _record(self, *, limit: int | None = None) -> dict[str, Any] | None:
         """The stored session dict (minus runs, with ``run_ids``), or
         None on a branch that has never held a session. A copy agno may
         rewrite in place, as with the runs."""
-        return _read_agno(_kv(self._ws))
+        return _read_agno(_kv(self._ws), limit=limit)
+
+    def _for_upsert(
+        self, incoming: list[str]
+    ) -> tuple[Index | None, dict[str, Any] | None]:
+        kv = _kv(self._ws)
+        index = conversation._for_upsert(kv, incoming)
+        if index is None or index.harness != HARNESS:
+            return index, None
+        return index, _agno_record(index, conversation.read_record(kv, index))
 
     def _read_runs(self, run_ids: list[str]) -> list[dict[str, Any]]:
         found = conversation.read_runs(_kv(self._ws), run_ids)
@@ -551,14 +567,13 @@ class KvgitSessionDb(JsonDb):
         a bare ``is not None`` check and raise on the empty list."""
         data = {k: v for k, v in record.items() if k != "run_ids"}
         ids = record.get("run_ids") or []
-        if runs_limit is not None and 0 < runs_limit < len(ids):
-            runs = self._read_runs(ids[-runs_limit:])
-            # A named run can have no stored body. Count only present
-            # runs toward the limit, as a full read followed by a slice does.
-            if len(runs) < runs_limit:
-                runs = self._read_runs(ids[:-runs_limit]) + runs
-        else:
-            runs = self._read_runs(ids)
+        runs = self._read_runs(ids)
+        # A limited index counts IDs. Agno counts only present bodies,
+        # so fetch the prefix too when the requested tail has gaps.
+        if runs_limit and len(ids) == runs_limit and len(runs) < runs_limit:
+            full = (self._record() or {}).get("run_ids") or []
+            if len(full) > runs_limit:
+                runs = self._read_runs(full[:-runs_limit]) + runs
         data["runs"] = (runs[-runs_limit:] if runs_limit is not None else runs) or None
         return data
 
@@ -601,7 +616,9 @@ class KvgitSessionDb(JsonDb):
         most recent N runs. The branch keeps the full list: a session
         read this way and written back after a turn reconciles against
         the branch's ``run_ids`` in ``upsert_session``."""
-        record = self._record()
+        record = self._record(
+            limit=runs_limit if runs_limit and runs_limit > 0 else None
+        )
         if record is None or not self._matches(
             record, session_id=session_id, user_id=user_id, session_type=session_type
         ):
@@ -631,7 +648,7 @@ class KvgitSessionDb(JsonDb):
         yield an empty result; sorting and pagination are moot over one
         row and are accepted but ignored. ``include_runs=False`` answers
         without the runs, which are then not read at all."""
-        record = self._record()
+        record = self._record(limit=None if include_runs else 1)
         matched = record is not None and self._matches(
             record,
             user_id=user_id,
@@ -695,7 +712,7 @@ class KvgitSessionDb(JsonDb):
 
         with self._ws.lock:
             kv = _kv(self._ws)
-            record = self._record()
+            previous, record = self._for_upsert(incoming)
             bound = record.get("session_id") if record else None
             session_id = data.get("session_id")
             if bound is not None and bound != session_id:
@@ -722,8 +739,8 @@ class KvgitSessionDb(JsonDb):
             if kept < 0 or known[kept:] != prior:
                 raise NotSupportedError(
                     "Refusing to write a conversation this branch's history "
-                    f"does not lead to: the branch holds {len(known)} run(s) "
-                    f"and the write carries {len(prior)} prior run(s) that are "
+                    "does not lead to. "
+                    f"The write carries {len(prior)} prior run(s) that are "
                     "not its most recent ones. This is what "
                     "cache_session=True produces after ws.checkout() — agno "
                     "keeps the pre-rewind session in memory and appends to "
@@ -764,7 +781,7 @@ class KvgitSessionDb(JsonDb):
             else:
                 stored["created_at"] = record.get("created_at") or now
                 stored["updated_at"] = now
-            _store(kv, stored, runs=changed)
+            _store(kv, stored, runs=changed, previous=previous)
 
             if written and self._ws.turns.current is None:
                 # The conversation is the framework's own write, and it
@@ -826,10 +843,10 @@ class KvgitSessionDb(JsonDb):
             return
         with self._ws.lock:
             kv = _kv(self._ws)
-            record = self._record()
+            rid = str(run_id)
+            previous, record = self._for_upsert([rid])
             if record is None or record.get("session_id") != session_id:
                 return
-            rid = str(run_id)
             held = conversation.read_runs(kv, [rid]).get(rid)
             run_ids = list(record.get("run_ids") or [])
             if rid not in run_ids:
@@ -841,7 +858,9 @@ class KvgitSessionDb(JsonDb):
                 calls.close()
             changed = {} if held == run_data else {rid: dict(run_data)}
             if changed or run_ids != list(record.get("run_ids") or []):
-                _store(kv, dict(record, run_ids=run_ids), runs=changed)
+                _store(
+                    kv, dict(record, run_ids=run_ids), runs=changed, previous=previous
+                )
 
     # -- runs (agno 3's runs table) ----------------------------------
     #
@@ -1293,7 +1312,7 @@ class KvgitStoreDb(JsonDb):
             # Read at the very commit the row came from, so the page
             # agrees with the filters even if a branch moved since.
             with self._snapshot(ref) as snapshot:
-                record = _read_agno(snapshot) or {}
+                record = _read_agno(snapshot, limit=None if include_runs else 1) or {}
                 data = {k: v for k, v in record.items() if k != "run_ids"}
                 if include_runs:
                     run_ids = record.get("run_ids") or []
@@ -1318,7 +1337,7 @@ class KvgitStoreDb(JsonDb):
             else:
                 try:
                     with self._snapshot(ref) as snapshot:
-                        row = _listing_row(_read_agno(snapshot))
+                        row = _listing_row(_read_agno(snapshot, limit=1))
                 except CommitNotFoundError:
                     continue  # session deleted since heads were sampled
             heads[ref] = row
