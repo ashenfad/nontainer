@@ -133,3 +133,31 @@ def test_enable_then_disable_keeps_old_heads_readable(tmp_path):
             ws.provider.files_at(chunked)["/workspace/log"] == b"early" * 1000 + b"more"
         )
         assert ws.files.read("log") == b"new" * 20000
+
+
+def test_bulk_reads_share_chunk_fetches_with_writes_disabled(tmp_path):
+    class TracedMemory(Memory):
+        def get_many(self, *args):
+            found = super().get_many(*args)
+            chunks = [key for key in found if key.startswith("kvgit:chunk:")]
+            if chunks:
+                reads.append(len(chunks))
+            return found
+
+    reads = []
+    backend = TracedMemory()
+    files = {f"/workspace/log{i}": bytes([i]) * 32768 for i in range(12)}
+    with Store(tmp_path, kv=backend, chunk_files_at=32768) as store:
+        with store.open("main") as ws:
+            for path, value in files.items():
+                ws.files.write(path, value)
+            head = ws.commit()
+
+    with Store(tmp_path, kv=backend) as store, store.open("main") as ws:
+        reads.clear()
+        assert ws.provider.fs.read_many(files) == files
+        assert reads == [len(files)]
+        reads.clear()
+        historical = ws.provider.files_at(head)
+        assert historical.get_many(files) == files
+        assert reads == [len(files)]

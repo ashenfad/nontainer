@@ -306,10 +306,12 @@ and present chunked files.
 
 The minimum threshold is 1,024 bytes. Only file contents qualify. Cache
 entries, conversation data and metadata keep their normal encoding.
-A cold batch read can require an extra lookup per chunked file. Use a
-higher threshold if most files are read together. Chunking reduces
-retained history for repeated appends, but opening and hashing the file
-still process its full contents.
+kvgit 0.5.8 batches chunk reads across files for both live workspaces
+and snapshots. Earlier compatible readers can issue a separate lookup
+for each chunked file. A 32 KiB threshold is a starting point for growing
+logs. Raising it keeps more small files inline. Chunking reduces retained
+history for repeated appends. MonkeyFS still reads and hashes the entire
+file on append.
 
 ## Where code runs (the `[dud]` extra)
 
