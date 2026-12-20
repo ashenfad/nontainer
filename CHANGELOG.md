@@ -7,12 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## 0.33.0 - 2026-12-20
+
 ### Workspace coordination
 
 - Use `ws.commit(expect_head=...)` to publish a decision only from its
   original revision. A stale writer gets `HeadMoved` and keeps its edits.
   Use `ws.refresh()` to follow another writer on a clean handle. Both
-  operations are available on kvgit and opt-in for custom providers.
+  operations are available on kvgit and opt-in for custom providers (#551).
 
 ### Discovery
 
@@ -23,13 +25,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ws-git` is registered.
 - Use `skill_catalog(limit=...)` on Commons or SharedSkills for a bounded
   index of peer procedures. Commons accepts an optional `authors` filter
-  for suggestions. Existing `SharedSkills.catalog()` calls still work.
+  for suggestions. Existing `SharedSkills.catalog()` calls still work (#541).
 
 ### Workspace recipes
 
 - Compose trusted primer text and access Commons and SharedSkills through
   `nontainer.recipes`. Both views support context managers. Add their
-  mounts with `Profile.with_mounts` to check for overlapping paths.
+  mounts with `Profile.with_mounts` to check for overlapping paths (#542).
 
 ### Service bindings
 
@@ -37,7 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from the same source with `ws-service refresh LOCAL`.
 - With `with_services`, call a Commons listing once using `ws-service call`.
   Calls default to live and support the app's named test environment.
-  Python callers can inspect `services.ServiceError.status` for HTTP failures.
+  Python callers can inspect `services.ServiceError.status` for HTTP failures (#543).
 
 ### Application testing
 
@@ -47,7 +49,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `call` from `host` to probe handlers using current resources. Tool
   descriptions explain how to select named test data for HTTP requests.
 - `ws-curl -o /dev/null` discards the response body and preserves
-  `--write-out` output.
+  `--write-out` output (#544).
 
 ### Disposable commands
 
@@ -55,7 +57,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or an allowed project revision with fresh test resources. Existing
   `ws-env reset` continues to address persistent app test data.
 - Register a terminal command with `in_place=True` when it needs the
-  original workspace even under forked tool calls.
+  original workspace even under forked tool calls (#545).
 
 ### Frozen file descriptions
 
@@ -63,7 +65,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   digests without downloading file bodies. Built-in kvgit snapshots,
   tags and publications use digests recorded by MonkeyFS on write.
   Unsupported filesystems and batches containing older files without
-  digests raise `NotSupportedError` (#539).
+  digests raise `NotSupportedError` (#539, #540, #546).
 - Requires `monkeyfs>=0.4.0` and `sandtrap>=0.10.1`. Upgrade all readers
   before writing new metadata, since older MonkeyFS versions may ignore
   the new rows.
@@ -73,7 +75,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Retry `ws-gh issue` and `ws-gh pr` creation and comments with an
   optional `--request-id`. Each accepted ID stays with its project.
   Forge stores issues and PRs individually so a change only rewrites
-  the affected discussion.
+  the affected discussion (#551).
 - Coordinate multiple trusted kvgit workers through independent project
   journals. Inspect records with `Forge.records(owner)` and locate a
   journal with `Forge.ledger_for(owner)`. Recovery can complete an
@@ -82,13 +84,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sessions for host use. See the [recovery contract](docs/recipes.md#recovery-contract).
 - Enable `ws-gh issue` to report, discuss and close issues across a
   host-selected set of sessions. The optional Forge recipe includes
-  a read-only guide and retryable passive notices.
+  a read-only guide and retryable passive notices (#548).
 - Offer a completed delegate's project changes with `ws-gh pr`. Review
   the pinned diff, check the combined project with `EnvironmentRunner.check`
   and opt in separately to owner probes and merges. Forge reconciles
   interrupted decisions on restart. See the [host recipe](docs/recipes.md).
 - Use `CallTable.delegate_refs` to obtain the exact fork and answer
-  revisions, or `nontainer.recipes.preview` to try changes on a scratch copy.
+  revisions, or `nontainer.recipes.preview` to try changes on a scratch copy (#549).
 
 ## 0.32.0 - 2026-12-19
 
