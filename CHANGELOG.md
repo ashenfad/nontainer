@@ -5,24 +5,29 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 0.34.0 - 2026-12-20
 
 ### Added
 
-- Opt in to chunked workspace file writes with `chunk_files_at` on
-  `Store`, `store()` or `workspace()`. The default still writes plain
-  pickles. Upgrade every reader to 0.33.2 or newer before opting in.
-- Conversations can opt into a paged run ID index. Use
-  `conversation.stage_paging(ws)` to migrate an existing conversation
-  and `conversation.stage_paging(ws, False)` to switch back. New
-  conversations still default to flat indexes. Upgrade all readers
-  before enabling paging, including readers of historical commits.
+- Opt into chunked writes for growing workspace files with
+  `Store("data", chunk_files_at=32 * 1024)`. The threshold is in bytes.
+  `store()` and `workspace()` accept the same option. Writes default to
+  plain pickles. Upgrade every file reader to 0.33.2 or later before
+  enabling chunking. Disabling it leaves chunked history intact (#557).
+- Page a conversation’s run IDs in groups of 128 with
+  `conversation.stage_paging(ws)`, then commit the workspace. Switch
+  back to a flat index with `conversation.stage_paging(ws, False)` and
+  another commit. Flat indexes remain the default. Upgrade all readers
+  and writers to 0.34.0 or later before enabling paging. Historical
+  paged commits still require a compatible reader after rollback (#558).
 
 ### Changed
 
+- Both base and Postgres installs require `kvgit>=0.5.8,<0.6` for batched
+  reads across chunked files in live workspaces and snapshots (#557).
 - Requires `monkeyfs>=0.4.2`. Checking a missing path or creating a file
   on a kvgit worktree now uses a prefix lookup for implicit directories,
-  avoiding repeated full key scans in Python.
+  avoiding repeated full key scans in Python (#559).
 
 ## 0.33.2 - 2026-12-20
 
