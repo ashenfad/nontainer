@@ -18,6 +18,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   conversations still default to flat indexes. Upgrade all readers
   before enabling paging, including readers of historical commits.
 
+### Changed
+
+- Requires `monkeyfs>=0.4.2`. Checking a missing path or creating a file
+  on a kvgit worktree now uses a prefix lookup for implicit directories,
+  avoiding repeated full key scans in Python.
+
 ## 0.33.2 - 2026-12-20
 
 ### Added
