@@ -39,9 +39,9 @@ A recipe graduates when all three hold:
 | Python-only | `ws-curl`, `ws-pytest`, `ws-vitest`, `ws-env`, `ws-app-cron` |
 | Recipe | `ws-commons`, `ws-lib`, `ws-service`, `ws-watch`, `ws-gh` |
 
-The Python-only commands serve app handlers and Python test runs.
-agex-ts apps are static pages with no agent-written backend, so it has
-nothing for them to act on.
+The Python-only commands serve app handlers and their tests. agex-ts
+apps have [no handlers](#decided-app-handlers-stay-python-only), so it
+has nothing for them to act on.
 
 A command both stacks have can still differ. `ws-git ls` and
 `ws-sessions directory` and `send` exist only in nontainer today.
@@ -52,6 +52,50 @@ Every session in a store can read every other through `ws-git` and
 `ws-sessions ask --fork-from`. A peer list says who can be found and
 messaged. It is not an access rule, and no API should suggest that it is.
 Sessions that must not read each other belong in separate stores.
+
+## Decided: app handlers stay Python-only
+
+nontainer apps answer requests with Python handlers in `app/api/`.
+agex-ts apps are static pages, and agex-studio's app bridge covers the
+jobs a handler would do:
+
+| Job | In agex-studio |
+| --- | --- |
+| Saved, shared data | `agex.db`, SQLite synced between a person's devices and their Hub |
+| Compute | Web workers, `agex.task` and `agex.model` |
+| Testing on safe data | `test_app`, on a copy of the database |
+
+Handlers would also take something away. These apps read and write their
+data with the Hub offline, and publish as static files. A route would
+need the Hub running and reachable.
+
+**Share the split instead.** Both stacks should teach agents to keep an
+app's logic and SQL in plain modules, with the database passed in:
+
+```text
+app/index.html
+app/index.js          the page, which passes in agex.db
+app/lib/stories.js    logic and SQL
+```
+
+Agent code imports the same module from `run_ts` and passes in its own
+`db`. In nontainer the same split leaves thin handlers over a module.
+This needs guidance in each app skill and no new API, so it can land
+apart from the build order below.
+
+Two needs remain:
+
+- **Secret keys.** A Hub refuses an app request that names a secret. It
+  could make those requests itself, within the origins `app/agex.json`
+  declares. That is agex-studio work.
+- **Rules a visitor can't bypass,** such as other people posting to an
+  app. That needs an always-on server with accounts. Use nontainer or an
+  outside service.
+
+**What this means for the prototypes.** Services become a recipe, since
+they connect one app's handlers to another's. Browser libraries become a
+recipe too. They could suit agex-ts later, if several apps start to share
+components.
 
 ## Peers
 
@@ -144,15 +188,16 @@ beside an `ABOUT.md`. Existing sessions hold committed files at both.
 
 ### 5. Move the prototypes
 
-Commons, library pins, services, watches and the dependency map move
-under `nontainer.recipes`, beside Forge. The core keeps only a general
-mount policy: import roots, protected paths and refresh.
+Commons, library pins, services, browser libraries, watches and the
+dependency map move under `nontainer.recipes`, beside Forge. The core
+keeps only a general mount policy: import roots, protected paths and
+refresh.
 
 This is more than moving files. `turns.py` delivers watch updates when a
 turn opens, so that needs a general hook. `apps/services.py`,
 `apps/libraries.py`, `apps/dispatch.py` and `apps/jsharness.py` build on
-services and browser libraries. Decide first whether those app features
-are recipes too or become Python-only.
+services and browser libraries. The app layer needs hooks that those
+recipes can plug into.
 
 *Done when* nothing outside `nontainer.recipes` imports a recipe.
 
