@@ -135,7 +135,9 @@ whose own names Commons reserves. For agex-studio that is every top-level
 session in the store. The list is sampled when a turn opens, as Commons
 does now.
 
-**Decide in step 3**
+**Decide in step 3.** Pick one convention for each and teach it to future
+agents. Existing libraries can be changed to fit, so neither needs to
+support older layouts.
 
 - **Where a copy goes.** nontainer uses `vendor/` and serves it through a
   generated import map. An agex-studio app carries only what is under
