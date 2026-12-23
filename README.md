@@ -125,6 +125,7 @@ nontainer composes [kvgit](https://github.com/ashenfad/kvgit), [monkeyfs](https:
 - [Design notes](docs/design.md) -- execution model, commit granularity, tool exposure, and what's still ahead
 - [Browser roadmap](docs/roadmap/browser.md) -- where browser-side serving and compute stand: what shipped, what is next, and the design behind both
 - [Session commons](docs/roadmap/commons.md) -- how sessions could share libraries, test updates and report problems
+- [One core with agex-ts](docs/roadmap/convergence.md) -- which parts both stacks share, which stay Python-only, and which are recipes
 - [Commons services](docs/roadmap/services.md) -- proposed live app reads, explicit bindings and consumer discovery
 - [Curation](docs/roadmap/curation.md) -- agents learning from each other's sessions: traces as files, a wiki, skills that ship code, and a gate with no answer key
 - [Scheduled commands](docs/schedules.md) -- run a shell command later or on a cadence and wake the agent when it needs to act.
