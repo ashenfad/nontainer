@@ -3,13 +3,20 @@
 **Plan. Nothing here is built.** nontainer moved ahead of
 [agex-ts](https://github.com/ashenfad/agex-ts) to prototype how sessions
 work together. This plan shrinks the gap from both sides: `@agex-ts/world`
-gains a small part of that work, and nontainer consolidates the rest.
+gains the parts a real use needs, and nontainer consolidates the rest.
 
-The use case behind it is a newsroom. Reporter sessions collect sources
-each day, and an editor session assigns stories and lays out a paper. It
-runs on agex-studio, which has the browser the reporters need. The
-sessions must find each other, read each other's committed files and
-leave notes. They don't need to install each other's code.
+Two uses on agex-studio drive it:
+
+- **A character library.** One session maintains posable, animated
+  character models. Other sessions build games with them. Today the
+  person pastes the library's session ID into each game session and asks
+  it to look. This use exists now.
+- **A newsroom.** Reporter sessions collect sources each day, and an
+  editor session assigns stories and lays out a paper. This one is still
+  an idea.
+
+The library needs listing and installing. The newsroom needs sessions to
+read each other's files, and perhaps to leave notes.
 
 ## The rule
 
@@ -28,181 +35,246 @@ where the corpus doesn't pin them.
 A recipe graduates when all three hold:
 
 1. A real use needs it. A lab result alone is not enough.
-2. A host can't easily build it from the core.
+2. Without it, each host would build its own version.
 3. Shared corpus cases can pin its behavior.
 
-## Where the commands stand
+## Where things stand
 
-| Kind | Commands |
+| Kind | Parts |
 | --- | --- |
 | Shared core | `ws-git`, `ws-sessions`, `ws-ps`, `ws-at`, `ws-cron`, `ws-wake` |
-| Python-only | `ws-curl`, `ws-pytest`, `ws-vitest`, `ws-env`, `ws-app-cron` |
-| Recipe | `ws-commons`, `ws-lib`, `ws-service`, `ws-watch`, `ws-gh` |
+| Moving to the core | Listing (`ws-commons ls`, `search`, `info`) and installing (`ws-lib install`, `ls`, `outdated`, `update`, `remove`) |
+| Python-only | `ws-curl`, `ws-pytest`, `ws-app-cron`, `ws-vitest`, `ws-env`, app serving, executors and isolation, Postgres |
+| Recipe | `ws-service`, `ws-watch`, `ws-gh`, and the rest of Commons and `ws-lib` |
 
-The Python-only commands serve app handlers and their tests. agex-ts
-apps have [no handlers](#decided-app-handlers-stay-python-only), so it
-has nothing for them to act on.
+Reasons for the Python-only commands:
+
+- `ws-curl`, `ws-pytest` and `ws-app-cron` serve app handlers, which
+  agex-ts apps [don't have](#decided-app-handlers-stay-python-only).
+- `ws-vitest` tests browser modules, which agex-ts apps do have. There,
+  `run_ts` can already import a module and check it. Port the command if
+  agents need more.
+- `ws-env` mostly selects live or test resources for handlers. Its
+  disposable runs could suit agex-ts later, which has scratch sessions.
 
 A command both stacks have can still differ. `ws-git ls` and
 `ws-sessions directory` and `send` exist only in nontainer today.
 
-## Decided: the store is the boundary
+## Decided: the store is the read boundary
 
 Every session in a store can read every other through `ws-git` and
-`ws-sessions ask --fork-from`. A peer list says who can be found and
-messaged. It is not an access rule, and no API should suggest that it is.
-Sessions that must not read each other belong in separate stores.
+`ws-sessions ask --fork-from`. No list of sessions limits that, and no
+API should suggest that it does. A list can still limit what a session
+may *do*: who it can message, or whose service it can call.
+
+Two consequences:
+
+- **Isolate with separate stores.** A newsroom reads untrusted pages, so
+  give it a Hub folder of its own, away from the person's other sessions.
+- **Share within one store.** A library in a browser's own Studio is out
+  of reach for games on a Hub.
 
 ## Decided: app handlers stay Python-only
 
-nontainer apps answer requests with Python handlers in `app/api/`.
-agex-ts apps are static pages, and agex-studio's app bridge covers the
-jobs a handler would do:
+agex-ts apps are static pages.
+[Its design notes](https://github.com/ashenfad/agex-ts/blob/main/docs/design.md#apps-and-services)
+explain why there is no agent-written backend. The Hub doesn't change
+that. The app bridge already gives an app synced SQLite, model calls and
+tests on a copy of its data. Handlers would also need the Hub running,
+while these apps work offline and publish as static files.
 
-| Job | In agex-studio |
-| --- | --- |
-| Saved, shared data | `agex.db`, SQLite synced between a person's devices and their Hub |
-| Compute | Web workers, `agex.task` and `agex.model` |
-| Testing on safe data | `test_app`, on a copy of the database |
+Both stacks should teach the same split instead: logic and SQL in plain
+modules such as `app/lib/stories.js`, with the database passed in. The
+page passes `agex.db`, and agent code passes its own `db`. In nontainer
+the split leaves thin handlers over a module. This is guidance for each
+app skill, with no new API, so it can land at any time.
 
-Handlers would also take something away. These apps read and write their
-data with the Hub offline, and publish as static files. A route would
-need the Hub running and reachable.
+Three needs remain, none of them for `@agex-ts/world`:
 
-**Share the split instead.** Both stacks should teach agents to keep an
-app's logic and SQL in plain modules, with the database passed in:
+- **Secret keys on a Hub.** Local Studio fills them for an app's
+  requests. A Hub refuses.
+- **Rules a visitor can't bypass,** such as other people posting to an
+  app. That needs an always-on server with accounts.
+- **A clock for a published app.** It has none.
+
+## Library sharing
+
+A session offers a directory, and another installs a copy:
 
 ```text
-app/index.html
-app/index.js          the page, which passes in agex.db
-app/lib/stories.js    logic and SQL
+shared/characters/ABOUT.md         what it is and how to use it
+shared/characters/dist/index.js    the entry point
+shared/characters/dist/...         models and other assets
 ```
 
-Agent code imports the same module from `run_ts` and passes in its own
-`db`. In nontainer the same split leaves thin handlers over a module.
-This needs guidance in each app skill and no new API, so it can land
-apart from the build order below.
-
-Two needs remain:
-
-- **Secret keys.** A Hub refuses an app request that names a secret. It
-  could make those requests itself, within the origins `app/agex.json`
-  declares. That is agex-studio work.
-- **Rules a visitor can't bypass,** such as other people posting to an
-  app. That needs an always-on server with accounts. Use nontainer or an
-  outside service.
-
-**What this means for the prototypes.** Services become a recipe, since
-they connect one app's handlers to another's. Browser libraries become a
-recipe too. They could suit agex-ts later, if several apps start to share
-components.
-
-## Peers
-
-nontainer asks the host who is visible in five places:
-`session_directory`, `send_to`, and a `sessions` argument on each of
-Commons, SharedSkills and Forge. agex-studio has a sixth answer,
-`ws-studio others`. One callback replaces them.
-
-```python
-def peers():
-    return [
-        Peer("local", title="Local desk", description="Albany news and events"),
-        Peer("tech", title="Tech desk", description="Running models locally"),
-    ]
-
-tools = Toolset(ws, peers=peers, send=True)
-view = Commons(store, peers=peers, viewer="editor")
+```sh
+ws-commons search character
+ws-lib install characters
+ws-lib outdated
 ```
 
-- `peers` is read on each use, so a new session appears without
-  reopening the others. It enables `ws-sessions directory`.
-- `send=True` enables `ws-sessions send` to those peers. It is off by
-  default, so being listed doesn't make a session messageable.
-- A host that needs a narrower list for one purpose passes a different
-  callback.
-- Scheduled commands keep today's limits: they can get the directory
-  but not `send`.
+Reading and copying already work in agex-ts through `ws-git`. In a trial
+with two sessions, a binary file arrived intact, and the consumer's copy
+stayed put when the library changed. Three things were missing: a way to
+find the library by what it offers, a record of where the copy came from,
+and a way to learn that a newer version exists.
 
-`Peer` is today's `SessionPeer` under a shorter name. In agex-ts the same
-options sit on `ToolOptions`, with peers as plain objects.
+**What graduates**
 
-### Messages
+- The `shared/NAME/ABOUT.md` convention, listing and search.
+- Install, update and remove, with a pin that records the source and
+  revision, and a refusal to overwrite local edits.
+- `ws-lib outdated`. Automatic notices wait until consumers are seen to
+  fall behind. They need passive notes in agex-ts.
 
-`send` leaves a passive note. It waits for the recipient's next turn and
-never starts one. agex-ts needs the inbox's `passive` flag first.
+**What stays a recipe:** Python import roots, `ws-lib build`, consumer
+lookup, the dependency map, services and watches.
 
-Both stacks add `--id ID`, so a retried schedule doesn't send twice. The
-inbox already drops a repeated note ID. The command must scope the ID to
-its sender, so two sessions can't collide.
+**Who is listed.** The host supplies the sessions, including the viewer,
+whose own names Commons reserves. For agex-studio that is every top-level
+session in the store. The list is sampled when a turn opens, as Commons
+does now.
 
-Starting another session's turn stays the host's decision. If the
-newsroom needs a desk to wake the editor, design that as a separate grant.
+**Decide in step 3**
+
+- **Where a copy goes.** nontainer uses `vendor/` and serves it through a
+  generated import map. An agex-studio app carries only what is under
+  `app/`. The install root is probably a host setting.
+- **How a library finds its assets.** agex-studio gives each module a
+  data URL, so a path relative to the module won't resolve. A library
+  needs the page's `appAssets`, or a base passed in by the game.
+
+## Testing on a Hub
+
+Every agex-lab round so far ran on the Python stack. As agex-ts gains the
+same features, the lab should test them on an agex-studio Hub too. A
+result from one stack may not carry over: the prompts, tools and app
+bridge all differ.
+
+**What a Hub round needs.** `openRuntime` in agex-studio already accepts
+a model, a clock, a network and a browser, and a script has driven three
+scheduled sessions on a throwaway store that way. Still to build:
+
+- A small Node driver in agex-lab that starts a Hub from a pinned
+  agex-studio commit, seeds sessions, sends prompts and moves the clock.
+- One output for both stacks: final files, runs and token usage. Both
+  already render the same trace files, pinned by a shared corpus, so the
+  graders can read either.
+- The lab's spending limits around the Hub's model calls.
+- Saved pages in place of the live web, so runs can be repeated.
+
+**What to run**
+
+- **Matched rounds.** Repeat a small task on both stacks with the same
+  model and starting files. Start with finding records through
+  `ws-git ls`, then installing and updating a library.
+- **Hub-only rounds** for what Python doesn't have: the browser tool,
+  site approvals, unattended turns, and apps using `agex.db`.
+
+Keep the corpora as the parity check. They show that two commands behave
+the same. Lab rounds show whether agents use them well.
+
+## Later: peers and messages
+
+`ws-sessions directory` and `send` graduate only if the newsroom needs
+them. If they do, settle these first. The current uses differ on each.
+
+| Question | Starting point |
+| --- | --- |
+| Who can be messaged? | Separate from who is listed. `send` takes a list or a callback, so a desk can see everyone and message only the editor. |
+| Is the caller in the list? | The host includes it, and each consumer filters. Forge requires it today, and `send` refuses it. |
+| Do delegates inherit it? | No. agex-studio passes a parent's tool options to its delegates, so it must strip these. |
+| When is it sampled? | At each call for `directory` and `send`, and at a turn opening for Commons. |
+| What about scheduled commands? | They can be granted the directory but not `send`, as now. |
+| Which adapters offer it? | MCP has the directory but not `send`. Keep that unless a use appears. |
+
+A message is a passive note that never starts a turn. agex-ts would need
+the inbox's `passive` flag. Letting a desk wake the editor would be a
+separate grant.
 
 ## Build order
 
 ### 1. Stop the drift
 
-agex-ts copies nontainer's corpora with a script run by hand, and
-neither repository's CI notices when the copy is stale. As of 0.34.0,
-agex-ts is missing:
+agex-ts copies nontainer's corpora with two scripts run by hand, and
+neither repository's CI notices a stale copy. As of 0.34.0:
 
-- `ws-git ls` and its `ls-tree` alias, with changes to four `ws-git`
-  corpus files
-- newer cases in `schedules/commands.json`
-- the harness scenario
-  `fire-notes-open-the-next-turn-with-their-source`
+- agex-ts lacks `ws-git ls` and its `ls-tree` alias. Four `ws-git` corpus
+  files differ.
+- `schedules/commands.json` and both harness schemas are behind.
+- The scenario `fire-notes-open-the-next-turn-with-their-source` needs a
+  `schedule_wake` event that the agex-ts runner doesn't have.
+- Neither script copies `sessions/output.json`.
 
-Sync them, port what fails, and add a CI check in agex-ts that reports
-how far its copy is behind nontainer. It should warn rather than block,
-so a nontainer change can't break unrelated agex-ts work.
+Use one script for every corpus. Add a CI job in agex-ts that warns when
+its copy is behind, and run it on a schedule, since a quiet repository
+gets no pushes to trigger it.
 
-*Done when* the copies match and a stale one is visible in CI.
+*Done when* the copies match and a stale one shows up in CI.
 
-### 2. Consolidate peers here
+### 2. Pilot both uses with today's tools
 
-Add `peers` and `send`, and remove `session_directory`, `send_to` and
-the three `sessions` arguments. Add corpus cases for `directory` and
-`send`, which have none: listing, hidden peers, an unknown recipient,
-the size limit, a repeated ID, and a passive note that doesn't wake.
+**The library.** Ask the character session to add an `ABOUT.md`. Then ask
+new game sessions for characters without giving a session ID.
+`ws-studio others` lists sessions by title, which may be enough to start.
 
-*Done when* nontainer-studio builds its peer list once and the cases pass.
+**The newsroom.** Run two desks and an editor on their own Hub, using
+`ws-studio others`, `ws-git show` and worktrees. A scripted run of this
+shape worked. A real model hasn't tried it.
 
-### 3. Port to agex-ts
+*Done when* there are notes from at least three games and two weeks of
+editions on what agents missed, got stale or needed the person for. Those
+notes can change every step below.
 
-Add passive notes, `peers`, `directory` and `send` against those cases.
-agex-studio then replaces `ws-studio others` with `peers`.
+**The first Hub round.** Build the driver from [Testing on a
+Hub](#testing-on-a-hub) alongside the pilots, and turn what goes wrong in
+them into its first tasks. The pilots don't wait for it.
 
-*Done when* both stacks pass the same cases and a scripted newsroom runs
-on agex-studio with no command of its own for finding sessions.
+### 3. Consolidate library sharing here
 
-### 4. Merge SharedSkills into Commons
+- Merge SharedSkills into Commons. nontainer-studio uses both at once
+  with different authors, so skills need their own author filter, as well
+  as a way to turn the rest off. Drop the `catalog()` and `browse_hint`
+  aliases.
+- Choose one path for skills. SharedSkills reads
+  `shared-skills/NAME/SKILL.md`, and Commons reads `shared/NAME/SKILL.md`
+  beside an `ABOUT.md`. Existing sessions may hold files at both.
+- Split listing and installing from the rest of Commons and `ws-lib`.
+- Record corpus cases for both. There are none now.
 
-Both wrap the same internal collection. Commons gains a skills-only
-option for hosts that don't want the rest, and `SharedSkills` goes. Its
-`catalog()` and `browse_hint` aliases go with it.
+*Done when* listing and installing import nothing that stays a recipe.
 
-Decide first which authoring path survives. SharedSkills reads
-`shared-skills/NAME/SKILL.md`, and Commons reads `shared/NAME/SKILL.md`
-beside an `ABOUT.md`. Existing sessions hold committed files at both.
+### 4. Port library sharing to agex-ts
 
-### 5. Move the prototypes
+Build it against those cases and release `@agex-ts/world`. agex-studio
+then adopts it and teaches it in the app skill.
 
-Commons, library pins, services, browser libraries, watches and the
-dependency map move under `nontainer.recipes`, beside Forge. The core
-keeps only a general mount policy: import roots, protected paths and
-refresh.
+*Done when* both stacks pass the cases, a matched lab round has run on
+both, and a new game session finds, installs and later updates the
+characters without being given an ID.
 
-This is more than moving files. `turns.py` delivers watch updates when a
-turn opens, so that needs a general hook. `apps/services.py`,
-`apps/libraries.py`, `apps/dispatch.py` and `apps/jsharness.py` build on
-services and browser libraries. The app layer needs hooks that those
-recipes can plug into.
+### 5. Peers and messages, if needed
 
-*Done when* nothing outside `nontainer.recipes` imports a recipe.
+Settle the table above, consolidate in nontainer with corpus cases, then
+port. agex-studio replaces `ws-studio others`. If the newsroom does well
+without them, leave the nontainer API as it is and record why.
 
-Forge can also drop its import of older single-session ledgers, once no
-store that matters still has one.
+### 6. Move the prototypes
+
+Services, watches, consumer lookup and the dependency map move under
+`nontainer.recipes`, beside Forge. This is more than moving files. The
+core and app layer reach into them in several places:
+
+- `turns.py` delivers watch updates, through `Workspace._watches`.
+- `inbox.py` has an `_opening_events` hook that Commons sets for notices.
+- `apps/services.py`, `apps/dispatch.py` and `apps/__init__.py` build on
+  services and Commons metadata. The app skill text mentions both.
+
+Each needs a general hook or a new home. The private mount policy stays,
+including the fresh captures that scheduled runs use.
+
+*Done when* nothing outside `nontainer.recipes` imports a recipe, and no
+core attribute exists only for one.
 
 ## Differences to sort the other way
 
@@ -215,35 +287,52 @@ store that matters still has one.
 This list covers the differences noticed so far. A full pass over both
 public APIs belongs with step 1.
 
-## Waiting on the newsroom
+## Waiting on the pilots
 
 - **A peer mount that refreshes each turn.** `ws-git worktree` pins a
   commit, so a long-lived editor can read old files without noticing.
-  `ws-git show` reads the latest commit. If agents get this wrong in
-  practice, the mount is the part of Commons to graduate next.
-- **Watches.** In the lab, always checking the source was as accurate as
-  automatic notices and used slightly fewer calls.
-- **Forge.** It coordinates changes to someone else's project. The
-  newsroom's sessions only read each other. agex-ts already has scratch
-  sessions and guarded landing if this changes.
+  `ws-git show` reads the latest commit.
+- **Watches and update notices.** The evidence is mixed. See below.
+- **Forge.** It coordinates changes to someone else's project. It could
+  matter if game sessions start proposing fixes to the characters.
 
 ## Evidence
 
-The lab results come from small samples on synthetic business apps. None
-tests reading the open web or editorial judgment.
+The lab results come from small samples on synthetic business apps, all
+on the Python stack. None covers games, the open web or editorial
+judgment.
 
+**Finding and installing**
+
+- Of ten sessions offered a package, nine installed it and seven
+  delivered a correct app that depended on it
+  ([round 15](https://github.com/ashenfad/agex-lab/blob/main/reports/advertising.md)).
+- No operational app listed itself when built. All four did when asked
+  ([round 26](https://github.com/ashenfad/agex-lab/blob/main/reports/round-26.md)).
 - One `ws-git ls -r` example cut model calls from 136 to 88 across 16
   tasks, with every field correct either way
   ([round 35](https://github.com/ashenfad/agex-lab/blob/main/reports/round-35.md)).
-- Direct notes led to 6 of 8 bug fixes, against 2 of 8 with silence.
-  Agents rarely sent one unless asked
-  ([communication](https://github.com/ashenfad/agex-lab/blob/main/reports/communication.md)).
-- Unconditional checks matched automatic notices on accuracy
+
+**Learning of a change**
+
+- Consumers of a library fixed 2 of 8 bugs with silence, 4 of 8 with
+  automatic notices and 6 of 8 with direct notes. The researchers wrote
+  the notes. Notices did slightly better on useful upgrades, 4 of 8
+  against 3
+  ([round 17](https://github.com/ashenfad/agex-lab/blob/main/reports/communication.md)).
+- In the same round, maintainers sent notes in 2 of 24 trials, both after
+  being encouraged to help dependents.
+- **Seeing a new commit is not enough.** Four of 16 readers without
+  guidance missed a correction, although each had seen the source's new
+  commit in the directory. Always checking and automatic notices both got
+  all 48 right
   ([round 42](https://github.com/ashenfad/agex-lab/blob/main/reports/round-42.md)).
 
 ## What breaks
 
-- **nontainer's API,** in steps 2, 4 and 5. Each needs a changelog entry
-  that names the replacement. nontainer-studio changes with each step.
+- **nontainer's API,** in steps 3 and 6, and in step 5 if it happens.
+  Each change needs a changelog entry that names the replacement.
+- **nontainer-studio.** It accepts any nontainer from 0.30.0 up. Release
+  a version with an upper bound before the first breaking change.
 - **agex-lab replays.** Rounds import the current names, so each must
   stay on the nontainer version it ran with.
