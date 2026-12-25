@@ -1735,8 +1735,7 @@ def test_an_unknown_session_in_a_ref_says_the_session_is_unknown(peer_ws):
     assert r.stderr == (
         "ws-git: unknown session or store tag 'typo': this store holds no "
         "session and no store tag of that name (ws-git branch lists the "
-        "sessions; a store tag is a name given to a commit so that it "
-        "outlives its session)"
+        "sessions, ws-git tag --store the store tags)"
     )
 
 

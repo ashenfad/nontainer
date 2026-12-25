@@ -45,6 +45,8 @@ wherever cheap; each deviation carries a recorded reason:
   the session's history is append-only and reaches every commit the
   agent made, so there is nothing for a tag to pin. It dies with the
   session, a fork starts with none, and a merge brings none over.
+  ``tag --store`` lists the store's tags instead. git's own ``-a`` makes
+  an annotated tag, so the flag that widens the listing isn't that.
 - A **store tag** is a ref the read verbs take (``diff``, ``log``,
   ``show``, ``checkout <ref> -- <paths>``, ``worktree add``). It names
   a commit and no branch, so it reads frozen and goes on reading after
@@ -89,6 +91,7 @@ stable-contract alias it is in git.
 from __future__ import annotations
 
 import difflib
+import json
 import posixpath
 import re
 from collections.abc import Iterable, Mapping
@@ -143,7 +146,7 @@ _FORMS = {
     "ls": "ls [-r] [--name-only] <ref> [<dir>]",
     "ls-tree": "ls-tree [-r] [--name-only] <ref> [<dir>]",
     "checkout": "checkout <ref> [-- <paths>]",
-    "tag": "tag [[-f] <name> [<commit>] | -d <name>]",
+    "tag": "tag [[-f] <name> [<commit>] | -d <name> | --store]",
     "stash": (
         "stash [push [-m MSG] | list | pop [stash@{N}] | drop [stash@{N}] "
         "| show [stash@{N}]]"
@@ -231,6 +234,8 @@ usage: ws-git (stage|add|unstage|commit|reset|status|diff|log|show|ls|ls-tree|
                     bookmark a commit of yours, your head by default.
                     -f moves a name that is taken
   tag -d <name>     drop a bookmark. The commit stays where it is
+  tag --store       the store tags, newest first, published apps among
+                    them, each with its title when the host gave one
   stash [push [-m MSG]]
                     put everything you have modified on a branch of its
                     own (<session>.stash-N) and restore your tree to
@@ -390,7 +395,7 @@ def make_wsgit_command(ws: Any) -> Any:
             if verb == "checkout":
                 return _checkout(git, ws, ctx, rest)
             if verb == "tag":
-                return _tag(git, ctx, rest)
+                return _tag(ws, git, ctx, rest)
             if verb == "stash":
                 return _stash(git, ws, ctx, rest)
             if verb == "branch":
@@ -753,11 +758,38 @@ def _take_ref(git: AgentGit, ref: str) -> str:
     return ref
 
 
-def _tag(git: AgentGit, ctx: Any, rest: list[str]) -> Any:
+def _store_tag_lines(ws: Any) -> list[str]:
+    """One ``name -> commit`` line per store tag, newest first, with the
+    title the host recorded, if any.
+
+    A title is the host's or another agent's words, so it is quoted as
+    JSON: one line, and plainly not part of the name. A tag nobody
+    dated sorts last, and tags made at the same moment sort by name,
+    the later name first.
+    """
+    store = getattr(ws, "_store", None)
+    if store is None:
+        return []
+    titles = store._store_tag_titles()
+    tags = sorted(store.tags.list_info().values(), key=lambda t: t.name, reverse=True)
+    tags.sort(key=lambda t: -1.0 if t.time is None else t.time, reverse=True)
+    lines = []
+    for found in tags:
+        own = (found.info or {}).get("title")
+        title = own if isinstance(own, str) and own else titles.get(found.name)
+        quoted = f" {json.dumps(title, ensure_ascii=False)}" if title else ""
+        lines.append(f"{found.name} -> {found.id[:7]}{quoted}")
+    return lines
+
+
+def _tag(ws: Any, git: AgentGit, ctx: Any, rest: list[str]) -> Any:
     if not rest:
         tags = git.tags()
         lines = [f"{name} -> {commit[:7]}" for name, commit in sorted(tags.items())]
         ctx.stdout.write("\n".join(lines or ["(none)"]) + "\n")
+        return None
+    if rest == ["--store"]:
+        ctx.stdout.write("\n".join(_store_tag_lines(ws) or ["(none)"]) + "\n")
         return None
     if rest[0] == "-d":
         if len(rest) != 2 or rest[1].startswith("-"):

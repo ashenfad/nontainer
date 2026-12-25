@@ -150,7 +150,7 @@
       "exit_code": 2,
       "kind": "run",
       "session": "main",
-      "stderr": "ws-git: tag takes a name and optionally a commit (try: -f to move a name that is taken, -d to drop one). usage: ws-git tag [[-f] <name> [<commit>] | -d <name>]; see 'ws-git help'",
+      "stderr": "ws-git: tag takes a name and optionally a commit (try: -f to move a name that is taken, -d to drop one). usage: ws-git tag [[-f] <name> [<commit>] | -d <name> | --store]; see 'ws-git help'",
       "stdout": ""
     }
   ],

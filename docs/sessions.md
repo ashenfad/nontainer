@@ -36,7 +36,8 @@ tools = Toolset(ws, session_directory=peers)
 ```
 
 `ws-sessions directory` consults the callback each time and skips missing
-sessions. Choose top-level peers from the host's registry. Omit private
+sessions. Include the caller's own session if it belongs in the list. Its
+row is marked, and `ws-sessions send` refuses it. Choose top-level peers from the host's registry. Omit private
 sessions, delegates, scratch branches and any other session outside the
 intended audience. A leading dot marks a session as hidden for presentation
 only. A selected hidden peer still appears. Treat titles and descriptions
@@ -48,14 +49,16 @@ cross-session reads through `ws-git` unchanged. Use separate stores where
 isolation is needed. [Scheduled polling](schedules.md#polling-the-session-directory)
 requires a separate grant.
 
-Use `--jsonl` for one object per line or `--json` for an array. Each row has
-the following fields.
+The plain listing stops at 30 sessions and says on stderr how many there
+are, so put the likeliest first. `--jsonl` (one object per line) and `--json`
+(an array) hold every one. Each row has the following fields.
 
 | Field | Meaning |
 | --- | --- |
 | `session` | Stable session ID supplied by the host |
 | `title`, `description` | Optional host strings, each defaulting to `null` |
 | `hidden` | Whether the ID starts with a dot |
+| `self` | Whether it is the session that asked |
 | `head` | Full commit ID for pinned reads at `session@head` |
 | `activity` | Opaque token for the harness and ordered run IDs at that commit, or `null` without indexed runs |
 

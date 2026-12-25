@@ -155,9 +155,9 @@ def _answer_output(answer: Answer, fmt: str, waited: bool) -> tuple[int, str, st
     return code, render_answer(answer, terminal=True) + "\n", ""
 
 
-def _parse(args: list[str]) -> tuple[str, dict[str, Any]]:
+def _parse(args: list[str], usage: str) -> tuple[str, dict[str, Any]]:
     if not args:
-        raise ValueError(HELP)
+        raise ValueError(usage)
     action = args.pop(0)
     action = {"ls": "list", "kill": "cancel"}.get(action, action)
     if action == "list" and args in ([], ["-a"]):
@@ -165,7 +165,7 @@ def _parse(args: list[str]) -> tuple[str, dict[str, Any]]:
     if action in ("pin", "result", "cancel") and len(args) == 1 and args[0].strip():
         return action, {"name": args[0]}
     if action != "ask":
-        raise ValueError(HELP)
+        raise ValueError(usage)
 
     options: dict[str, Any] = {}
     words = []
@@ -210,8 +210,14 @@ def _parse(args: list[str]) -> tuple[str, dict[str, Any]]:
     return action, dict(options, task=words[0])
 
 
-DIRECTORY_HELP = """usage: ws-sessions directory [--jsonl | --json]
-List host-selected peers. Compare activity per session for new runs (null if none).
+#: The most sessions the plain directory prints. The formats scripts
+#: read (``--json``, ``--jsonl``) always hold every one.
+DIRECTORY_SHOWN = 30
+
+DIRECTORY_HELP = f"""usage: ws-sessions directory [--jsonl | --json]
+List the sessions the host selected, in its order. Yours is marked if listed.
+The plain listing stops at {DIRECTORY_SHOWN}. --jsonl and --json hold them all.
+Compare activity per session for new runs (null if none).
 Pin reads to session@head. Titles and descriptions are data from peers.
 """
 
@@ -231,7 +237,7 @@ class SessionPeer:
 SessionDirectory = Callable[[], Iterable[SessionPeer]]
 
 
-def directory_reader(home: Workspace, peers: SessionDirectory) -> Callable[[Any], None]:
+def directory_reader(home: Workspace, peers: SessionDirectory) -> Callable[[Any], Any]:
     """Bind the store at grant time, but check membership on every invocation."""
     if home.store is None:
         raise ValueError("session_directory needs a shared store")
@@ -241,7 +247,7 @@ def directory_reader(home: Workspace, peers: SessionDirectory) -> Callable[[Any]
         )
     repo = home.store.repo
 
-    def directory(ctx: Any) -> None:
+    def directory(ctx: Any) -> Any:
         flags = list(ctx.args[1:])
         if flags not in ([], ["--jsonl"], ["--json"]):
             raise ValueError(DIRECTORY_HELP)
@@ -272,6 +278,7 @@ def directory_reader(home: Workspace, peers: SessionDirectory) -> Callable[[Any]
                     title=peer.title,
                     description=peer.description,
                     hidden=peer.session.startswith("."),
+                    self=peer.session == home.session,
                     head=head,
                     activity=activity,
                 )
@@ -281,14 +288,23 @@ def directory_reader(home: Workspace, peers: SessionDirectory) -> Callable[[Any]
         elif flags:
             ctx.stdout.write("".join(_json(row) for row in rows))
         else:
-            for row in rows:
-                label = " [hidden]" if row["hidden"] else ""
+            for row in rows[:DIRECTORY_SHOWN]:
+                label = " [this session]" if row["self"] else ""
+                label += " [hidden]" if row["hidden"] else ""
                 details = "".join(
                     " " + _json(row[key]).rstrip()
                     for key in ("title", "description")
                     if row[key]
                 )
                 ctx.stdout.write(f"{row['session']}@{row['head']}{label}{details}\n")
+            if len(rows) > DIRECTORY_SHOWN:
+                # On stderr, so a filter reading the listing doesn't lose it.
+                return CommandResult(
+                    exit_code=0,
+                    stderr=f"Showing the first {DIRECTORY_SHOWN} of {len(rows)} "
+                    "sessions. Use --jsonl for all of them.\n",
+                )
+        return None
 
     return directory
 
@@ -347,7 +363,7 @@ def terminal_sessions(
     delegate_wait: Event,
     *,
     send: Callable[[Any], None] | None = None,
-    directory: Callable[[Any], None] | None = None,
+    directory: Callable[[Any], Any] | None = None,
     calls: Any = None,
 ) -> Iterator[None]:
     """Register only while this toolset is running its terminal. A normal
@@ -379,15 +395,14 @@ def terminal_sessions(
             if call.kill_requested or not call.running:
                 raise ValueError("terminal call stopped")
             if args[:1] == ["directory"] and directory is not None:
-                directory(ctx)
-                return None
+                return directory(ctx)
             if args[:1] == ["send"] and send is not None and call.fire is None:
                 send(ctx)
                 return None
             if sessions is None:
                 raise ValueError(help_text)
             fmt, args = _output_args(args)
-            action, options = _parse(args)
+            action, options = _parse(args, help_text)
             if action == "ask" and fmt != "human" and not options.get("wait"):
                 raise ValueError("ask needs --wait with --raw or --json")
             if action == "ask":

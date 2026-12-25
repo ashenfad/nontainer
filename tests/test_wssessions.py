@@ -589,6 +589,8 @@ def test_send_without_waking_or_forking_recipient(tmp_path, mode, delegate):
             help_text = tk.terminal("ws-sessions --help").text
             assert "send SESSION" in help_text
             assert ("ask " in help_text) == delegate
+            # what went wrong names every command there is
+            assert "send SESSION" in tk.terminal("ws-sessions bogus").text
             for cmd in (
                 "send missing hello",
                 "send hidden hello",

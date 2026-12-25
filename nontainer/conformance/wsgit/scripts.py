@@ -817,6 +817,33 @@ SCRIPTS: tuple[Script, ...] = (
         ),
     ),
     Script(
+        "store-tags-are-listed",
+        "tag --store lists every store tag from any session, newest first, a "
+        "title quoted after the ones that have one; tag alone still lists the "
+        "agent's own bookmarks.",
+        (
+            Run("ws-git tag --store"),
+            Run("echo one > a.txt"),
+            Run("ws-git commit -m first"),
+            # Named in the order they are made, so a port whose clock
+            # gives two of them one moment lists them the same way.
+            Tag("nightly"),
+            Tag("published/notes/1", title='Notes, "draft" été'),
+            Run("echo two > a.txt"),
+            Run("ws-git commit -m second"),
+            Tag("published/notes/2", title="Two\nlines"),
+            Run("ws-git tag mine"),
+            Run("ws-git tag"),
+            Run("ws-git tag --store"),
+            Run("ws-git tag", "other"),
+            Run("ws-git tag --store", "other"),
+            Run("ws-git show published/notes/1:a.txt", "other"),
+            Run("ws-git checkout published/notes/2 -- a.txt && cat a.txt", "other"),
+            Run("ws-git tag --store notes"),
+            Run("ws-git tag -d published/notes/1"),
+        ),
+    ),
+    Script(
         "another-sessions-history",
         "log <session> lists that session's commits; show <session>@<commit> "
         "shows one; a bare session or one of its framework commits is refused.",

@@ -1,0 +1,135 @@
+{
+  "name": "store-tags-are-listed",
+  "steps": [
+    {
+      "command": "ws-git tag --store",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": "(none)\n"
+    },
+    {
+      "command": "echo one > a.txt",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "command": "ws-git commit -m first",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": "[main <c1>] first (1 file)\n"
+    },
+    {
+      "kind": "tag",
+      "name": "nightly",
+      "session": "main"
+    },
+    {
+      "kind": "tag",
+      "name": "published/notes/1",
+      "session": "main",
+      "title": "Notes, \"draft\" été"
+    },
+    {
+      "command": "echo two > a.txt",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "command": "ws-git commit -m second",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": "[main <c2>] second (1 file)\n"
+    },
+    {
+      "kind": "tag",
+      "name": "published/notes/2",
+      "session": "main",
+      "title": "Two\nlines"
+    },
+    {
+      "command": "ws-git tag mine",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "command": "ws-git tag",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": "mine -> <c2>\n"
+    },
+    {
+      "command": "ws-git tag --store",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": "published/notes/2 -> <c3> \"Two\\nlines\"\npublished/notes/1 -> <c4> \"Notes, \\\"draft\\\" été\"\nnightly -> <c4>\n"
+    },
+    {
+      "command": "ws-git tag",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "other",
+      "stderr": "",
+      "stdout": "(none)\n"
+    },
+    {
+      "command": "ws-git tag --store",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "other",
+      "stderr": "",
+      "stdout": "published/notes/2 -> <c3> \"Two\\nlines\"\npublished/notes/1 -> <c4> \"Notes, \\\"draft\\\" été\"\nnightly -> <c4>\n"
+    },
+    {
+      "command": "ws-git show published/notes/1:a.txt",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "other",
+      "stderr": "",
+      "stdout": "one\n"
+    },
+    {
+      "command": "ws-git checkout published/notes/2 -- a.txt && cat a.txt",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "other",
+      "stderr": "",
+      "stdout": "Updated 1 path from published/notes/2\ntwo\n"
+    },
+    {
+      "command": "ws-git tag --store notes",
+      "exit_code": 2,
+      "kind": "run",
+      "session": "main",
+      "stderr": "ws-git: tag takes a name and optionally a commit (try: -f to move a name that is taken, -d to drop one). usage: ws-git tag [[-f] <name> [<commit>] | -d <name> | --store]; see 'ws-git help'",
+      "stdout": ""
+    },
+    {
+      "command": "ws-git tag -d published/notes/1",
+      "exit_code": 1,
+      "kind": "run",
+      "session": "main",
+      "stderr": "ws-git: tag 'published/notes/1' not found",
+      "stdout": ""
+    }
+  ],
+  "summary": "tag --store lists every store tag from any session, newest first, a title quoted after the ones that have one; tag alone still lists the agent's own bookmarks."
+}

@@ -174,6 +174,10 @@ def test_spent_wakes_count_the_notes_left():
 
     settled = until_settled(chatty, None, inbox, prompt="go", max_wakes=2)
     assert settled.wakes == 2 and settled.notes == 1 and calls == ["go", None, None]
+    # a passive note asks for no turn, so it isn't one left unread
+    inbox.put("fyi", kind="event", passive=True)
+    settled = until_settled(chatty, None, inbox, prompt="go", max_wakes=0)
+    assert settled.notes == 2 and len(inbox.pending()) == 3
 
 
 def test_auntil_settled_awaits_the_turns_and_the_answers(delegate):

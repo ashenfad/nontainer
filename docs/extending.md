@@ -955,7 +955,10 @@ Scenarios are written in Python with builders (`turn`, `writes`,
 JSON under `nontainer/conformance/harness/json/`, with JSON Schemas for
 the format and for `TurnEvent` under `nontainer/conformance/schema/`.
 `python -m nontainer.conformance.export` regenerates them, and
-`tests/test_corpus_drift.py` fails when they drift.
+`tests/test_corpus_drift.py` fails when they drift. The cases for
+`ws-sessions directory` and `send` are in
+`nontainer/conformance/sessions/peers.json`, which
+`python -m nontainer.adapters.corpus_peers` regenerates.
 
 ## Conformance
 
