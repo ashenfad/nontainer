@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Changed
+
+- Requires `termish>=0.10.0`. In the local terminal, `diff` now exits 0
+  when its inputs match, 1 when they differ and 2 for trouble such as a
+  missing file. It used to exit 0 for a difference. A command ending in a
+  `diff` that finds one now returns exit code 1, with the diff still in
+  its output. A scheduled command ending that way is recorded as failed,
+  which counts toward auto-pause.
+
+### Fixed
+
+- In the local terminal, `diff` reports files that differ only in bytes
+  that aren't UTF-8, and `diff -w` ignores CRLF line endings. `xargs` and
+  `find -exec` keep the output of a command that fails.
+
 ## 0.34.0 - 2026-12-20
 
 ### Added
