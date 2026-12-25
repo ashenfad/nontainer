@@ -3316,7 +3316,10 @@ def _spent(
         reply,
         wakes,
         unread=tuple(outstanding),
-        notes=len(inbox.pending()) if inbox is not None else 0,
+        # a passive note asks for no turn, so it isn't one left unread
+        notes=sum(not note.passive for note in inbox.pending())
+        if inbox is not None
+        else 0,
     )
 
 

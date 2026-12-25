@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Added
+
+- `ws-git tag --store` lists the store tags, newest first, with the title
+  the host recorded for each. Every version published with `store.publish`
+  has a tag, so agents can now find published apps as well as read them.
+- `ws-sessions directory` marks the caller's own row: `[this session]` in
+  the plain listing, `self` in `--json` and `--jsonl`.
+- Shared cases for `ws-sessions directory` and `send`, in
+  `nontainer/conformance/sessions/peers.json`.
+
 ### Changed
 
 - Requires `termish>=0.10.0`. In the local terminal, `diff` now exits 0
@@ -15,6 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `diff` that finds one now returns exit code 1, with the diff still in
   its output. A scheduled command ending that way is recorded as failed,
   which counts toward auto-pause.
+- The plain `ws-sessions directory` listing stops at 30 sessions and says
+  how many there are. `--json` and `--jsonl` still hold every one.
+- A delegate that ran out of wakes no longer counts passive notes among
+  those it left unread.
 
 ### Fixed
 

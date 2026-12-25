@@ -279,3 +279,14 @@ def test_store_without_publication_hooks():
             store.publish(ws, "web")
         with pytest.raises(NotSupportedError):
             store.unpublish("web", "v1")
+
+
+def test_store_tag_titles_come_from_a_providers_publications():
+    with Store(provider=Publishing(PublishedData())) as store:
+        with store.open("author") as ws:
+            ws.files.write("app/index.html", "hello")
+            store.publish(ws, "board")
+        store.set_meta("board", {"title": "Scores"})
+        assert store._store_tag_titles() == {"board/v1": "Scores"}
+    with Store(provider=Backend(PublishedData())) as store:
+        assert store._store_tag_titles() == {}

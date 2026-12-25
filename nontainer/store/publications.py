@@ -1020,6 +1020,20 @@ class _Publishing:
             if _live(registry[name])
         }
 
+    def _store_tag_titles(self) -> dict[str, str]:
+        """Store tag → the ``title`` its publication's ``meta`` holds, for
+        every published version that has one."""
+        try:
+            publications = self.publications()
+        except NotSupportedError:
+            return {}  # a provider with store tags needn't publish
+        titles = {}
+        for publication in publications.values():
+            title = publication.meta.get("title")
+            if isinstance(title, str) and title:
+                titles.update({v.tag: title for v in publication.versions})
+        return titles
+
     def publication(self, name: str) -> Publication | None:
         """One publication by name, or ``None`` if nothing of that name
         is published."""

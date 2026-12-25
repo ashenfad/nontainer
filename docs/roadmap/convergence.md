@@ -57,8 +57,9 @@ Reasons for the Python-only commands:
 - `ws-env` mostly selects live or test resources for handlers. Its
   disposable runs could suit agex-ts later, which has scratch sessions.
 
-A command both stacks have can still differ. `ws-git ls` and
-`ws-sessions directory` and `send` exist only in nontainer today.
+Both stacks list files with `ws-git ls` and store tags with
+`ws-git tag --store`, and offer `ws-sessions directory` and `send` when
+the host grants them.
 
 ## Decided: the store is the read boundary
 
@@ -125,7 +126,7 @@ and a way to learn that a newer version exists.
 - Install, update and remove, with a pin that records the source and
   revision, and a refusal to overwrite local edits.
 - `ws-lib outdated`. Automatic notices wait until consumers are seen to
-  fall behind. They need passive notes in agex-ts.
+  fall behind.
 
 **What stays a recipe:** Python import roots, `ws-lib build`, consumer
 lookup, the dependency map, services and watches.
@@ -176,23 +177,31 @@ scheduled sessions on a throwaway store that way. Still to build:
 Keep the corpora as the parity check. They show that two commands behave
 the same. Lab rounds show whether agents use them well.
 
-## Later: peers and messages
+## Peers and messages
 
-`ws-sessions directory` and `send` graduate only if the newsroom needs
-them. If they do, settle these first. The current uses differ on each.
+`ws-sessions directory` and `send` graduate. The use that settled it: on a
+Hub, one session reviewed another's app and found a bug, and the person had
+to carry the message across by hand. A fork can be asked about its work, but
+the original session never hears of it.
 
-| Question | Starting point |
+The contract is `sessions/peers.json` in the shared cases.
+
+| Question | Answer |
 | --- | --- |
 | Who can be messaged? | Separate from who is listed. `send` takes a list or a callback, so a desk can see everyone and message only the editor. |
-| Is the caller in the list? | The host includes it, and each consumer filters. Forge requires it today, and `send` refuses it. |
+| Is the caller in the list? | The host includes it, and its row is marked (`self`). Forge requires it, and `send` refuses it. |
+| How long is the list? | The plain listing stops at 30 and says so. `--jsonl` and `--json` hold every session. |
 | Do delegates inherit it? | No. agex-studio passes a parent's tool options to its delegates, so it must strip these. |
 | When is it sampled? | At each call for `directory` and `send`, and at a turn opening for Commons. |
 | What about scheduled commands? | They can be granted the directory but not `send`, as now. |
 | Which adapters offer it? | MCP has the directory but not `send`. Keep that unless a use appears. |
 
-A message is a passive note that never starts a turn. agex-ts would need
-the inbox's `passive` flag. Letting a desk wake the editor would be a
-separate grant.
+A message is a passive note that never starts a turn. Letting a desk wake
+the editor would be a separate grant.
+
+**Published apps need no command of their own.** Both stacks publish to
+store tags, which `ws-git` already reads. `ws-git tag --store` lists them, so
+agex-studio's `ws-studio published` can go, and `ws-studio others` with it.
 
 ## Build order
 
@@ -255,11 +264,14 @@ then adopts it and teaches it in the app skill.
 both, and a new game session finds, installs and later updates the
 characters without being given an ID.
 
-### 5. Peers and messages, if needed
+### 5. Peers and messages
 
-Settle the table above, consolidate in nontainer with corpus cases, then
-port. agex-studio replaces `ws-studio others`. If the newsroom does well
-without them, leave the nontainer API as it is and record why.
+Pin the table above with shared cases in nontainer, then port to agex-ts.
+agex-studio then drops `ws-studio` for `ws-sessions directory`,
+`ws-sessions send` and `ws-git tag --store`.
+
+*Done when* both stacks pass the cases and one Hub session can leave
+another a note.
 
 ### 6. Move the prototypes
 

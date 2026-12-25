@@ -55,6 +55,7 @@ def test_directory_scope_and_formats(calls):
                 head=worker.head,
                 activity=None,
                 hidden=False,
+                self=False,
             ),
             dict(
                 session=".memory",
@@ -63,6 +64,7 @@ def test_directory_scope_and_formats(calls):
                 head=memory.head,
                 activity=None,
                 hidden=True,
+                self=False,
             ),
         ]
         assert json.loads(tools.terminal("ws-sessions directory --json").text) == rows

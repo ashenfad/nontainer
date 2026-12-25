@@ -2326,8 +2326,7 @@ class Workspace:
         return (
             f"unknown session or store tag {name!r}: this store holds no "
             "session and no store tag of that name (ws-git branch lists the "
-            "sessions; a store tag is a name given to a commit so that it "
-            "outlives its session)"
+            "sessions, ws-git tag --store the store tags)"
         )
 
     def _adopt_commands(self, new_ws: Workspace) -> None:

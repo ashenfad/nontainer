@@ -151,7 +151,7 @@
       "exit_code": 1,
       "kind": "run",
       "session": "main",
-      "stderr": "ws-git: unknown session or store tag 'nothing': this store holds no session and no store tag of that name (ws-git branch lists the sessions; a store tag is a name given to a commit so that it outlives its session)",
+      "stderr": "ws-git: unknown session or store tag 'nothing': this store holds no session and no store tag of that name (ws-git branch lists the sessions, ws-git tag --store the store tags)",
       "stdout": ""
     }
   ],

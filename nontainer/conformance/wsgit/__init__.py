@@ -94,10 +94,12 @@ class Write:
 
 @dataclass(frozen=True)
 class Tag:
-    """A store tag naming the session's current state."""
+    """A store tag naming the session's current state, with the ``title``
+    a host records for a published app, if any."""
 
     name: str
     session: str = "main"
+    title: str | None = None
 
 
 @dataclass(frozen=True)
@@ -249,10 +251,16 @@ def record(script: Script) -> dict[str, Any]:
                     }
                 )
             elif isinstance(step, Tag):
-                store.tags.add(session(step.session), step.name)
+                titled = {} if step.title is None else {"title": step.title}
+                store.tags.add(session(step.session), step.name, info=titled or None)
                 names.learn(store)
                 steps.append(
-                    {"kind": "tag", "session": step.session, "name": step.name}
+                    {
+                        "kind": "tag",
+                        "session": step.session,
+                        "name": step.name,
+                        **titled,
+                    }
                 )
             elif isinstance(step, Converse):
                 ws = session(step.session)
