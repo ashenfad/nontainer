@@ -256,6 +256,17 @@ def test_command_not_found_is_127(plain_ws):
     assert r.exit_code == 127
 
 
+def test_diff_exits_as_gnus_does(plain_ws):
+    """0 for a match, 1 for a difference with the diff kept, 2 for trouble."""
+    plain_ws.terminal("echo one > a; echo one > same; echo two > b")
+    assert plain_ws.terminal("diff a same").exit_code == 0
+    differs = plain_ws.terminal("diff a b")
+    assert differs.exit_code == 1
+    assert "-one\n+two\n" in differs.stdout
+    assert differs.stderr == ""
+    assert plain_ws.terminal("diff a missing").exit_code == 2
+
+
 def test_script_local_pipeline_capture(plain_ws):
     result = plain_ws.terminal('here=$(pwd); echo "$here"')
     assert result.exit_code == 0 and result.stdout.strip() == plain_ws.root, result

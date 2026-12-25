@@ -25,7 +25,7 @@ requires-python = ">=3.11"
 dependencies = [
     # The termish, monkeyfs, sandtrap and kvgit floors are the releases
     # whose features nontainer uses; the CHANGELOG says which needed what.
-    "termish>=0.9.0",
+    "termish>=0.10.0",
     "monkeyfs>=0.4.2",
     "sandtrap[render]>=0.10.1",
     # 0.5.8 batches reads across chunked files and documents the encoder key.
