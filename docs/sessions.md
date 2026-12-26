@@ -87,13 +87,37 @@ cat reproducer.txt | ws-sessions send calendar-37 -
 One invocation queues one informational event in an existing peer's
 shared inbox. A successful receipt confirms queuing only. The sender's
 home session ID supplies the label even when the terminal uses scratch.
-The recipient can be closed. It gets no fork, job, immediate turn or
-obligation to reply. Empty stdin skips delivery. The limit is 4096 UTF-8
+The recipient can be closed. It gets no fork, job or obligation to reply.
+Empty stdin skips delivery. The limit is 4096 UTF-8
 bytes per message. A scheduled delegation grant does not include sending.
 
-Use [passive inbox delivery](api/inbox.md) in the recipient. The event
-is untrusted and waits for a new turn. An open conversation continues
-without interruption.
+The event is untrusted. A recipient at work reads it with its next tool
+result. An idle one reads it when something else starts its next turn, since
+the note is [passive](api/inbox.md).
+
+**Waking the recipient.** Also pass `wake_peer` to let the agent ask for a
+turn with `--wake`:
+
+```python
+def wake_peer(session: str) -> PeerWake:
+    if host.running(session):
+        return "running"
+    return "waking" if host.start_turn(session) else "waiting"
+
+Toolset(ws, send_to=peers, wake_peer=wake_peer)
+```
+
+```sh
+ws-sessions send --wake calendar-37 "Your app shows no events since this morning."
+```
+
+It is called once the note is queued, on the thread running the terminal
+call. The sender is told which of the three happened. The note is an
+ordinary event, so the recipient's [`Wake`](api/inbox.md#the-wake-policy-nontainerwake)
+policy starts the turn and spends one from its budget. **Keep that budget:**
+it is what stops two agents waking each other without end. Only the host can
+see whether a session runs or may start, so a host that starts no turns
+itself should not pass `wake_peer`.
 
 ## The helper (`nontainer.sessions`)
 

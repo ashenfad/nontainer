@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from base64 import b64encode
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
@@ -11,7 +12,7 @@ from hashlib import blake2s
 from io import BytesIO
 from secrets import token_hex
 from threading import Event
-from typing import Any
+from typing import Any, Literal
 
 from kvgit import UnknownCommitError
 from termish import CommandResult
@@ -24,6 +25,8 @@ from ..schedule_terminal import FireTerminal
 from ..sessions import Sessions, render_jobs, run_action
 from ..workspace import Workspace
 from ..wsverb import FerrySpec, tag
+
+_LOG = logging.getLogger(__name__)
 
 # Leave room for the rest of Dud's 1 MiB hostcall frame.
 _FRAME_BUDGET = 768 * 1024
@@ -311,14 +314,40 @@ def directory_reader(home: Workspace, peers: SessionDirectory) -> Callable[[Any]
 
 SEND_HELP = """usage: ws-sessions send SESSION "note"
 Use - for stdin. Empty stdin skips delivery. Limit 4096 UTF-8 bytes.
-Leaves an informational note for the next turn. Does not wake, fork or request an answer.
+Leaves an informational note. A session at work reads it with its next tool result,
+an idle one when its next turn starts. Does not wake, fork or request an answer.
 """
+
+WAKE_HELP = """usage: ws-sessions send [--wake] SESSION "note"
+Use - for stdin. Empty stdin skips delivery. Limit 4096 UTF-8 bytes.
+Leaves an informational note. A session at work reads it with its next tool result,
+an idle one when its next turn starts. Does not fork or request an answer.
+--wake starts that turn now. Use it only when the session has to act on the note.
+"""
+
+PeerWake = Literal["running", "waking", "waiting"]
+"""What a host did for a ``--wake`` note: a turn is ``running`` there and
+will read it, one is starting (``waking``), or none can start by itself now
+and the note is ``waiting`` for the next."""
+
+WakePeer = Callable[[str], PeerWake]
+
+_WOKEN: dict[str, str] = {
+    "running": "Queued for {}'s running turn.\n",
+    "waking": "Queued for {}. A turn is starting there.\n",
+    "waiting": "Queued for {}'s next turn. It can't start one by itself now.\n",
+}
 
 
 def sender(
-    home: Any, recipients: Iterable[str] | Callable[[], Iterable[str]]
+    home: Any,
+    recipients: Iterable[str] | Callable[[], Iterable[str]],
+    wake: WakePeer | None = None,
 ) -> Callable[[Any], None]:
-    """Bind authority to the home session, even when calls run on scratch."""
+    """Bind authority to the home session, even when calls run on scratch.
+
+    ``wake`` grants ``--wake``. It is called with the recipient once the
+    note is in its inbox."""
     store = home.store
     if store is None:
         raise ValueError("send_to needs a shared store")
@@ -329,9 +358,13 @@ def sender(
         recipients = tuple(validate_session_id(s) for s in recipients)
 
     def send(ctx: Any) -> None:
-        if len(ctx.args) != 3 or any(a.startswith("--") for a in ctx.args[1:]):
-            raise ValueError(SEND_HELP)
-        _, target, text = ctx.args
+        args = list(ctx.args[1:])
+        waking = wake is not None and "--wake" in args
+        if waking:
+            args.remove("--wake")
+        if len(args) != 2 or any(a.startswith("--") for a in args):
+            raise ValueError(SEND_HELP if wake is None else WAKE_HELP)
+        target, text = args
         if text == "-":
             text = ctx.stdin.read()
             if not text.strip():
@@ -347,9 +380,18 @@ def sender(
         ):
             raise ValueError("Recipient unavailable")
         store.inbox(target).put(
-            text, kind="event", label=f"session {home.session}", passive=True
+            text, kind="event", label=f"session {home.session}", passive=not waking
         )
-        ctx.stdout.write(f"Queued for {target}'s next turn.\n")
+        if not waking:
+            ctx.stdout.write(f"Queued for {target}'s current or next turn.\n")
+            return
+        assert wake is not None
+        outcome = "waiting"
+        try:
+            outcome = wake(target)
+        except Exception:  # The note is queued, so a failure here is no failed send.
+            _LOG.warning("could not wake session %s", target, exc_info=True)
+        ctx.stdout.write(_WOKEN.get(outcome, _WOKEN["waiting"]).format(target))
 
     return send
 
@@ -363,6 +405,7 @@ def terminal_sessions(
     delegate_wait: Event,
     *,
     send: Callable[[Any], None] | None = None,
+    send_help: str = SEND_HELP,
     directory: Callable[[Any], Any] | None = None,
     calls: Any = None,
 ) -> Iterator[None]:
@@ -373,7 +416,7 @@ def terminal_sessions(
         args = list(ctx.args)
         help_text = (
             (HELP if sessions else "")
-            + (SEND_HELP if send else "")
+            + (send_help if send else "")
             + (DIRECTORY_HELP if directory else "")
         )
         if directory and args == ["directory", "--help"]:

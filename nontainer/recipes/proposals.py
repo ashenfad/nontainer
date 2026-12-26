@@ -179,6 +179,7 @@ def notify(store: Store, item: Proposal):
         kind="event",
         label="proposed change",
         passive=True,
+        hold=True,
     )
 
 

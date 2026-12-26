@@ -889,7 +889,12 @@ class Forge:
                     and self.store.exists(recipient)
                 ):
                     self.store.inbox(recipient).put(
-                        text, id=event, label="ws-gh", kind="event", passive=True
+                        text,
+                        id=event,
+                        label="ws-gh",
+                        kind="event",
+                        passive=True,
+                        hold=True,
                     )
                 delivered.append(event)
             except Exception:

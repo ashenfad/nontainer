@@ -77,7 +77,7 @@ from ..workspace import Workspace
 from . import _agno_calls
 from .render import PYTHON_UI_NOTE, ToolsMode, toolkit_instructions
 from .tools import Calls, SessionsInterface, ToolOutput, Toolset
-from .wssessions import SessionDirectory
+from .wssessions import SessionDirectory, WakePeer
 
 _logger = logging.getLogger("nontainer.adapters.agno")
 
@@ -1172,6 +1172,7 @@ class WorkspaceTools(Toolkit):
         sessions_interface: SessionsInterface = "tool",
         session_directory: SessionDirectory | None = None,
         send_to: Iterable[str] | Callable[[], Iterable[str]] | None = None,
+        wake_peer: WakePeer | None = None,
         commit: str = "call",
         session_db: Any = None,
         inbox: Inbox | None = None,
@@ -1208,7 +1209,8 @@ class WorkspaceTools(Toolkit):
 
         ``session_directory`` lists host-selected peers in the terminal.
         ``send_to`` separately permits passive notes to the named sessions
-        from the terminal, even without a delegation runner.
+        from the terminal, even without a delegation runner. ``wake_peer``
+        adds ``--wake`` to it (see :class:`~nontainer.adapters.tools.Toolset`).
 
         ``vision``: whether the driving model accepts image input.
         With ``False``, ``view_image`` isn't registered and ``test_app``
@@ -1345,6 +1347,7 @@ class WorkspaceTools(Toolkit):
             sessions_interface=sessions_interface,
             session_directory=session_directory,
             send_to=send_to,
+            wake_peer=wake_peer,
             terminal_primer=terminal_primer,
             python_primer=python_primer,
             vision=vision,
