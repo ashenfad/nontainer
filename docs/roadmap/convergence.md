@@ -235,8 +235,10 @@ The contract is `sessions/peers.json` in the shared cases.
 | What about scheduled commands? | They can be granted the directory but not `send`, as now. |
 | Which adapters offer it? | MCP has the directory but not `send`. Keep that unless a use appears. |
 
-A message is a passive note that never starts a turn. Letting a desk wake
-the editor would be a separate grant.
+A message is a passive note that never starts a turn. A turn already running
+reads it at its next tool result. Letting a desk wake the editor is a separate
+grant (`wake_peer`, `wakePeer` in agex-ts), within the editor's own limit on
+automatic turns.
 
 **Published apps need no command of their own.** Both stacks publish to
 store tags, which `ws-git` reads and `ws-git tag --store` lists. agex-studio

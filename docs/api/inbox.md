@@ -134,10 +134,11 @@ the file lookup. A custom inbox can pass `schedule_origins`, a callable
 that returns the set of schedule names at head.
 
 **Passive events.** Use `put(text, kind="event", passive=True)` for
-information that can wait until the next independently started turn.
-The note is automatically held. It is visible in `pending()` and skipped
-by `drain()`. It cannot satisfy `wait()`, `await_pending()` or `Wake.next()`
-alone. A host implementing its own wake policy must ignore passive notes
+information that is not worth starting a turn for. A running turn reads
+the note at its next tool result (`drain()`). Otherwise it opens the next
+turn something else starts. It is visible in `pending()` but cannot satisfy
+`wait()`, `await_pending()` or `Wake.next()` alone. Add `hold=True` to keep
+it out of a turn already running. A host implementing its own wake policy must ignore passive notes
 when deciding whether to start a turn and recheck the trigger at delivery.
 Include them with `turn.opening(woken=False)` on a user turn or with
 the reports on an independently triggered wake.
@@ -187,8 +188,8 @@ A host that starts a turn for what is waiting once a run ends hands
 it over with `turn.opening()`, or with
 [`wake.take`](#the-wake-policy-nontainerwake) for a message of its own.
 When the person supplies a prompt, `turn.opening(woken=False)` takes
-the held notes so the host can send them alongside that prompt. Every
-drain is atomic, so simultaneous deliveries each go to one reader.
+the held notes and the events so the host can send them alongside that
+prompt. Every drain is atomic, so simultaneous deliveries each go to one reader.
 
 **Leases on deliveries.** A turn can die holding notes it delivered:
 its process crashed, and nothing will settle its attempt or put it

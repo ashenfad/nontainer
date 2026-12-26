@@ -620,10 +620,52 @@ def test_send_without_waking_or_forking_recipient(tmp_path, mode, delegate):
             "event",
             "fix details",
         )
-        assert note.passive and note.hold
-        assert not box.drain() and not box.wait(0)
+        assert note.passive and not note.hold
+        assert not box.wait(0)
         assert Wake().next(box) == Idle()
         with other.turn("human", inbox=box) as turn:
             text = turn.opening(woken=False)
             assert "event from session home" in text and "fix details" in text
         assert not box.pending() and not box.delivered()
+
+
+def test_wake_peer_is_asked_once_the_note_is_queued():
+    outcomes: list = []
+
+    def wake(session):
+        # what a host reads to decide: the note is already there
+        (note,) = store.inbox(session).pending()
+        assert not note.passive and not note.hold
+        store.inbox(session).withdraw(note.id)
+        return outcomes.pop(0)()
+
+    def broken():
+        raise RuntimeError("host trouble")
+
+    with Store(memory=True) as store, store.open("home") as ws, store.open("peer"):
+        with pytest.raises(ValueError, match="wake_peer needs send_to"):
+            Toolset(ws, wake_peer=wake)
+        tools = Toolset(ws, send_to=["peer"], wake_peer=wake)
+        outcomes += [lambda: "waking", broken, lambda: None]
+        for said in ("A turn is starting", "can't start one", "can't start one"):
+            result = tools.terminal("ws-sessions send peer --wake 'the app is down'")
+            assert not result.is_error and said in result.text
+        # refused or empty, and the host is not asked
+        assert tools.terminal("ws-sessions send --wake home hi").is_error
+        assert not tools.terminal("echo | ws-sessions send --wake peer -").is_error
+        assert not outcomes and not store.inbox("peer").pending()
+
+
+def test_a_wake_spends_the_recipients_budget():
+    from nontainer.wake import Spent, Wake, Woken
+
+    with Store(memory=True) as store, store.open("home") as ws, store.open("peer"):
+        tools = Toolset(ws, send_to=["peer"], wake_peer=lambda _: "waking")
+        box, policy = store.inbox("peer"), Wake(budget=1)
+        tools.terminal("ws-sessions send --wake peer one")
+        decision = policy.next(box)
+        assert isinstance(decision, Woken)
+        policy.take(box, decision)
+        policy.ended("completed")
+        tools.terminal("ws-sessions send --wake peer two")
+        assert isinstance(policy.next(box), Spent)

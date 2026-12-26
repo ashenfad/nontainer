@@ -81,7 +81,13 @@ from .render import (
     resolve_tools_mode,
     terminal_description,
 )
-from .wssessions import SessionDirectory, directory_reader
+from .wssessions import (
+    SEND_HELP,
+    WAKE_HELP,
+    SessionDirectory,
+    WakePeer,
+    directory_reader,
+)
 
 if TYPE_CHECKING:
     from ..calls import Landing
@@ -620,6 +626,12 @@ class Toolset:
     on each ``ws-sessions directory`` call. It grants discovery independently
     of delegation and ``send_to``.
 
+    ``wake_peer`` adds ``--wake`` to ``ws-sessions send``. It is called with
+    the recipient's session ID once the note is queued, on the thread running
+    the call. Start a turn there if one may start, within the limits that
+    session has on automatic turns, and return ``"running"``, ``"waking"`` or
+    ``"waiting"`` for the sender to be told.
+
     ``inbox`` is where the person's notes wait: a detaching call listens
     to it, a ``sessions`` wait ends for a note there, a detached call's
     end is told in it, and a helper built from a runner puts its answers
@@ -702,6 +714,7 @@ class Toolset:
         sessions_interface: SessionsInterface = "tool",
         session_directory: SessionDirectory | None = None,
         send_to: Iterable[str] | Callable[[], Iterable[str]] | None = None,
+        wake_peer: WakePeer | None = None,
         terminal_primer: str | None = None,
         python_primer: str | None = None,
         vision: bool = True,
@@ -742,11 +755,14 @@ class Toolset:
             if session_directory is not None
             else None
         )
+        if wake_peer is not None and send_to is None:
+            raise ValueError("wake_peer needs send_to")
         self._send = None
+        self._wake_peer = wake_peer
         if send_to is not None:
             from .wssessions import sender
 
-            self._send = sender(workspace, send_to)
+            self._send = sender(workspace, send_to, wake_peer)
         if calls not in ("in_place", "fork"):
             raise ValueError(f"calls must be 'in_place' or 'fork': {calls!r}")
         if wait_limit is not None and not wait_limit > 0:
@@ -944,7 +960,8 @@ class Toolset:
         if self._send is not None:
             descriptions["terminal"] += (
                 '\nUse ws-sessions send SESSION "note" or pipe to ws-sessions send SESSION - '
-                "to leave information for another session’s next turn without waking it."
+                "to leave information for another session. One at work reads it with its "
+                "next tool result, an idle one when its next turn starts."
             )
         self._descriptions = descriptions
 
@@ -1269,6 +1286,7 @@ class Toolset:
                 self.wakes,
                 delegate_wait,
                 send=self._send,
+                send_help=SEND_HELP if self._wake_peer is None else WAKE_HELP,
                 directory=self._directory,
                 calls=self.call_table,
             ):

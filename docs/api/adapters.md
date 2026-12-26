@@ -15,6 +15,8 @@ Toolset(
     sessions: SessionRunner | Sessions | None = None,
     sessions_interface: "tool" | "terminal" = "tool",
     session_directory: SessionDirectory | None = None,
+    send_to: Iterable[str] | Callable[[], Iterable[str]] | None = None,
+    wake_peer: WakePeer | None = None,  # allows send --wake
     terminal_primer: str | None = None,
     python_primer: str | None = None,
     vision: bool = True,                # False: no view_image (test_app's output
@@ -435,6 +437,8 @@ told it was stopped in a note, unless the stop was quiet.
 **Peer discovery.** Pass [`session_directory`](../sessions.md#session-directory)
 to enable `ws-sessions directory` independently of delegation. The callback
 returns an iterable of `SessionPeer` values from `nontainer.adapters.wssessions`.
+Pass [`send_to`](../sessions.md#leaving-a-note) to enable `ws-sessions send`, and
+`wake_peer` with it to allow `--wake`.
 
 **Terminal delegation.** Choose [`sessions_interface="terminal"`](../sessions.md#terminal-delegation)
 to expose `ws-sessions` during terminal calls. The harness may pass

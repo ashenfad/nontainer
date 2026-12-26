@@ -429,3 +429,16 @@ def test_woken_turn_rechecks_trigger_before_delivering_passive_notes(asynchronou
         with ws.turn(inbox=inbox) as turn:
             assert "shared fix" in turn.opening(woken=False)
         assert not inbox.pending()
+
+
+def test_a_running_turn_reads_a_passive_note_unless_it_is_held():
+    from nontainer import Store
+
+    with Store(memory=True) as store, store.open("reader") as ws:
+        inbox = ws.inbox()
+        with ws.turn(inbox=inbox) as turn:
+            inbox.put("now", kind="event", passive=True)
+            held = inbox.put("later", kind="event", passive=True, hold=True)
+            assert [note.text for note in turn.deliver()[1]] == ["now"]
+            assert turn.deliver() == ("", [])
+        assert inbox.pending() == [held]

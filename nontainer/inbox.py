@@ -181,7 +181,8 @@ class Note:
     """What an earlier failed turn did after reading this note."""
 
     passive: bool = False
-    """An informational event that can accompany a turn but never start one."""
+    """An informational event that never starts a turn. A running turn reads
+    it at a tool result, and any other turn at its opening."""
 
     _schedule_texts: tuple[_ScheduleText, ...] = field(
         default=(), repr=False, compare=False
@@ -891,7 +892,7 @@ class Inbox:
             answer=answer,
             images=_check_images(images),
             origin=origin,
-            hold=hold or passive,
+            hold=hold,
             passive=passive,
             final=final,
             command=command,
@@ -1228,7 +1229,9 @@ class Inbox:
                 note = added.get(row.id) or bodies.get(row.id)
                 if note is None:
                     continue
-                if held_only and not note.hold:
+                # A person's prompt opens with these. The rest come with a
+                # tool result, or start the turn after.
+                if held_only and not (note.hold or note.kind == "event"):
                     continue
                 if note.hold:
                     if not opening:

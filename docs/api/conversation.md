@@ -347,8 +347,8 @@ counts any more.
 A woken turn opens with `turn.opening()`. The opening notes settle
 with the turn. They return to the queue if rendering fails or if the
 woken turn fails. A turn started by the person can use
-`turn.opening(woken=False)` to take held schedule notes and include
-them alongside the person's prompt. A host that sends the queued
+`turn.opening(woken=False)` to take held schedule notes and events and
+include them alongside the person's prompt. A host that sends the queued
 notes as its own standalone message can use `wake.take(inbox, decision)`
 and report the outcome to `wake.ended`. See [the wake policy](inbox.md#the-wake-policy).
 

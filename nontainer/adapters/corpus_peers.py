@@ -2,8 +2,9 @@
 what a note does to the session it is left for.
 
 Each :class:`Script` opens its sessions on a fresh memory store, grants
-the first one a directory (``peers``) and recipients (``send_to``), and
-runs its steps. Recording it (:func:`record`) keeps every terminal call's
+the first one a directory (``peers``) and recipients (``send_to``), with
+``--wake`` when ``wake`` says what the host answers it with, and runs its
+steps. Recording it (:func:`record`) keeps every terminal call's
 stdout, stderr and exit code, so a port replays the steps and compares.
 How a tool lays those out for its model is each port's own.
 
@@ -21,6 +22,9 @@ token is opaque and each port makes its own, so those are named too:
   start a turn there (``wakes``).
 - :class:`Prompted` — a turn the person starts in a session, with the
   notes it opens with (``null`` for none).
+- :class:`Begin`, :class:`ToolResult` and :class:`End` — the same turn in
+  parts, so that other steps can run during it. A tool result keeps the
+  notes that come with it (``null`` for none).
 
 The commands belong to a toolset, so this lives with the adapters rather
 than in ``nontainer.conformance``, which is core. ``python -m
@@ -39,9 +43,12 @@ from typing import Any, Union
 
 from ..conformance.wsgit import _Names
 from ..traces import TraceRun
+from .wssessions import PeerWake
 
 __all__ = [
+    "Begin",
     "Converse",
+    "End",
     "FILE",
     "Inbox",
     "Peer",
@@ -49,6 +56,7 @@ __all__ = [
     "Run",
     "SCRIPTS",
     "Script",
+    "ToolResult",
     "Write",
     "export",
     "record",
@@ -93,7 +101,22 @@ class Prompted:
     session: str
 
 
-Step = Union[Run, Converse, Write, Inbox, Prompted]
+@dataclass(frozen=True)
+class Begin:
+    session: str
+
+
+@dataclass(frozen=True)
+class ToolResult:
+    session: str
+
+
+@dataclass(frozen=True)
+class End:
+    session: str
+
+
+Step = Union[Run, Converse, Write, Inbox, Prompted, Begin, ToolResult, End]
 
 
 @dataclass(frozen=True)
@@ -103,6 +126,7 @@ class Script:
     sessions: tuple[str, ...]
     peers: tuple[Peer, ...] | None = None
     send_to: tuple[str, ...] | None = None
+    wake: PeerWake | None = None
     steps: tuple[Step, ...] = ()
 
 
@@ -136,6 +160,7 @@ def record(script: Script) -> dict[str, Any]:
         opened[session].commit()
 
     steps: list[dict[str, Any]] = []
+    turns: dict[str, tuple[Any, Any]] = {}
     try:
         for name in script.sessions:
             opened[name] = store.open(name)
@@ -150,6 +175,7 @@ def record(script: Script) -> dict[str, Any]:
                 SessionPeer(p.session, p.title, p.description) for p in peers
             ],
             send_to=script.send_to,
+            wake_peer=None if script.wake is None else lambda _: script.wake,
         )
         # The grant lasts only while the tool runs its terminal, so the
         # result is read from the workspace call the tool makes.
@@ -218,6 +244,25 @@ def record(script: Script) -> dict[str, Any]:
                 steps.append(
                     {"kind": "prompted", "session": step.session, "text": text}
                 )
+            elif isinstance(step, Begin):
+                ws = opened[step.session]
+                running = ws.turn(inbox=ws.inbox())
+                turn = running.__enter__()
+                turns[step.session] = (running, turn)
+                text = turn.opening(woken=False)
+                steps.append({"kind": "begin", "session": step.session, "text": text})
+            elif isinstance(step, ToolResult):
+                text, _ = turns[step.session][1].deliver()
+                steps.append(
+                    {
+                        "kind": "tool_result",
+                        "session": step.session,
+                        "text": text or None,
+                    }
+                )
+            elif isinstance(step, End):
+                turns.pop(step.session)[0].__exit__(None, None, None)
+                steps.append({"kind": "end", "session": step.session})
             else:  # pragma: no cover - the types above are all there are
                 raise TypeError(f"unknown step {step!r}")
     finally:
@@ -235,6 +280,7 @@ def record(script: Script) -> dict[str, Any]:
             for p in script.peers
         ],
         "send_to": None if script.send_to is None else list(script.send_to),
+        "wake": script.wake,
         "steps": steps,
     }
 
@@ -317,7 +363,7 @@ SCRIPTS: tuple[Script, ...] = (
         ),
     ),
     Script(
-        "a-note-waits-for-the-next-turn",
+        "a-note-waits-for-an-idle-session",
         "send leaves an event that starts no turn, and opens the next one "
         "the person starts.",
         sessions=("home", "reports"),
@@ -330,6 +376,74 @@ SCRIPTS: tuple[Script, ...] = (
             Prompted("reports"),
             Inbox("reports"),
             Prompted("reports"),
+        ),
+    ),
+    Script(
+        "a-note-reaches-a-running-turn",
+        "A session at work reads a note with its next tool result, once. One "
+        "that comes after the last tool result waits, and starts no turn.",
+        sessions=("home", "reports"),
+        send_to=("reports",),
+        steps=(
+            Begin("reports"),
+            Run('ws-sessions send reports "The totals skip March."'),
+            ToolResult("reports"),
+            ToolResult("reports"),
+            Run('ws-sessions send reports "April too."'),
+            End("reports"),
+            Inbox("reports"),
+            Prompted("reports"),
+        ),
+    ),
+    Script(
+        "a-note-that-wakes",
+        "With --wake, an idle session's note asks for a turn, and the sender "
+        "is told that one is starting. A plain note beside it still doesn't.",
+        sessions=("home", "reports", "unlisted"),
+        send_to=("reports",),
+        wake="waking",
+        steps=(
+            Run("ws-sessions send --help"),
+            Run('ws-sessions send reports "For later."'),
+            Inbox("reports"),
+            Run('ws-sessions send --wake reports "The app is down."'),
+            Run("echo 'And the page.' | ws-sessions send reports - --wake"),
+            Inbox("reports"),
+            Run("ws-sessions send --wake unlisted hello"),
+            Run("ws-sessions send --wake reports"),
+            Run("ws-sessions send --wake --wake reports hello"),
+            Run("printf '' | ws-sessions send --wake reports -"),
+        ),
+    ),
+    Script(
+        "a-note-that-wakes-a-running-session",
+        "With --wake, a turn already running reads the note like any other. "
+        "One it never reads asks for the next turn.",
+        sessions=("home", "reports"),
+        send_to=("reports",),
+        wake="running",
+        steps=(
+            Begin("reports"),
+            Run('ws-sessions send --wake reports "The app is down."'),
+            ToolResult("reports"),
+            Run('ws-sessions send --wake reports "The page too."'),
+            End("reports"),
+            Inbox("reports"),
+        ),
+    ),
+    Script(
+        "a-note-that-cannot-wake",
+        "With --wake for a session that can't start a turn by itself now, the "
+        "note is still queued, the sender is told it waits, and it opens the "
+        "turn the person starts.",
+        sessions=("home", "reports"),
+        send_to=("reports",),
+        wake="waiting",
+        steps=(
+            Run('ws-sessions send --wake reports "The app is down."'),
+            Inbox("reports"),
+            Prompted("reports"),
+            Inbox("reports"),
         ),
     ),
     Script(

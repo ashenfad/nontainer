@@ -16,9 +16,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the plain listing, `self` in `--json` and `--jsonl`.
 - Shared cases for `ws-sessions directory` and `send`, in
   `nontainer/conformance/sessions/peers.json`.
+- `ws-sessions send --wake` asks for a turn in the recipient. A host allows
+  it by passing `wake_peer` to `Toolset` or `WorkspaceTools`, which starts
+  the turn and says whether one is running, starting or has to wait.
 
 ### Changed
 
+- A note from `ws-sessions send` reaches a session at work with its next
+  tool result. It used to wait for the session's next turn.
+- `Inbox.put(passive=True)` no longer implies `hold=True`, so a running
+  turn reads a passive note at a tool result. Pass both to keep it for the
+  next turn, as Forge and proposal notices do.
+- `Turn.opening(woken=False)` takes every pending event, not only held notes.
 - Requires `termish>=0.10.0`. In the local terminal, `diff` now exits 0
   when its inputs match, 1 when they differ and 2 for trouble such as a
   missing file. It used to exit 0 for a difference. A command ending in a
