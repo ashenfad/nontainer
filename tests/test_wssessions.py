@@ -648,12 +648,16 @@ def test_wake_peer_is_asked_once_the_note_is_queued():
         tools = Toolset(ws, send_to=["peer"], wake_peer=wake)
         outcomes += [lambda: "waking", broken, lambda: None]
         for said in ("A turn is starting", "can't start one", "can't start one"):
-            result = tools.terminal("ws-sessions send peer --wake 'the app is down'")
+            result = tools.terminal("ws-sessions send peer 'the app is down'")
             assert not result.is_error and said in result.text
         # refused or empty, and the host is not asked
-        assert tools.terminal("ws-sessions send --wake home hi").is_error
-        assert not tools.terminal("echo | ws-sessions send --wake peer -").is_error
+        assert tools.terminal("ws-sessions send home hi").is_error
+        assert not tools.terminal("echo | ws-sessions send peer -").is_error
         assert not outcomes and not store.inbox("peer").pending()
+        # nor for a note that asks for no turn
+        result = tools.terminal("ws-sessions send peer --no-wake 'no rush'")
+        assert "current or next turn" in result.text
+        assert [n.passive for n in store.inbox("peer").pending()] == [True]
 
 
 def test_a_wake_spends_the_recipients_budget():
@@ -662,10 +666,10 @@ def test_a_wake_spends_the_recipients_budget():
     with Store(memory=True) as store, store.open("home") as ws, store.open("peer"):
         tools = Toolset(ws, send_to=["peer"], wake_peer=lambda _: "waking")
         box, policy = store.inbox("peer"), Wake(budget=1)
-        tools.terminal("ws-sessions send --wake peer one")
+        tools.terminal("ws-sessions send peer one")
         decision = policy.next(box)
         assert isinstance(decision, Woken)
         policy.take(box, decision)
         policy.ended("completed")
-        tools.terminal("ws-sessions send --wake peer two")
+        tools.terminal("ws-sessions send peer two")
         assert isinstance(policy.next(box), Spent)

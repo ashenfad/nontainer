@@ -16,9 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the plain listing, `self` in `--json` and `--jsonl`.
 - Shared cases for `ws-sessions directory` and `send`, in
   `nontainer/conformance/sessions/peers.json`.
-- `ws-sessions send --wake` asks for a turn in the recipient. A host allows
-  it by passing `wake_peer` to `Toolset` or `WorkspaceTools`, which starts
-  the turn and says whether one is running, starting or has to wait.
+- `ws-sessions send` can start a turn in an idle recipient. A host allows it
+  by passing `wake_peer` to `Toolset` or `WorkspaceTools`, which starts the
+  turn and says whether one is running, starting or has to wait. An agent
+  passes `--no-wake` for a note that needs nothing done.
 
 ### Changed
 

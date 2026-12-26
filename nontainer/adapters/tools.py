@@ -626,9 +626,9 @@ class Toolset:
     on each ``ws-sessions directory`` call. It grants discovery independently
     of delegation and ``send_to``.
 
-    ``wake_peer`` adds ``--wake`` to ``ws-sessions send``. It is called with
-    the recipient's session ID once the note is queued, on the thread running
-    the call. Start a turn there if one may start, within the limits that
+    ``wake_peer`` lets a ``ws-sessions send`` note start a turn, unless the
+    agent passes ``--no-wake``. It is called with the recipient's session ID
+    once the note is queued, on the thread running the call. Start a turn there if one may start, within the limits that
     session has on automatic turns, and return ``"running"``, ``"waking"`` or
     ``"waiting"`` for the sender to be told.
 
