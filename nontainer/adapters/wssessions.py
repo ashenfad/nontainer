@@ -318,15 +318,15 @@ Leaves an informational note. A session at work reads it with its next tool resu
 an idle one when its next turn starts. Does not wake, fork or request an answer.
 """
 
-WAKE_HELP = """usage: ws-sessions send [--wake] SESSION "note"
+WAKE_HELP = """usage: ws-sessions send [--no-wake] SESSION "note"
 Use - for stdin. Empty stdin skips delivery. Limit 4096 UTF-8 bytes.
-Leaves an informational note. A session at work reads it with its next tool result,
-an idle one when its next turn starts. Does not fork or request an answer.
---wake starts that turn now. Use it only when the session has to act on the note.
+A session at work reads the note with its next tool result. An idle one starts a turn
+for it, if it may. Does not fork or request an answer.
+--no-wake leaves it for an idle session's next turn. Use it when nothing has to be done.
 """
 
 PeerWake = Literal["running", "waking", "waiting"]
-"""What a host did for a ``--wake`` note: a turn is ``running`` there and
+"""What a host did for a note that wakes: a turn is ``running`` there and
 will read it, one is starting (``waking``), or none can start by itself now
 and the note is ``waiting`` for the next."""
 
@@ -346,8 +346,8 @@ def sender(
 ) -> Callable[[Any], None]:
     """Bind authority to the home session, even when calls run on scratch.
 
-    ``wake`` grants ``--wake``. It is called with the recipient once the
-    note is in its inbox."""
+    ``wake`` lets notes start a turn. It is called with the recipient once
+    the note is in its inbox, unless the agent passed ``--no-wake``."""
     store = home.store
     if store is None:
         raise ValueError("send_to needs a shared store")
@@ -359,9 +359,10 @@ def sender(
 
     def send(ctx: Any) -> None:
         args = list(ctx.args[1:])
-        waking = wake is not None and "--wake" in args
-        if waking:
-            args.remove("--wake")
+        waking = wake is not None
+        if "--no-wake" in args:  # Taken without `wake` too.
+            args.remove("--no-wake")
+            waking = False
         if len(args) != 2 or any(a.startswith("--") for a in args):
             raise ValueError(SEND_HELP if wake is None else WAKE_HELP)
         target, text = args

@@ -1210,7 +1210,8 @@ class WorkspaceTools(Toolkit):
         ``session_directory`` lists host-selected peers in the terminal.
         ``send_to`` separately permits passive notes to the named sessions
         from the terminal, even without a delegation runner. ``wake_peer``
-        adds ``--wake`` to it (see :class:`~nontainer.adapters.tools.Toolset`).
+        lets them start a turn there (see
+        :class:`~nontainer.adapters.tools.Toolset`).
 
         ``vision``: whether the driving model accepts image input.
         With ``False``, ``view_image`` isn't registered and ``test_app``

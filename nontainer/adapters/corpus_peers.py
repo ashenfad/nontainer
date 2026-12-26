@@ -2,8 +2,8 @@
 what a note does to the session it is left for.
 
 Each :class:`Script` opens its sessions on a fresh memory store, grants
-the first one a directory (``peers``) and recipients (``send_to``), with
-``--wake`` when ``wake`` says what the host answers it with, and runs its
+the first one a directory (``peers``) and recipients (``send_to``), whose
+notes may start a turn when ``wake`` says what the host answers, and runs its
 steps. Recording it (:func:`record`) keeps every terminal call's
 stdout, stderr and exit code, so a port replays the steps and compares.
 How a tool lays those out for its model is each port's own.
@@ -364,14 +364,16 @@ SCRIPTS: tuple[Script, ...] = (
     ),
     Script(
         "a-note-waits-for-an-idle-session",
-        "send leaves an event that starts no turn, and opens the next one "
-        "the person starts.",
+        "Where the host lets no note wake a session, send leaves an event that "
+        "starts no turn, and opens the next one the person starts. --no-wake "
+        "asks for what happens anyway.",
         sessions=("home", "reports"),
         send_to=("reports",),
         steps=(
             Run('ws-sessions send reports "The totals skip March."'),
             Inbox("reports"),
             Run("printf 'line 1\\nline 2\\n' | ws-sessions send reports -"),
+            Run("ws-sessions send --no-wake reports 'No rush.'"),
             Inbox("reports"),
             Prompted("reports"),
             Inbox("reports"),
@@ -397,50 +399,52 @@ SCRIPTS: tuple[Script, ...] = (
     ),
     Script(
         "a-note-that-wakes",
-        "With --wake, an idle session's note asks for a turn, and the sender "
-        "is told that one is starting. A plain note beside it still doesn't.",
+        "Where the host allows it, a note for an idle session asks for a turn, "
+        "and the sender is told that one is starting. With --no-wake it doesn't.",
         sessions=("home", "reports", "unlisted"),
         send_to=("reports",),
         wake="waking",
         steps=(
             Run("ws-sessions send --help"),
-            Run('ws-sessions send reports "For later."'),
+            Run('ws-sessions send --no-wake reports "For later."'),
+            Run("echo 'This too.' | ws-sessions send reports - --no-wake"),
             Inbox("reports"),
-            Run('ws-sessions send --wake reports "The app is down."'),
-            Run("echo 'And the page.' | ws-sessions send reports - --wake"),
+            Run('ws-sessions send reports "The app is down."'),
+            Run("echo 'And the page.' | ws-sessions send reports -"),
             Inbox("reports"),
-            Run("ws-sessions send --wake unlisted hello"),
-            Run("ws-sessions send --wake reports"),
-            Run("ws-sessions send --wake --wake reports hello"),
-            Run("printf '' | ws-sessions send --wake reports -"),
+            Run("ws-sessions send unlisted hello"),
+            Run("ws-sessions send reports"),
+            Run("ws-sessions send --wake reports hello"),
+            Run("ws-sessions send --no-wake --no-wake reports hello"),
+            Run("printf '' | ws-sessions send reports -"),
         ),
     ),
     Script(
         "a-note-that-wakes-a-running-session",
-        "With --wake, a turn already running reads the note like any other. "
-        "One it never reads asks for the next turn.",
+        "Where the host allows it, a turn already running reads the note with "
+        "its next tool result. One it never reads asks for the next turn.",
         sessions=("home", "reports"),
         send_to=("reports",),
         wake="running",
         steps=(
             Begin("reports"),
-            Run('ws-sessions send --wake reports "The app is down."'),
+            Run('ws-sessions send reports "The app is down."'),
             ToolResult("reports"),
-            Run('ws-sessions send --wake reports "The page too."'),
+            Run('ws-sessions send reports "The page too."'),
             End("reports"),
             Inbox("reports"),
         ),
     ),
     Script(
         "a-note-that-cannot-wake",
-        "With --wake for a session that can't start a turn by itself now, the "
-        "note is still queued, the sender is told it waits, and it opens the "
-        "turn the person starts.",
+        "When the session can't start a turn by itself now, the note is still "
+        "queued, the sender is told it waits, and it opens the turn the person "
+        "starts.",
         sessions=("home", "reports"),
         send_to=("reports",),
         wake="waiting",
         steps=(
-            Run('ws-sessions send --wake reports "The app is down."'),
+            Run('ws-sessions send reports "The app is down."'),
             Inbox("reports"),
             Prompted("reports"),
             Inbox("reports"),

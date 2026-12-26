@@ -93,10 +93,10 @@ bytes per message. A scheduled delegation grant does not include sending.
 
 The event is untrusted. A recipient at work reads it with its next tool
 result. An idle one reads it when something else starts its next turn, since
-the note is [passive](api/inbox.md).
+the note is [passive](api/inbox.md) unless you also pass `wake_peer`.
 
-**Waking the recipient.** Also pass `wake_peer` to let the agent ask for a
-turn with `--wake`:
+**Waking the recipient.** With `wake_peer`, a note starts a turn in an idle
+recipient:
 
 ```python
 def wake_peer(session: str) -> PeerWake:
@@ -108,10 +108,13 @@ Toolset(ws, send_to=peers, wake_peer=wake_peer)
 ```
 
 ```sh
-ws-sessions send --wake calendar-37 "Your app shows no events since this morning."
+ws-sessions send calendar-37 "Your app shows no events since this morning."
+ws-sessions send --no-wake calendar-37 "The slot bug you reported is fixed."
 ```
 
-It is called once the note is queued, on the thread running the terminal
+`--no-wake` leaves a passive note, for news that needs nothing done.
+
+`wake_peer` is called once the note is queued, on the thread running the terminal
 call. The sender is told which of the three happened. The note is an
 ordinary event, so the recipient's [`Wake`](api/inbox.md#the-wake-policy-nontainerwake)
 policy starts the turn and spends one from its budget. **Keep that budget:**
