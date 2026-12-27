@@ -5,21 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 0.36.0 - 2026-12-26
 
 ### Added
 
 - `ws-git diff` takes one state of another session: `<session>@<commit>` or
-  `<session>@<tag>`. It shows what a checkout of that state would change.
+  `<session>@<tag>`. It shows what a checkout of that state would change
+  (#568).
 - A refused ref that is another session's tag now says so, with the spelling
-  that works: `It is another session's tag: main@lib-1.1`.
+  that works: `It is another session's tag: main@lib-1.1` (#568).
 
 ### Changed
 
 - `ws-git tag <name>` prints the tag, its commit and the spelling other
-  sessions use for it. It used to print nothing.
+  sessions use for it. It used to print nothing (#568).
 - `ws-git tag` refuses the name of a session. Such a tag hid the session from
-  `show`, `checkout` and other commands.
+  `show`, `checkout` and other commands (#568).
 
 ## 0.35.0 - 2026-12-26
 
