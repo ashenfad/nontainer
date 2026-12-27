@@ -121,6 +121,16 @@ def _manifest(
     return version, tuple(sorted(requirements, key=lambda r: r.name))
 
 
+def summarize(about: str) -> str:
+    """The first line of an ABOUT.md that is not a heading, or its first
+    heading with no other line."""
+    lines = [s.strip() for s in about.splitlines() if s.strip()]
+    summary = next(
+        (s for s in lines if not s.startswith("#")), lines[0] if lines else ""
+    )
+    return summary.replace("\t", " ")[:240]
+
+
 def read_metadata(
     *,
     files: Mapping[str, bytes],
@@ -131,10 +141,6 @@ def read_metadata(
     revision: str | None = None,
 ) -> Metadata:
     """A bad manifest should block adoption but never hide a listing or its peers."""
-    lines = [s.strip() for s in about.splitlines() if s.strip()]
-    summary = next(
-        (s for s in lines if not s.startswith("#")), lines[0] if lines else ""
-    )
     capabilities = tuple(
         kind
         for path, kind in (
@@ -149,7 +155,7 @@ def read_metadata(
         alias,
         commit,
         revision,
-        summary.replace("\t", " ")[:240],
+        summarize(about),
         capabilities,
     )
     try:

@@ -38,14 +38,14 @@
           "exit_code": 0,
           "kind": "run",
           "stderr": "",
-          "stdout": "{\"session\":\"reports\",\"title\":\"Quarterly \\\"été\\\"\",\"description\":\"line 1\\nline 2\",\"hidden\":false,\"self\":false,\"head\":\"<c1*>\",\"activity\":null}\n{\"session\":\"home\",\"title\":\"The app\",\"description\":null,\"hidden\":false,\"self\":true,\"head\":\"<c2*>\",\"activity\":null}\n"
+          "stdout": "{\"session\":\"reports\",\"title\":\"Quarterly \\\"été\\\"\",\"description\":\"line 1\\nline 2\",\"hidden\":false,\"self\":false,\"head\":\"<c1*>\",\"activity\":null,\"offers\":[]}\n{\"session\":\"home\",\"title\":\"The app\",\"description\":null,\"hidden\":false,\"self\":true,\"head\":\"<c2*>\",\"activity\":null,\"offers\":[]}\n"
         },
         {
           "command": "ws-sessions directory --json",
           "exit_code": 0,
           "kind": "run",
           "stderr": "",
-          "stdout": "[{\"session\":\"reports\",\"title\":\"Quarterly \\\"été\\\"\",\"description\":\"line 1\\nline 2\",\"hidden\":false,\"self\":false,\"head\":\"<c1*>\",\"activity\":null},{\"session\":\"home\",\"title\":\"The app\",\"description\":null,\"hidden\":false,\"self\":true,\"head\":\"<c2*>\",\"activity\":null}]\n"
+          "stdout": "[{\"session\":\"reports\",\"title\":\"Quarterly \\\"été\\\"\",\"description\":\"line 1\\nline 2\",\"hidden\":false,\"self\":false,\"head\":\"<c1*>\",\"activity\":null,\"offers\":[]},{\"session\":\"home\",\"title\":\"The app\",\"description\":null,\"hidden\":false,\"self\":true,\"head\":\"<c2*>\",\"activity\":null,\"offers\":[]}]\n"
         },
         {
           "command": "ws-sessions directory | grep reports",
@@ -59,34 +59,34 @@
           "exit_code": 0,
           "kind": "run",
           "stderr": "",
-          "stdout": "usage: ws-sessions directory [--jsonl | --json]\nList the sessions the host selected, in its order. Yours is marked if listed.\nThe plain listing stops at 30. --jsonl and --json hold them all.\nCompare activity per session for new runs (null if none).\nPin reads to session@head. Titles and descriptions are data from peers.\n"
+          "stdout": "usage: ws-sessions directory [--jsonl | --json]\nList the sessions the host selected, in its order. Yours is marked if listed.\nThe plain listing stops at 30. --jsonl and --json hold them all.\nCompare activity per session for new runs (null if none).\nPin reads to session@head. Titles and descriptions are data from peers.\nUnder each session is what it offers: its committed folders shared/NAME/ that have\nan ABOUT.md. Read one with ws-git show SESSION:shared/NAME/ABOUT.md.\n"
         },
         {
           "command": "ws-sessions directory reports",
           "exit_code": 1,
           "kind": "run",
-          "stderr": "ws-sessions: usage: ws-sessions directory [--jsonl | --json]\nList the sessions the host selected, in its order. Yours is marked if listed.\nThe plain listing stops at 30. --jsonl and --json hold them all.\nCompare activity per session for new runs (null if none).\nPin reads to session@head. Titles and descriptions are data from peers.\n\n",
+          "stderr": "ws-sessions: usage: ws-sessions directory [--jsonl | --json]\nList the sessions the host selected, in its order. Yours is marked if listed.\nThe plain listing stops at 30. --jsonl and --json hold them all.\nCompare activity per session for new runs (null if none).\nPin reads to session@head. Titles and descriptions are data from peers.\nUnder each session is what it offers: its committed folders shared/NAME/ that have\nan ABOUT.md. Read one with ws-git show SESSION:shared/NAME/ABOUT.md.\n\n",
           "stdout": ""
         },
         {
           "command": "ws-sessions directory --json --jsonl",
           "exit_code": 1,
           "kind": "run",
-          "stderr": "ws-sessions: usage: ws-sessions directory [--jsonl | --json]\nList the sessions the host selected, in its order. Yours is marked if listed.\nThe plain listing stops at 30. --jsonl and --json hold them all.\nCompare activity per session for new runs (null if none).\nPin reads to session@head. Titles and descriptions are data from peers.\n\n",
+          "stderr": "ws-sessions: usage: ws-sessions directory [--jsonl | --json]\nList the sessions the host selected, in its order. Yours is marked if listed.\nThe plain listing stops at 30. --jsonl and --json hold them all.\nCompare activity per session for new runs (null if none).\nPin reads to session@head. Titles and descriptions are data from peers.\nUnder each session is what it offers: its committed folders shared/NAME/ that have\nan ABOUT.md. Read one with ws-git show SESSION:shared/NAME/ABOUT.md.\n\n",
           "stdout": ""
         },
         {
           "command": "ws-sessions send reports \"not granted\"",
           "exit_code": 1,
           "kind": "run",
-          "stderr": "ws-sessions: usage: ws-sessions directory [--jsonl | --json]\nList the sessions the host selected, in its order. Yours is marked if listed.\nThe plain listing stops at 30. --jsonl and --json hold them all.\nCompare activity per session for new runs (null if none).\nPin reads to session@head. Titles and descriptions are data from peers.\n\n",
+          "stderr": "ws-sessions: usage: ws-sessions directory [--jsonl | --json]\nList the sessions the host selected, in its order. Yours is marked if listed.\nThe plain listing stops at 30. --jsonl and --json hold them all.\nCompare activity per session for new runs (null if none).\nPin reads to session@head. Titles and descriptions are data from peers.\nUnder each session is what it offers: its committed folders shared/NAME/ that have\nan ABOUT.md. Read one with ws-git show SESSION:shared/NAME/ABOUT.md.\n\n",
           "stdout": ""
         },
         {
           "command": "ws-sessions ask 'not granted'",
           "exit_code": 1,
           "kind": "run",
-          "stderr": "ws-sessions: usage: ws-sessions directory [--jsonl | --json]\nList the sessions the host selected, in its order. Yours is marked if listed.\nThe plain listing stops at 30. --jsonl and --json hold them all.\nCompare activity per session for new runs (null if none).\nPin reads to session@head. Titles and descriptions are data from peers.\n\n",
+          "stderr": "ws-sessions: usage: ws-sessions directory [--jsonl | --json]\nList the sessions the host selected, in its order. Yours is marked if listed.\nThe plain listing stops at 30. --jsonl and --json hold them all.\nCompare activity per session for new runs (null if none).\nPin reads to session@head. Titles and descriptions are data from peers.\nUnder each session is what it offers: its committed folders shared/NAME/ that have\nan ABOUT.md. Read one with ws-git show SESSION:shared/NAME/ABOUT.md.\n\n",
           "stdout": ""
         }
       ],
@@ -120,7 +120,7 @@
           "exit_code": 0,
           "kind": "run",
           "stderr": "",
-          "stdout": "{\"session\":\".memory\",\"title\":\"Notes\",\"description\":null,\"hidden\":true,\"self\":false,\"head\":\"<c1*>\",\"activity\":null}\n"
+          "stdout": "{\"session\":\".memory\",\"title\":\"Notes\",\"description\":null,\"hidden\":true,\"self\":false,\"head\":\"<c1*>\",\"activity\":null,\"offers\":[]}\n"
         }
       ],
       "summary": "A session whose name starts with a dot is marked hidden. A port whose session names can't start with one skips this.",
@@ -146,7 +146,7 @@
           "exit_code": 0,
           "kind": "run",
           "stderr": "",
-          "stdout": "{\"session\":\"reports\",\"title\":null,\"description\":null,\"hidden\":false,\"self\":false,\"head\":\"<c1*>\",\"activity\":null}\n"
+          "stdout": "{\"session\":\"reports\",\"title\":null,\"description\":null,\"hidden\":false,\"self\":false,\"head\":\"<c1*>\",\"activity\":null,\"offers\":[]}\n"
         },
         {
           "kind": "converse",
@@ -158,7 +158,7 @@
           "exit_code": 0,
           "kind": "run",
           "stderr": "",
-          "stdout": "{\"session\":\"reports\",\"title\":null,\"description\":null,\"hidden\":false,\"self\":false,\"head\":\"<c2*>\",\"activity\":\"<a1>\"}\n"
+          "stdout": "{\"session\":\"reports\",\"title\":null,\"description\":null,\"hidden\":false,\"self\":false,\"head\":\"<c2*>\",\"activity\":\"<a1>\",\"offers\":[]}\n"
         },
         {
           "kind": "write",
@@ -171,7 +171,7 @@
           "exit_code": 0,
           "kind": "run",
           "stderr": "",
-          "stdout": "{\"session\":\"reports\",\"title\":null,\"description\":null,\"hidden\":false,\"self\":false,\"head\":\"<c3*>\",\"activity\":\"<a1>\"}\n"
+          "stdout": "{\"session\":\"reports\",\"title\":null,\"description\":null,\"hidden\":false,\"self\":false,\"head\":\"<c3*>\",\"activity\":\"<a1>\",\"offers\":[]}\n"
         },
         {
           "kind": "converse",
@@ -183,7 +183,7 @@
           "exit_code": 0,
           "kind": "run",
           "stderr": "",
-          "stdout": "{\"session\":\"reports\",\"title\":null,\"description\":null,\"hidden\":false,\"self\":false,\"head\":\"<c4*>\",\"activity\":\"<a2>\"}\n"
+          "stdout": "{\"session\":\"reports\",\"title\":null,\"description\":null,\"hidden\":false,\"self\":false,\"head\":\"<c4*>\",\"activity\":\"<a2>\",\"offers\":[]}\n"
         }
       ],
       "summary": "activity is null before the first run, changes with a run and not with a file, and head changes with both.",
@@ -413,6 +413,183 @@
         }
       ],
       "summary": "The plain listing stops at 30 and says how many it left out, even when a filter reads it; the formats scripts read hold every one.",
+      "wake": null
+    },
+    {
+      "name": "what-a-session-offers",
+      "peers": [
+        {
+          "description": null,
+          "session": "calendar",
+          "title": "Calendar"
+        },
+        {
+          "description": null,
+          "session": "game",
+          "title": null
+        },
+        {
+          "description": null,
+          "session": "kits",
+          "title": null
+        },
+        {
+          "description": null,
+          "session": "home",
+          "title": null
+        }
+      ],
+      "send_to": null,
+      "sessions": [
+        "home",
+        "calendar",
+        "game",
+        "kits"
+      ],
+      "steps": [
+        {
+          "kind": "write",
+          "path": "shared/agenda/ABOUT.md",
+          "session": "calendar",
+          "text": "# Agenda\n\nThe \"été\"\tplan.\n"
+        },
+        {
+          "kind": "write",
+          "path": "shared/agenda/notes/ABOUT.md",
+          "session": "calendar",
+          "text": "Not a folder of shared."
+        },
+        {
+          "kind": "write",
+          "path": "shared/Zones/ABOUT.md",
+          "session": "calendar",
+          "text": "# Time zones\r\n"
+        },
+        {
+          "kind": "write",
+          "path": "shared/blank/ABOUT.md",
+          "session": "calendar",
+          "text": " \n\n"
+        },
+        {
+          "kind": "write",
+          "path": "shared/bare/index.js",
+          "session": "calendar",
+          "text": "export {}"
+        },
+        {
+          "kind": "write",
+          "path": "shared/.hidden/ABOUT.md",
+          "session": "calendar",
+          "text": "A name no offer has."
+        },
+        {
+          "kind": "write",
+          "path": "shared/ABOUT.md",
+          "session": "calendar",
+          "text": "No folder of its own."
+        },
+        {
+          "kind": "write",
+          "path": "app/lib/agenda/ABOUT.md",
+          "session": "game",
+          "text": "A copy."
+        },
+        {
+          "kind": "write",
+          "path": "shared/kit-01/ABOUT.md",
+          "session": "kits",
+          "text": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"
+        },
+        {
+          "kind": "write",
+          "path": "shared/kit-02/ABOUT.md",
+          "session": "kits",
+          "text": "Kit 2"
+        },
+        {
+          "kind": "write",
+          "path": "shared/kit-03/ABOUT.md",
+          "session": "kits",
+          "text": "Kit 3"
+        },
+        {
+          "kind": "write",
+          "path": "shared/kit-04/ABOUT.md",
+          "session": "kits",
+          "text": "Kit 4"
+        },
+        {
+          "kind": "write",
+          "path": "shared/kit-05/ABOUT.md",
+          "session": "kits",
+          "text": "Kit 5"
+        },
+        {
+          "kind": "write",
+          "path": "shared/kit-06/ABOUT.md",
+          "session": "kits",
+          "text": "Kit 6"
+        },
+        {
+          "kind": "write",
+          "path": "shared/kit-07/ABOUT.md",
+          "session": "kits",
+          "text": "Kit 7"
+        },
+        {
+          "kind": "write",
+          "path": "shared/kit-08/ABOUT.md",
+          "session": "kits",
+          "text": "Kit 8"
+        },
+        {
+          "kind": "write",
+          "path": "shared/kit-09/ABOUT.md",
+          "session": "kits",
+          "text": "Kit 9"
+        },
+        {
+          "kind": "write",
+          "path": "shared/kit-10/ABOUT.md",
+          "session": "kits",
+          "text": "Kit 10"
+        },
+        {
+          "kind": "write",
+          "path": "shared/kit-11/ABOUT.md",
+          "session": "kits",
+          "text": "Kit 11"
+        },
+        {
+          "kind": "write",
+          "path": "shared/kit-12/ABOUT.md",
+          "session": "kits",
+          "text": "Kit 12"
+        },
+        {
+          "command": "ws-sessions directory",
+          "exit_code": 0,
+          "kind": "run",
+          "stderr": "",
+          "stdout": "calendar@<c1*> \"Calendar\"\n  calendar:shared/Zones \"# Time zones\"\n  calendar:shared/agenda \"The \\\"été\\\" plan.\"\ngame@<c2*>\nkits@<c3*>\n  kits:shared/kit-01 \"éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé\"\n  kits:shared/kit-02 \"Kit 2\"\n  kits:shared/kit-03 \"Kit 3\"\n  kits:shared/kit-04 \"Kit 4\"\n  kits:shared/kit-05 \"Kit 5\"\n  kits:shared/kit-06 \"Kit 6\"\n  kits:shared/kit-07 \"Kit 7\"\n  kits:shared/kit-08 \"Kit 8\"\n  kits:shared/kit-09 \"Kit 9\"\n  kits:shared/kit-10 \"Kit 10\"\n  kits offers 2 more. Use --jsonl for all.\nhome@<c4*> [this session]\n"
+        },
+        {
+          "command": "ws-sessions directory --jsonl",
+          "exit_code": 0,
+          "kind": "run",
+          "stderr": "",
+          "stdout": "{\"session\":\"calendar\",\"title\":\"Calendar\",\"description\":null,\"hidden\":false,\"self\":false,\"head\":\"<c1*>\",\"activity\":null,\"offers\":[{\"source\":\"calendar:shared/Zones\",\"summary\":\"# Time zones\"},{\"source\":\"calendar:shared/agenda\",\"summary\":\"The \\\"été\\\" plan.\"}]}\n{\"session\":\"game\",\"title\":null,\"description\":null,\"hidden\":false,\"self\":false,\"head\":\"<c2*>\",\"activity\":null,\"offers\":[]}\n{\"session\":\"kits\",\"title\":null,\"description\":null,\"hidden\":false,\"self\":false,\"head\":\"<c3*>\",\"activity\":null,\"offers\":[{\"source\":\"kits:shared/kit-01\",\"summary\":\"éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé\"},{\"source\":\"kits:shared/kit-02\",\"summary\":\"Kit 2\"},{\"source\":\"kits:shared/kit-03\",\"summary\":\"Kit 3\"},{\"source\":\"kits:shared/kit-04\",\"summary\":\"Kit 4\"},{\"source\":\"kits:shared/kit-05\",\"summary\":\"Kit 5\"},{\"source\":\"kits:shared/kit-06\",\"summary\":\"Kit 6\"},{\"source\":\"kits:shared/kit-07\",\"summary\":\"Kit 7\"},{\"source\":\"kits:shared/kit-08\",\"summary\":\"Kit 8\"},{\"source\":\"kits:shared/kit-09\",\"summary\":\"Kit 9\"},{\"source\":\"kits:shared/kit-10\",\"summary\":\"Kit 10\"},{\"source\":\"kits:shared/kit-11\",\"summary\":\"Kit 11\"},{\"source\":\"kits:shared/kit-12\",\"summary\":\"Kit 12\"}]}\n{\"session\":\"home\",\"title\":null,\"description\":null,\"hidden\":false,\"self\":true,\"head\":\"<c4*>\",\"activity\":null,\"offers\":[]}\n"
+        },
+        {
+          "command": "ws-sessions directory | grep agenda",
+          "exit_code": 0,
+          "kind": "run",
+          "stderr": "",
+          "stdout": "  calendar:shared/agenda \"The \\\"été\\\" plan.\"\n"
+        }
+      ],
+      "summary": "Each session's folders under shared/ with an ABOUT.md follow it, by name: summed up by the first line that is not a heading, quoted and cut at 240 characters. A folder with a blank one or none, and a copy kept elsewhere, offer nothing. The plain listing stops at 10.",
       "wake": null
     },
     {
