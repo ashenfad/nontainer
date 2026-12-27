@@ -10,7 +10,7 @@ The corpora are synced, and both stacks list files, find peers and leave
 notes the same way. Next, nontainer-studio puts the recipes in front of
 people. What to drop is decided after that.
 
-Two uses on agex-studio drive it:
+Three uses on agex-studio drive it:
 
 - **A character library.** One session maintains posable, animated
   character models. Other sessions build games with them. Today the
@@ -19,9 +19,13 @@ Two uses on agex-studio drive it:
 - **A newsroom.** Reporter sessions collect sources each day, and an
   editor session assigns stories and lays out a paper. This one is still
   an idea.
+- **A calendar.** One session keeps a calendar app, with its events in the
+  app's database. Other sessions want to check it and add to it. The app
+  exists, but no other session can reach its data.
 
-Both need sessions to find each other, read each other's files and leave
-notes. Both stacks now do that with `ws-git` and `ws-sessions`.
+The first two need sessions to find each other, read each other's files and
+leave notes. Both stacks now do that with `ws-git` and `ws-sessions`. The
+calendar needs [routes that other sessions can call](#decided-both-stacks-share-app-handlers).
 
 ## The rule
 
@@ -53,10 +57,15 @@ graduates to the core when all three hold:
 | Python-only | `ws-curl`, `ws-pytest`, `ws-app-cron`, `ws-vitest`, `ws-env`, app serving, executors and isolation, Postgres |
 | Recipe | `ws-service`, `ws-lib`, `ws-commons`, `ws-gh`, `ws-watch`, shared skills, and the dependency lookup |
 
+`ws-service`, app handlers and app-owned schedules are
+[headed for the shared core](#decided-both-stacks-share-app-handlers). They
+join it once agex-ts has them.
+
 Reasons for the Python-only commands:
 
-- `ws-curl`, `ws-pytest` and `ws-app-cron` serve app handlers, which
-  agex-ts apps [don't have](#decided-app-handlers-stay-python-only).
+- `ws-curl` and `ws-app-cron` test app handlers and their schedules, which
+  agex-ts doesn't have yet. Port each with the part it tests.
+- `ws-pytest` tests Python.
 - `ws-vitest` tests browser modules, which agex-ts apps do have. There,
   `run_ts` can already import a module and check it. Port the command if
   agents need more.
@@ -81,28 +90,153 @@ Two consequences:
 - **Share within one store.** A library in a browser's own Studio is out
   of reach for games on a Hub.
 
-## Decided: app handlers stay Python-only
+## Decided: both stacks share app handlers
 
-agex-ts apps are static pages.
-[Its design notes](https://github.com/ashenfad/agex-ts/blob/main/docs/design.md#apps-and-services)
-explain why there is no agent-written backend. The Hub doesn't change
-that. The app bridge already gives an app synced SQLite, model calls and
-tests on a copy of its data. Handlers would also need the Hub running,
-while these apps work offline and publish as static files.
+An app can offer routes, and other sessions can call them. nontainer
+already does this. agex-ts gains the same convention, so a session can ask
+the calendar app what's on this week without waking its agent.
 
-Both stacks should teach the same split instead: logic and SQL in plain
-modules such as `app/lib/stories.js`, with the database passed in. The
-page passes `agex.db`, and agent code passes its own `db`. In nontainer
-the split leaves thin handlers over a module. This is guidance for each
-app skill, with no new API, so it can land at any time.
+This replaces an earlier decision to keep handlers Python-only, which said
+that handlers need a server, while agex-ts apps work offline and publish as
+static files. That holds for Python. A JavaScript handler can run wherever
+the app's data is. The earlier decision also looked only at an app's own
+page, which has `agex.db` and gains little. Between sessions, handlers let
+the app decide what others can see and change.
 
-Three needs remain, none of them for `@agex-ts/world`:
+### The contract
 
-- **Secret keys on a Hub.** Local Studio fills them for an app's
-  requests. A Hub refuses.
-- **Rules a visitor can't bypass,** such as other people posting to an
-  app. That needs an always-on server with accounts.
-- **A clock for a published app.** It has none.
+nontainer's handlers follow the Next.js and SvelteKit idiom, so the
+JavaScript form is that idiom itself:
+
+```js
+// app/api/events.js, reached as /api/events
+import { db } from 'host'
+import { upcoming } from '../lib/calendar.js'
+
+export async function GET(request) {
+  const days = Number(new URL(request.url).searchParams.get('days') ?? 7)
+  return Response.json({ events: await upcoming(db, days) })
+}
+```
+
+| | nontainer | agex-ts |
+| --- | --- | --- |
+| `/api/events` | `app/api/events.py` | `app/api/events.js` |
+| Methods | `get(req)`, `post(req)` and so on | `GET(request)`, `POST(request)` and so on |
+| Request and response | nontainer's `Request`, and plain values or a `Response` | The web's `Request` and `Response` |
+| Host objects | Free names, or `from host import db` | `import { db } from 'host'` |
+| Private | `_name.py`, never reached by a request | `_name.js`, the same |
+
+Shared cases pin the routing, the statuses for a missing route or method,
+and which routes stay private. How a handler reads its request follows each
+language.
+
+**Keep handlers thin.** Logic and SQL go in plain modules such as
+`app/lib/calendar.js`, with the database passed in. The page passes
+`agex.db` and a handler passes `db`, so both give the same answer. An app
+that nobody else calls needs no handlers.
+
+In a trial, the agex-ts kernel ran a file like this unchanged, reading and
+writing a throwaway database.
+
+### Calling another session
+
+- **`ws-service` is the way in, in both stacks.** The app lists its routes
+  in `service.toml`, and nothing else can be called. A session that depends
+  on them records it in `ws-services.toml`, and `ws-service call` makes a
+  single call.
+- **The app's own committed code answers,** with its own database. The
+  caller gets only the response. It never holds the database.
+- **No agent wakes and no model runs.** For work that needs judgment, send
+  a note.
+- **It runs where the app's session lives:** on the Hub for a Hub's session,
+  or in the browser for a local one.
+
+This keeps to the [store boundary](#decided-the-store-is-the-read-boundary).
+Any session can read the app's files. The routes limit what it can do with
+the app's data.
+
+A read-only `db` for other sessions would be less work. But every caller
+would have to understand the app's tables, all of them would be open, and
+nothing would record who depends on them.
+
+### Saying what a session offers
+
+A title such as "Calendar" doesn't say that a session has routes to call or
+a library to copy. Commons already has a convention for that, and both
+stacks share it: a folder `shared/NAME/`, with an `ABOUT.md` whose first
+lines say what the thing is, and a `service.toml` when it has routes.
+**`ws-sessions directory` lists these under each session,** so an agent
+finds a session and what it offers in one step.
+
+- **Only `shared/` counts.** A game that copies a library gets its `ABOUT.md`
+  too, under `app/lib/`. Listing those would make every game look like the
+  library's owner. In agex-studio the library stays in `app/lib/NAME`, and
+  the entry in `shared/` points to it.
+- **`SESSION:shared/NAME` names an offer.** `ws-services.toml` already
+  records it that way. Display names can repeat.
+- **The skills for libraries and routes make the entry part of the job.** In
+  the lab, no operational app listed itself when built, and all four did
+  when asked.
+
+agex-ts takes none of the rest of Commons: the `/commons` mount, ranked
+search, `ws-lib` and `ws-watch` stay [on trial here](#which-recipes-to-keep).
+
+### Schedules an app owns
+
+An app can also declare its own jobs, as nontainer's do.
+`app/api/_cron.js` returns the list, and a private handler does the work:
+
+```js
+// app/api/_cron.js
+import { db } from 'host'
+
+export async function GET() {
+  const { rows } = await db.query('SELECT id, due FROM reminders WHERE active = 1')
+  return Response.json(rows.map(({ id, due }) =>
+    ({ id: `reminder-${id}`, at: due, route: '_remind', body: { id } })))
+}
+```
+
+`_remind.js` exports `POST(request, { cron })`, where `cron` has nontainer's
+`id`, `due` and `fire`. The entries keep nontainer's format, so the timing
+rules share their cases. `ws-cron` stays for work that belongs to the
+session and not to the app.
+
+**On agex-studio, only a Hub runs them.** It has one clock, which runs
+whether or not a device is connected, so no job runs twice. A paired device
+never runs `_cron.js` or a private handler. It shows the data and edits it,
+and its changes reach the Hub when it syncs. Studio without a Hub leaves
+these schedules out, and the skill says so.
+
+Four limits to design for or teach:
+
+- **Conflicts.** If a job changes a row that a device also changed offline,
+  the Hub refuses that device's whole batch. Jobs should write rows of their
+  own, such as a `reminders_sent` table.
+- **Late edits.** A change made offline reaches the clock only after a sync,
+  so a job can still run at the old time.
+- **Reaching the person.** A Hub can't send a push notification. A reminder
+  could wait in the app, or go to the app's session as a note.
+- **Keys.** A Hub refuses an app's request that names a secret, so a job
+  can't use those services.
+
+### What handlers don't give
+
+- **Rules a visitor can't bypass,** such as other people posting to an app.
+  In a published app all the code runs in the visitor's browser. This needs
+  an always-on server with accounts.
+- **A clock for a published app.** On agex-studio it is a static page, with
+  nothing to run its jobs.
+- **One app calling another from its page.** Agents come first. A device
+  may hold only one of the two databases, so this needs its own design.
+
+### Still open
+
+- **Whether a page calls its own routes** with `fetch('/api/...')`. It
+  would be familiar, but `agex.db` already covers it.
+- **Whether delegates and scheduled commands may call routes.** A morning
+  briefing that reads the calendar is a good reason to allow at least `GET`.
 
 ## Which recipes to keep
 
@@ -114,7 +248,7 @@ they can't do as well without it.
 | Recipe | Likely benefit | Plan |
 | --- | --- | --- |
 | Dependency lookup | Shows what a deletion or change will break | Keep. First into Studio |
-| Services | Live records between apps. `ws-service` checks that a route exists and shows when a connection has broken | Keep |
+| Services | Live records between apps. `ws-service` checks that a route exists and shows when a connection has broken | Keep, and [share with agex-ts](#decided-both-stacks-share-app-handlers) |
 | `ws-lib` | Records which version each session copied, reports newer ones and refuses to overwrite local edits | Keep the record and the outdated check. The installer is open |
 | Shared skills | Offers a peer's skill without being asked for it | Keep |
 | Commons search | Finds work by what it offers, not only by title | Open. It should matter more as sessions multiply |
@@ -241,6 +375,20 @@ session it starts no turn, unless the host grants that separately (`wake_peer`,
 waking is the default, and a desk passes `--no-wake` for news that needs
 nothing done.
 
+**New sessions get pet names,** such as `sleepy-otter`, in both studios.
+nontainer-studio has them, and both stacks name delegates that way.
+agex-studio's `s-<time>-<random>` is hard to tell apart in a note or a
+command. The name is the session's permanent ID, so:
+
+- Existing sessions keep theirs. Tags, notes and library records use them.
+- Whoever creates the session, the Hub or the browser, checks that the name
+  is free and draws again if it isn't.
+- A deleted session's name isn't used again, since old records would then
+  point to another session.
+- The word list makes 1,024 pairs. Add a third word when they run short.
+
+The title still says what a session is for.
+
 **Published apps need no command of their own.** Both stacks publish to
 store tags, which `ws-git` reads and `ws-git tag --store` lists. agex-studio
 dropped its `ws-studio` command for these.
@@ -276,8 +424,7 @@ is easy to spot.
   ships first**, for the reason below.
 - Show copied libraries, their versions and any newer release.
 - Give agex-studio the same view for library copies, once both stacks
-  share a record. Services don't apply there, because its apps have no
-  handlers.
+  share a record, and for services once it has them.
 
 **Services wait for step 1 because nobody is asked before a connection is
 made.** One agent offers a route, another connects to it, and the caller can
@@ -320,7 +467,33 @@ do as well without it. Turn the others into skills, or move them to
 agex-lab if its rounds still need the code.
 
 Kept recipes then graduate by [the rule](#the-rule), or stay Python-only
-where agex-ts has no use for them, as with services.
+where agex-ts has no use for them.
+
+### Alongside: app handlers in agex-ts
+
+This needs none of the steps above, apart from separating services from
+Commons in step 3 before both stacks can share one `ws-service`.
+
+1. **Offers.** `ws-sessions directory` lists what is under `shared/` in both
+   stacks, with shared cases, and the `shared-libraries` skill adds an entry.
+   This is useful for libraries before any route exists.
+2. **Routes.** `@agex-ts/world` runs a session's handlers, and `ws-service`
+   offers and calls them. Studio wires it up in the browser and on a Hub.
+   Add shared cases for the contract, and rewrite the "no agent-written
+   backend" part of
+   [agex-ts's design notes](https://github.com/ashenfad/agex-ts/blob/main/docs/design.md#apps-and-services).
+3. **Testing and teaching.** Agents can try a route on a copy of the app's
+   data, and the app skill gets a short section on thin handlers.
+4. **Schedules.** The Hub's clock reads `_cron.js`, and reads it again when
+   the app's data changes. A regular check covers a missed change. Agents
+   can list, preview and test the jobs, as with `ws-app-cron`. Decide how a
+   job reaches the person before promising reminders.
+
+Pet names in agex-studio need none of this and can ship at any time.
+
+*Done when* another session can find the calendar, check it and add an event
+without waking its agent, and then when a reminder follows an event that was
+moved on a phone.
 
 ### Alongside: pilot both uses
 
