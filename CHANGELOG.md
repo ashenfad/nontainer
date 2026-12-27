@@ -5,46 +5,49 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 0.35.0 - 2026-12-26
 
 ### Added
 
 - `ws-git tag --store` lists the store tags, newest first, with the title
   the host recorded for each. Every version published with `store.publish`
-  has a tag, so agents can now find published apps as well as read them.
+  has a tag, so agents can now find published apps as well as read them
+  (#562).
 - `ws-sessions directory` marks the caller's own row: `[this session]` in
-  the plain listing, `self` in `--json` and `--jsonl`.
+  the plain listing, `self` in `--json` and `--jsonl` (#562).
 - Shared cases for `ws-sessions directory` and `send`, in
-  `nontainer/conformance/sessions/peers.json`.
-- `ws-sessions send` can start a turn in an idle recipient. A host allows it
-  by passing `wake_peer` to `Toolset` or `WorkspaceTools`, which starts the
-  turn and says whether one is running, starting or has to wait. An agent
-  passes `--no-wake` for a note that needs nothing done.
+  `nontainer/conformance/sessions/peers.json` (#562).
+- `ws-sessions send` starts a turn in an idle recipient when the host passes
+  `wake_peer` to `Toolset` or `WorkspaceTools`. That function starts the turn
+  and says whether one is running, starting or has to wait. An agent passes
+  `--no-wake` for a note that needs nothing done. Without `wake_peer`, no note
+  starts a turn (#564, #565).
 
 ### Changed
 
 - A note from `ws-sessions send` reaches a session at work with its next
-  tool result. It used to wait for the session's next turn.
+  tool result. It used to wait for the session's next turn (#564).
 - `Inbox.put(passive=True)` no longer implies `hold=True`, so a running
   turn reads a passive note at a tool result. Pass both to keep it for the
-  next turn, as Forge and proposal notices do.
-- `Turn.opening(woken=False)` takes every pending event, not only held notes.
+  next turn, as Forge and proposal notices do (#564).
+- `Turn.opening(woken=False)` takes every pending event, not only held notes
+  (#564).
 - Requires `termish>=0.10.0`. In the local terminal, `diff` now exits 0
   when its inputs match, 1 when they differ and 2 for trouble such as a
   missing file. It used to exit 0 for a difference. A command ending in a
   `diff` that finds one now returns exit code 1, with the diff still in
   its output. A scheduled command ending that way is recorded as failed,
-  which counts toward auto-pause.
+  which counts toward auto-pause (#561).
 - The plain `ws-sessions directory` listing stops at 30 sessions and says
-  how many there are. `--json` and `--jsonl` still hold every one.
+  how many there are. `--json` and `--jsonl` still hold every one (#562).
 - A delegate that ran out of wakes no longer counts passive notes among
-  those it left unread.
+  those it left unread (#562).
 
 ### Fixed
 
 - In the local terminal, `diff` reports files that differ only in bytes
   that aren't UTF-8, and `diff -w` ignores CRLF line endings. `xargs` and
-  `find -exec` keep the output of a command that fails.
+  `find -exec` keep the output of a command that fails (#561).
 
 ## 0.34.0 - 2026-12-20
 
