@@ -112,7 +112,9 @@ ws-sessions send calendar-37 "Your app shows no events since this morning."
 ws-sessions send --no-wake calendar-37 "The slot bug you reported is fixed."
 ```
 
-`--no-wake` leaves a passive note, for news that needs nothing done.
+`--no-wake` leaves a passive note, for news that needs nothing done. The
+terminal's description tells the agent about both, and not to answer just to
+say thanks.
 
 `wake_peer` is called once the note is queued, on the thread running the terminal
 call. The sender is told which of the three happened. The note is an

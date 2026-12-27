@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Changed
+
+- With `wake_peer`, the terminal's description now says that a note starts a
+  turn in an idle session, and when to pass `--no-wake`. It used to say that
+  an idle session reads a note when its next turn starts, so agents woke
+  others for news that needed nothing done (#567).
+
 ## 0.36.0 - 2026-12-26
 
 ### Added
