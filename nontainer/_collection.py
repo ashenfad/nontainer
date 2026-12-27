@@ -98,6 +98,59 @@ def visible_fs(fs: VirtualFS, state: Any, root: str) -> VirtualFS | ViewFS:
     return fs if paths is None else ViewFS(fs, paths, root=root)
 
 
+def read_entries(
+    state: Any,
+    session: str,
+    head: str,
+    *,
+    workspace_root: str,
+    root: str,
+    marker: str,
+    describe: Callable[[str, bytes], str | None],
+    marker_size: int | None = None,
+    sources: set[str] | None = None,
+) -> Iterator[Entry]:
+    """The marked directories one committed state holds under root, by name.
+
+    Entries read their files from state, which must outlive them.
+    """
+    prefix = posixpath.join(workspace_root, root).lstrip("/") + "/"
+    fs = VirtualFS(state)
+    visible = visible_fs(fs, state, workspace_root)
+    folders: dict[str, set[str]] = {}
+    # Enumerate keys only. Never fetch private file metadata.
+    for key in state:
+        if not fs._is_vfs_key(key):
+            continue
+        path = fs._decode_path(key).lstrip("/")
+        if not path.startswith(prefix):
+            continue
+        name, _, leaf = path[len(prefix) :].partition("/")
+        if not leaf or not DIRECTORY_NAME.fullmatch(name):
+            continue
+        if sources is not None and f"{session}:{root}/{name}" not in sources:
+            continue
+        if visible is not fs and not visible.isfile("/" + path):
+            continue
+        folders.setdefault(name, set()).add(leaf)
+    for name, paths in sorted(folders.items()):
+        folder = prefix + name
+        # Reject explicit and inferred metadata collisions.
+        if (
+            marker not in paths
+            or fs.metadata_key(folder + "/.source.json") in state
+            or any(p.partition("/")[0] == ".source.json" for p in paths)
+        ):
+            continue
+        files = _Files(visible, folder, paths)
+        data = (
+            files[marker] if marker_size is None else files.prefix(marker, marker_size)
+        )
+        description = describe(name, data)
+        if description is not None:
+            yield Entry(session, f"{root}/{name}", head, files, description)
+
+
 class _Rows(Mapping[str, Entry]):
     """Passing this mapping to a command does not force discovery."""
 
@@ -346,52 +399,19 @@ class Collection:
                         continue
                     hold.callback(repo.branches.delete, ref, expected=head)
                     state = current_layout(repo.snapshot(commit=head))
-                    rows = list(self._entries(state, session, head, sources))
+                    rows = list(
+                        read_entries(
+                            state,
+                            session,
+                            head,
+                            workspace_root=self.workspace_root,
+                            root=self.root,
+                            marker=self.marker,
+                            marker_size=self.marker_size,
+                            describe=self.describe,
+                            sources=sources,
+                        )
+                    )
                     if rows and session != self.viewer:
                         holds.enter_context(hold.pop_all())
                     yield from rows
-
-    def _entries(
-        self,
-        state: Any,
-        session: str,
-        head: str,
-        sources: set[str] | None,
-    ) -> Iterator[Entry]:
-        prefix = posixpath.join(self.workspace_root, self.root).lstrip("/") + "/"
-        fs = VirtualFS(state)
-        visible = visible_fs(fs, state, self.workspace_root)
-        folders: dict[str, set[str]] = {}
-        # Enumerate keys only. Never fetch private file metadata.
-        for key in state:
-            if not fs._is_vfs_key(key):
-                continue
-            path = fs._decode_path(key).lstrip("/")
-            if not path.startswith(prefix):
-                continue
-            name, _, leaf = path[len(prefix) :].partition("/")
-            if not leaf or not DIRECTORY_NAME.fullmatch(name):
-                continue
-            if sources is not None and f"{session}:{self.root}/{name}" not in sources:
-                continue
-            if visible is not fs and not visible.isfile("/" + path):
-                continue
-            folders.setdefault(name, set()).add(leaf)
-        for name, paths in sorted(folders.items()):
-            folder = prefix + name
-            # Reject explicit and inferred metadata collisions.
-            if (
-                self.marker not in paths
-                or fs.metadata_key(folder + "/.source.json") in state
-                or any(p.partition("/")[0] == ".source.json" for p in paths)
-            ):
-                continue
-            files = _Files(visible, folder, paths)
-            data = (
-                files[self.marker]
-                if self.marker_size is None
-                else files.prefix(self.marker, self.marker_size)
-            )
-            description = self.describe(name, data)
-            if description is not None:
-                yield Entry(session, f"{self.root}/{name}", head, files, description)

@@ -1,9 +1,11 @@
 """Host-selected peers and cheap polling, independently of delegation."""
 
 import json
+from collections.abc import Mapping
 from contextlib import nullcontext
 
 import pytest
+from monkeyfs import VirtualFS
 
 from nontainer import SessionIdError, Store, conversation
 from nontainer.adapters.tools import Toolset
@@ -16,6 +18,8 @@ from nontainer.planes import CONVERSATION_INDEX_KEY, LEGACY_SESSION_KEY
 from nontainer.schedule_fires import run_fire
 from nontainer.schedule_registry import ScheduleRegistry
 from nontainer.sessions import Sessions
+from nontainer.views import VIEW_KEY
+from nontainer.wsgit import register_wsgit
 
 
 def record(ws, *ids, harness="agex"):
@@ -56,6 +60,7 @@ def test_directory_scope_and_formats(calls):
                 activity=None,
                 hidden=False,
                 self=False,
+                offers=[],
             ),
             dict(
                 session=".memory",
@@ -65,6 +70,7 @@ def test_directory_scope_and_formats(calls):
                 activity=None,
                 hidden=True,
                 self=False,
+                offers=[],
             ),
         ]
         assert json.loads(tools.terminal("ws-sessions directory --json").text) == rows
@@ -88,13 +94,19 @@ def test_directory_scope_and_formats(calls):
 
 
 @pytest.mark.parametrize("harness", ["agno", "agex"])
-def test_directory_reads_only_the_index_at_the_returned_commit(monkeypatch, harness):
+def test_directory_reads_only_the_index_and_offers_at_the_returned_commit(
+    monkeypatch, harness
+):
     with (
         Store(memory=True) as store,
         store.open("home") as ws,
         store.open("worker") as worker,
     ):
+        worker.files.write("private.txt", "never read")
+        worker.files.write("shared/kit/ABOUT.md", "A kit")
+        worker.files.write("shared/kit/kit.py", "never read either")
         record(worker, "first", harness=harness)
+        about = VirtualFS({})._encode_path("/workspace/shared/kit/ABOUT.md")
         tools = Toolset(ws, session_directory=lambda: [SessionPeer("worker")])
         snapshot = store.repo.snapshot
         head = worker.head
@@ -104,12 +116,28 @@ def test_directory_reads_only_the_index_at_the_returned_commit(monkeypatch, harn
             record(worker, "first", "new", harness=harness)
             state = snapshot(commit=commit)
 
-            class IndexOnly:
-                def get(self, key):
-                    assert key in (CONVERSATION_INDEX_KEY, LEGACY_SESSION_KEY)
-                    return state.get(key)
+            class IndexAndOffers(Mapping):
+                """Names any path. Reads only what the directory shows."""
 
-            return IndexOnly()
+                def __getitem__(self, key):
+                    assert key in (
+                        CONVERSATION_INDEX_KEY,
+                        LEGACY_SESSION_KEY,
+                        VIEW_KEY,
+                        about,
+                    )
+                    return state[key]
+
+                def __iter__(self):
+                    return iter(state)
+
+                def __len__(self):
+                    return len(state)
+
+                def __contains__(self, key):
+                    return key in state
+
+            return IndexAndOffers()
 
         def read():
             return json.loads(tools.terminal("ws-sessions directory --jsonl").text)
@@ -119,6 +147,7 @@ def test_directory_reads_only_the_index_at_the_returned_commit(monkeypatch, harn
             before = read()
         after = read()
         assert before["head"] == head and after["head"] == worker.head
+        assert before["offers"] == [dict(source="worker:shared/kit", summary="A kit")]
         assert before["activity"] and before["activity"] != after["activity"]
         worker.files.write("scratch.txt", "work in progress")
         assert read() == dict(after, head=worker.head)
@@ -264,3 +293,47 @@ def test_directory_includes_selected_user_fork_while_list_reports_jobs():
             assert peer["head"] == copy.head
             (listed,) = json.loads(tools.terminal("ws-sessions list -a --json").text)
             assert listed["name"] == job.name != copy.session
+
+
+def test_offers_are_committed_readable_and_in_view():
+    with Store(memory=True) as store, store.open("home") as ws:
+        with store.open("kit", autocommit=False) as kit:
+            shown = {"session": "kit"}
+            tools = Toolset(
+                ws, session_directory=lambda: [SessionPeer(shown["session"])]
+            )
+
+            def offers(session="kit"):
+                shown["session"] = session
+                result = tools.terminal("ws-sessions directory --json")
+                return json.loads(result.text)[0]["offers"]
+
+            assert offers() == []
+            kit.files.write("shared/poses/ABOUT.md", "Twelve poses")
+            assert offers() == []
+            kit.files.write("shared/bad/ABOUT.md", b"\xff\xfe")
+            kit.files.write("shared/folder/ABOUT.md/x.md", "ABOUT.md is a folder")
+            kit.files.write("shared/later/notes.md", "x")
+            kit.commit()
+            poses = dict(source="kit:shared/poses", summary="Twelve poses")
+            assert offers() == [poses]
+
+            with kit.fork("narrowed", paths=["shared/later"]):
+                assert offers("narrowed") == []
+
+            kit.files.remove("shared/poses/ABOUT.md")
+            kit.commit()
+            assert offers() == []
+
+
+def test_an_offer_is_named_as_ws_git_reads_it():
+    with Store(memory=True) as store, store.open("home") as ws:
+        register_wsgit(ws)
+        with store.open("kit") as kit:
+            kit.files.write("shared/poses/ABOUT.md", "# Poses\n\nTwelve poses")
+            kit.commit()
+        tools = Toolset(ws, session_directory=lambda: [SessionPeer("kit")])
+        listed = tools.terminal("ws-sessions directory").text
+        assert '  kit:shared/poses "Twelve poses"' in listed
+        shown = tools.terminal("ws-git show kit:shared/poses/ABOUT.md").text
+        assert "# Poses" in shown

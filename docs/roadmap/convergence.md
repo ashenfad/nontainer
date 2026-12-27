@@ -474,8 +474,9 @@ where agex-ts has no use for them.
 This needs none of the steps above, apart from separating services from
 Commons in step 3 before both stacks can share one `ws-service`.
 
-1. **Offers.** `ws-sessions directory` lists what is under `shared/` in both
-   stacks, with shared cases, and the `shared-libraries` skill adds an entry.
+1. **Offers (built).** `ws-sessions directory` lists what is under `shared/`
+   in both stacks, with shared cases, and the `shared-libraries` skill adds an
+   entry. It doesn't say which offers have routes: that comes with step 2.
    This is useful for libraries before any route exists.
 2. **Routes.** `@agex-ts/world` runs a session's handlers, and `ws-service`
    offers and calls them. Studio wires it up in the browser and on a Hub.

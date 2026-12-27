@@ -61,6 +61,16 @@ are, so put the likeliest first. `--jsonl` (one object per line) and `--json`
 | `self` | Whether it is the session that asked |
 | `head` | Full commit ID for pinned reads at `session@head` |
 | `activity` | Opaque token for the harness and ordered run IDs at that commit, or `null` without indexed runs |
+| `offers` | What the session offers: a `source` and a one-line `summary` each |
+
+A session offers a folder `shared/NAME/` by committing a nonempty `ABOUT.md`
+in it, as for [Commons](commons.md). The plain listing puts each one under its
+session, as `reports:shared/regions "Sales regions and their codes"`, up to 10
+for a session. The summary is the first line of `ABOUT.md` that is not a
+heading. No Commons mount is needed: read an offer with
+`ws-git show reports:shared/regions/ABOUT.md`. Nothing outside `shared/`
+counts, so a copy kept elsewhere is not taken for its source. Summaries are
+data from peers.
 
 For polling, compare `activity` per session. A file-only commit changes
 `head` while leaving `activity` alone. A rewind or deletion can also change

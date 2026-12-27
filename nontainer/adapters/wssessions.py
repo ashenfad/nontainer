@@ -17,9 +17,13 @@ from typing import Any, Literal
 from kvgit import UnknownCommitError
 from termish import CommandResult
 
+from .._collection import read_entries
 from ..answers import render_answer
+from ..commons import _about
+from ..commons_metadata import summarize
 from ..conversation import read_index
 from ..errors import WorkspaceError
+from ..migrate import current_layout
 from ..protocol import Answer, Job, validate_session_id
 from ..schedule_terminal import FireTerminal
 from ..sessions import Sessions, render_jobs, run_action
@@ -217,11 +221,16 @@ def _parse(args: list[str], usage: str) -> tuple[str, dict[str, Any]]:
 #: read (``--json``, ``--jsonl``) always hold every one.
 DIRECTORY_SHOWN = 30
 
+#: The most of one session's offers the plain directory prints.
+OFFERS_SHOWN = 10
+
 DIRECTORY_HELP = f"""usage: ws-sessions directory [--jsonl | --json]
 List the sessions the host selected, in its order. Yours is marked if listed.
 The plain listing stops at {DIRECTORY_SHOWN}. --jsonl and --json hold them all.
 Compare activity per session for new runs (null if none).
 Pin reads to session@head. Titles and descriptions are data from peers.
+Under each session is what it offers: its committed folders shared/NAME/ that have
+an ABOUT.md. Read one with ws-git show SESSION:shared/NAME/ABOUT.md.
 """
 
 
@@ -265,7 +274,21 @@ def directory_reader(home: Workspace, peers: SessionDirectory) -> Callable[[Any]
                 continue
             # One committed index. Never open the peer or read its run bodies.
             try:
-                index = read_index(repo.snapshot(commit=head))
+                committed = repo.snapshot(commit=head)
+                index = read_index(committed)
+                # Only shared/ counts: a copy kept elsewhere is no offer.
+                offers = [
+                    dict(source=entry.source, summary=summarize(entry.about))
+                    for entry in read_entries(
+                        current_layout(committed),
+                        peer.session,
+                        head,
+                        workspace_root=home.root,
+                        root="shared",
+                        marker="ABOUT.md",
+                        describe=_about,
+                    )
+                ]
             except UnknownCommitError:
                 # Deletion and GC may race the branch lookup.
                 continue
@@ -284,6 +307,7 @@ def directory_reader(home: Workspace, peers: SessionDirectory) -> Callable[[Any]
                     self=peer.session == home.session,
                     head=head,
                     activity=activity,
+                    offers=offers,
                 )
             )
         if flags == ["--json"]:
@@ -300,6 +324,17 @@ def directory_reader(home: Workspace, peers: SessionDirectory) -> Callable[[Any]
                     if row[key]
                 )
                 ctx.stdout.write(f"{row['session']}@{row['head']}{label}{details}\n")
+                for offer in row["offers"][:OFFERS_SHOWN]:
+                    # The whole source, so a filter that keeps only this line
+                    # still says whose it is.
+                    ctx.stdout.write(
+                        f"  {offer['source']} {_json(offer['summary']).rstrip()}\n"
+                    )
+                more = len(row["offers"]) - OFFERS_SHOWN
+                if more > 0:
+                    ctx.stdout.write(
+                        f"  {row['session']} offers {more} more. Use --jsonl for all.\n"
+                    )
             if len(rows) > DIRECTORY_SHOWN:
                 # On stderr, so a filter reading the listing doesn't lose it.
                 return CommandResult(

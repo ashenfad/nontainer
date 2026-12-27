@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Added
+
+- `ws-sessions directory` lists what each session offers: its committed
+  folders `shared/NAME/` that have an `ABOUT.md`, each as
+  `SESSION:shared/NAME` with a one-line summary. Rows from `--json` and
+  `--jsonl` gain `offers`. No Commons mount is needed.
+
 ### Changed
 
 - With `wake_peer`, the terminal's description now says that a note starts a

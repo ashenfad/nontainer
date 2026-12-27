@@ -363,6 +363,40 @@ SCRIPTS: tuple[Script, ...] = (
         ),
     ),
     Script(
+        "what-a-session-offers",
+        "Each session's folders under shared/ with an ABOUT.md follow it, by "
+        "name: summed up by the first line that is not a heading, quoted and "
+        "cut at 240 characters. A folder with a blank one or none, and a copy "
+        "kept elsewhere, offer nothing. The plain listing stops at 10.",
+        sessions=("home", "calendar", "game", "kits"),
+        peers=(Peer("calendar", "Calendar"), Peer("game"), Peer("kits"), Peer("home")),
+        steps=(
+            Write(
+                "calendar", "shared/agenda/ABOUT.md", '# Agenda\n\nThe "été"\tplan.\n'
+            ),
+            Write(
+                "calendar", "shared/agenda/notes/ABOUT.md", "Not a folder of shared."
+            ),
+            Write("calendar", "shared/Zones/ABOUT.md", "# Time zones\r\n"),
+            Write("calendar", "shared/blank/ABOUT.md", " \n\n"),
+            Write("calendar", "shared/bare/index.js", "export {}"),
+            Write("calendar", "shared/.hidden/ABOUT.md", "A name no offer has."),
+            Write("calendar", "shared/ABOUT.md", "No folder of its own."),
+            Write("game", "app/lib/agenda/ABOUT.md", "A copy."),
+            *(
+                Write(
+                    "kits",
+                    f"shared/kit-{n:02}/ABOUT.md",
+                    "é" * 300 if n == 1 else f"Kit {n}",
+                )
+                for n in range(1, 13)
+            ),
+            Run("ws-sessions directory"),
+            Run("ws-sessions directory --jsonl"),
+            Run("ws-sessions directory | grep agenda"),
+        ),
+    ),
+    Script(
         "a-note-waits-for-an-idle-session",
         "Where the host lets no note wake a session, send leaves an event that "
         "starts no turn, and opens the next one the person starts. --no-wake "
