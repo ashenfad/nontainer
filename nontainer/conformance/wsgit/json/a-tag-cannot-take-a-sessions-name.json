@@ -1,0 +1,62 @@
+{
+  "name": "a-tag-cannot-take-a-sessions-name",
+  "steps": [
+    {
+      "command": "echo one > a.txt",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "command": "ws-git commit -m first",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": "[main <c1>] first (1 file)\n"
+    },
+    {
+      "command": "ws-git branch worker",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "command": "ws-git tag worker",
+      "exit_code": 1,
+      "kind": "run",
+      "session": "main",
+      "stderr": "ws-git: 'worker' is a session, so a tag can't take its name: ws-git log worker lists that session's commits and tags.",
+      "stdout": ""
+    },
+    {
+      "command": "ws-git tag -f worker",
+      "exit_code": 1,
+      "kind": "run",
+      "session": "main",
+      "stderr": "ws-git: 'worker' is a session, so a tag can't take its name: ws-git log worker lists that session's commits and tags.",
+      "stdout": ""
+    },
+    {
+      "command": "ws-git tag main",
+      "exit_code": 1,
+      "kind": "run",
+      "session": "main",
+      "stderr": "ws-git: 'main' is a session, so a tag can't take its name: ws-git log main lists that session's commits and tags.",
+      "stdout": ""
+    },
+    {
+      "command": "ws-git tag",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": "(none)\n"
+    }
+  ],
+  "summary": "tag refuses the name of a session, this one's own included: it would answer for that session in every verb that takes a ref."
+}

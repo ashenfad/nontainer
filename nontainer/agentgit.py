@@ -1072,6 +1072,7 @@ class AgentGit:
                 f"{ref!r} is not a commit — sessions are branches, and a "
                 "branch does not switch here. Name a commit from ws-git "
                 "log, or a tag from ws-git tag."
+                f"{self._ws._tagged_elsewhere(ref)}"
             )
         mine = [entry.id for entry in self.log()]
         found = expand_commit(ref, mine, where="in this session's ws-git log")

@@ -426,6 +426,57 @@ SCRIPTS: tuple[Script, ...] = (
             Run("ws-git log worker"),
         ),
     ),
+    Script(
+        "a-release-is-read-by-its-tag",
+        "Another session reads a tag as <session>@<tag>: show, ls, diff and "
+        "checkout take it, and so does the line that made it. The bare name is "
+        "refused, saying whose tag it is, and is never read as theirs.",
+        (
+            Run("mkdir lib && echo one > lib/a.txt"),
+            Run(
+                "ws-git commit -m 'lib 1.0' && ws-git tag lib-1.0 "
+                "&& ws-git show lib-1.0:lib/a.txt "
+                "&& ws-git show main@lib-1.0:lib/a.txt"
+            ),
+            Run("echo two > lib/a.txt"),
+            Run("ws-git commit -m 'lib 1.1'"),
+            Run("ws-git tag lib-1.1"),
+            Run("echo app > app.txt", "other"),
+            Run("ws-git commit -m app", "other"),
+            Run("ws-git show main@lib-1.0:lib/a.txt", "other"),
+            Run("ws-git ls -r main@lib-1.0", "other"),
+            Run("ws-git checkout main@lib-1.0 -- lib && cat lib/a.txt", "other"),
+            Run("ws-git commit -m 'take lib 1.0'", "other"),
+            Run("ws-git diff main@lib-1.1 -- lib", "other"),
+            Run("ws-git diff main@lib-1.1 --stat -- lib", "other"),
+            Run("ws-git diff main@<c2> --stat", "other"),
+            Run("ws-git diff main@lib-1.0 -- lib", "other"),
+            Run("ws-git diff main@lib-1.1 --cached -- lib", "other"),
+            Run("ws-git diff main@nosuch -- lib", "other"),
+            Run("ws-git diff nosuch@lib-1.1 -- lib", "other"),
+            Run("ws-git checkout main@nosuch -- lib", "other"),
+            Run("ws-git checkout lib-1.1 -- lib", "other"),
+            Run("ws-git diff lib-1.1 -- lib", "other"),
+            Run("ws-git diff lib-1.1", "other"),
+            Run("ws-git show lib-1.1", "other"),
+            Run("ws-git show lib-1.1:lib/a.txt", "other"),
+            Run("cat lib/a.txt", "other"),
+        ),
+    ),
+    Script(
+        "a-tag-cannot-take-a-sessions-name",
+        "tag refuses the name of a session, this one's own included: it would "
+        "answer for that session in every verb that takes a ref.",
+        (
+            Run("echo one > a.txt"),
+            Run("ws-git commit -m first"),
+            Run("ws-git branch worker"),
+            Run("ws-git tag worker"),
+            Run("ws-git tag -f worker"),
+            Run("ws-git tag main"),
+            Run("ws-git tag"),
+        ),
+    ),
     # -- branches, merges ----------------------------------------------------
     Script(
         "branch-lists-and-forks",

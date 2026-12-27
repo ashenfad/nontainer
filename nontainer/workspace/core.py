@@ -1837,7 +1837,7 @@ class Workspace:
                 raise CommitNotFoundError(
                     f"nothing to {verb} {text!r}: this store holds no "
                     "session, no store tag and no commit of this session "
-                    "under that name."
+                    f"under that name.{self._tagged_elsewhere(text)}"
                 ) from None
             return f"{self.session}@{commit}", commit
         virtual = parse_blob(self._provider.key_at(head, BLOB_KEY))["head"] or head
@@ -2315,18 +2315,48 @@ class Workspace:
             return tagged
         return Ref(session=text, commit=head)
 
-    @staticmethod
-    def _no_such_ref(name: str) -> str:
+    def _tagged_elsewhere(self, name: str) -> str:
+        """Where a bare name that named nothing here is a ws-git tag, as
+        a sentence to end a refusal with; ``""`` where it is none.
+
+        A ws-git tag is one session's own, so a name read off another
+        session's log or out of its note answers only as
+        ``session@name``. The refusal gives that spelling rather than
+        reading the tag: two sessions may use one name, and which of
+        them was meant is the reader's to say.
+        """
+        from ..agentgit import tags_at
+
+        store = getattr(self, "_store", None)
+        if store is None or not name or "@" in name or ":" in name:
+            return ""
+        found = []
+        for session in sorted(store.sessions()):
+            if session == self.session:
+                continue
+            try:
+                if name in tags_at(self._provider, session):
+                    found.append(f"{session}@{name}")
+            except (ValueError, NotSupportedError, AttributeError, WorkspaceError):
+                continue
+        if not found:
+            return ""
+        more = f" and {len(found) - 3} more" if len(found) > 3 else ""
+        return f" It is another session's tag: {', '.join(found[:3])}{more}."
+
+    def _no_such_ref(self, name: str) -> str:
         """Why a bare name names no state to read.
 
         Such a name is looked for as a session and then as a store tag,
         so a refusal naming only one of the two would send a reader to
         the wrong listing.
         """
+        hint = self._tagged_elsewhere(name)
         return (
             f"unknown session or store tag {name!r}: this store holds no "
             "session and no store tag of that name (ws-git branch lists the "
             "sessions, ws-git tag --store the store tags)"
+            f"{'.' + hint if hint else ''}"
         )
 
     def _adopt_commands(self, new_ws: Workspace) -> None:

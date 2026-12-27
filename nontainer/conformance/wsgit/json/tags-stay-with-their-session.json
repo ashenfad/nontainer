@@ -23,7 +23,7 @@
       "kind": "run",
       "session": "main",
       "stderr": "",
-      "stdout": ""
+      "stdout": "mine -> <c1> (from another session: main@mine)\n"
     },
     {
       "command": "ws-git branch worker",
@@ -63,7 +63,7 @@
       "kind": "run",
       "session": "worker",
       "stderr": "",
-      "stdout": ""
+      "stdout": "theirs -> <c2> (from another session: worker@theirs)\n"
     },
     {
       "command": "ws-git merge worker",

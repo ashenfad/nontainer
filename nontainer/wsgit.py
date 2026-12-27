@@ -140,7 +140,7 @@ _FORMS = {
     "commit": "commit [-m MSG]",
     "reset": "reset",
     "status": "status [--porcelain | -s | --short]",
-    "diff": "diff [<session>] [--cached] [--check] [--stat] [[--] <paths>]",
+    "diff": "diff [<session>[@<commit>]] [--cached] [--check] [--stat] [[--] <paths>]",
     "log": "log [<session>] [-n N] [--all] [-S <string>]",
     "show": "show <ref>[:<path>]",
     "ls": "ls [-r] [--name-only] <ref> [<dir>]",
@@ -195,15 +195,17 @@ usage: ws-git (stage|add|unstage|commit|reset|status|diff|log|show|ls|ls-tree|
                     outstanding, the staged and modified rows in git's
                     XY columns (M changed, A new, D deleted), then a
                     worktrees: block
-  diff [<session>] [--cached] [--check] [--stat] [[--] paths...]
+  diff [<session>[@<commit>]] [--cached] [--check] [--stat]
+       [[--] paths...]
                     unified diff against your last commit; --cached the
                     staged set; --check finds leftover conflict markers;
                     --stat a summary per file. A session name shows what
                     that session changed since the two last met, which
                     is what `merge <session>` brings (git's A...B), or
                     since it began when it was forked from a state you
-                    don't hold; a store tag diffs against the state it
-                    names
+                    don't hold. <session>@<commit>, <session>@<tag> or a
+                    store tag names one state, and shows what taking it
+                    would change in your last commit
   log [<session>] [-n N] [--all] [-S <string>]
                     your own commits, newest first; a session name
                     shows that session's and a store tag the tagged
@@ -232,7 +234,8 @@ usage: ws-git (stage|add|unstage|commit|reset|status|diff|log|show|ls|ls-tree|
   tag               your bookmarks, one "name -> commit" per line
   tag [-f] <name> [<commit>]
                     bookmark a commit of yours, your head by default.
-                    -f moves a name that is taken
+                    -f moves a name that is taken. Other sessions read
+                    it as <your session>@<name>
   tag -d <name>     drop a bookmark. The commit stays where it is
   tag --store       the store tags, newest first, published apps among
                     them, each with its title when the host gave one
@@ -280,10 +283,11 @@ usage: ws-git (stage|add|unstage|commit|reset|status|diff|log|show|ls|ls-tree|
   help              this text
 
 A ref is HEAD, a commit id of seven hex characters or more, a session
-name, <session>@<commit>, a tag of yours, or a store tag — a name the
-host gave a commit so that it outlives its session. A store tag reads
-frozen at that commit, and the verbs that read take one: diff, log,
-show, checkout <ref> -- <paths>, worktree add.
+name, <session>@<commit>, a tag of yours, another session's tag as
+<session>@<tag>, or a store tag — a name the host gave a commit so that
+it outlives its session. A store tag reads frozen at that commit, and
+the verbs that read take one: diff, log, show, checkout <ref> --
+<paths>, worktree add.
 
 While a merge is outstanding nothing else moves the tree: resolve the
 markers and commit, or ws-git merge --abort.
@@ -805,8 +809,23 @@ def _tag(ws: Any, git: AgentGit, ctx: Any, rest: list[str]) -> Any:
             "tag takes a name and optionally a commit (try: -f to move a "
             "name that is taken, -d to drop one).",
         )
-    git.tag(args[0], args[1] if len(args) > 1 else None, force=force)
-    return None  # silent, like git tag
+    name = args[0]
+    if name == ws.session or _is_session(ws, name):
+        # A tag of yours is read before a session, so one named after a
+        # session would answer for it in every verb that takes a ref. It
+        # is also what an agent types to LIST that session's tags.
+        raise ValueError(
+            f"{name!r} is a session, so a tag can't take its name: ws-git log "
+            f"{name} lists that session's commits and tags."
+        )
+    commit = git.tag(name, args[1] if len(args) > 1 else None, force=force)
+    # git says nothing here. A tag is one session's own, so the spelling
+    # that works from another session is worth a line: it is the one to
+    # put in a note.
+    ctx.stdout.write(
+        f"{name} -> {commit[:7]} (from another session: {ws.session}@{name})\n"
+    )
+    return None
 
 
 #: How a stash is spelled back at the verb, git's own numbering: 0 is
@@ -1987,10 +2006,43 @@ def _unknown_pathspec(
             stderr=(
                 f"ambiguous argument {word!r}: unknown session, store tag "
                 "or path. ws-git branch lists the sessions; a pathspec has "
-                "to name something in your tree."
+                f"to name something in your tree.{ws._tagged_elsewhere(word)}"
             ),
         )
     return None
+
+
+def _reads_as_ref(ws: Any, word: str) -> bool:
+    """Whether a word that names nothing in the tree is a ref to try.
+
+    One with an ``@`` is only when its session half is there to read: a
+    file name may hold an ``@`` (``icon@2x.png``), and a mistyped one is
+    a path that is not here, not a session that is not.
+    """
+    if "@" not in word:
+        return True
+    session, _, rest = word.rpartition("@")
+    return bool(rest) and (
+        session == ws.session
+        or session.startswith("@store/tag/")
+        or _is_session(ws, session)
+    )
+
+
+def _fixed_point(ws: Any, word: str) -> Any:
+    """The one state a word names for ``diff``, or ``None`` for a word
+    that is a session or nothing: a store tag, or a ``session@x`` with
+    ``x`` that session's commit or its own tag."""
+    from .store import Ref
+
+    if "@" not in word:
+        return _store_tag_ref(ws, word)
+    parsed = Ref.parse(word)
+    if parsed.path is not None:
+        raise ValueError(f"diff takes its paths after the ref: {word!r} holds one.")
+    if parsed.tag is not None:
+        return Ref.at_tag(parsed.tag, _tag_commit(ws, parsed))
+    return Ref(parsed.session, ws._ref_commit(parsed.session, parsed.commit))
 
 
 def _diff(git: AgentGit, ws: Any, ctx: Any, rest: list[str]) -> Any:
@@ -2021,11 +2073,12 @@ def _diff(git: AgentGit, ws: Any, ctx: Any, rest: list[str]) -> Any:
             return _usage_error("diff", "diff takes one ref before --.")
         ref, words = (words[0] if words else None), after
         if ref is not None:
-            tagged = _store_tag_ref(ws, ref)
+            tagged = _fixed_point(ws, ref)
             if tagged is None and not _is_session(ws, ref):
                 return _usage_error(
                     "diff",
-                    f"diff {ref} -- <paths>: {ref!r} is not a session or a store tag.",
+                    f"diff {ref} -- <paths>: {ref!r} is not a session or a "
+                    f"store tag.{ws._tagged_elsewhere(ref)}",
                 )
             if cached or check:
                 return _usage_error(
@@ -2042,7 +2095,7 @@ def _diff(git: AgentGit, ws: Any, ctx: Any, rest: list[str]) -> Any:
     # another session is always reachable as `ws-git diff <name>` from
     # a session that has no such file.
     if words and not _names_a_path(git, ws, paths[0]):
-        tagged = _store_tag_ref(ws, words[0])
+        tagged = _fixed_point(ws, words[0]) if _reads_as_ref(ws, words[0]) else None
         if tagged is not None or _is_session(ws, words[0]):
             if cached or check:
                 return _usage_error(
@@ -2146,7 +2199,7 @@ def _diff_branch(
     stat: bool = False,
 ) -> Any:
     """What another session changed, or how this one differs from the
-    commit a store tag names.
+    commit one exact ref names (``tagged``).
 
     Against a SESSION it is git's ``A...B``: that session's last commit
     measured from the commit the two last met at, the base a merge
@@ -2156,9 +2209,10 @@ def _diff_branch(
     it, and an agent reading such a diff took a merge that would have
     kept its work for one that reverted it. Paths this session ALSO
     changed since the base are named, since there the merge combines the
-    two or marks a conflict. Against a store TAG it stays a comparison
-    with this session's last commit: a published state is a fixed
-    point, not a line of work that branched from this one.
+    two or marks a conflict. Against a store TAG or a ``session@commit``
+    it stays a comparison with this session's last commit: a published
+    state is a fixed point, not a line of work that branched from this
+    one, and the question is what taking it would change here.
 
     Grouped by the other session's view when it has one: what a
     delegate was sent to do, then what else it touched. The merge takes

@@ -31,7 +31,7 @@
       "kind": "run",
       "session": "main",
       "stderr": "",
-      "stdout": ""
+      "stdout": "v1 -> <c1> (from another session: main@v1)\n"
     },
     {
       "command": "echo two > a.txt",

@@ -1,0 +1,206 @@
+{
+  "name": "a-release-is-read-by-its-tag",
+  "steps": [
+    {
+      "command": "mkdir lib && echo one > lib/a.txt",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "command": "ws-git commit -m 'lib 1.0' && ws-git tag lib-1.0 && ws-git show lib-1.0:lib/a.txt && ws-git show main@lib-1.0:lib/a.txt",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": "[main <c1>] lib 1.0 (1 file)\nlib-1.0 -> <c1> (from another session: main@lib-1.0)\none\none\n"
+    },
+    {
+      "command": "echo two > lib/a.txt",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "command": "ws-git commit -m 'lib 1.1'",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": "[main <c2>] lib 1.1 (1 file)\n"
+    },
+    {
+      "command": "ws-git tag lib-1.1",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": "lib-1.1 -> <c2> (from another session: main@lib-1.1)\n"
+    },
+    {
+      "command": "echo app > app.txt",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "other",
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "command": "ws-git commit -m app",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "other",
+      "stderr": "",
+      "stdout": "[other <c3>] app (1 file)\n"
+    },
+    {
+      "command": "ws-git show main@lib-1.0:lib/a.txt",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "other",
+      "stderr": "",
+      "stdout": "one\n"
+    },
+    {
+      "command": "ws-git ls -r main@lib-1.0",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "other",
+      "stderr": "",
+      "stdout": "lib/a.txt\n"
+    },
+    {
+      "command": "ws-git checkout main@lib-1.0 -- lib && cat lib/a.txt",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "other",
+      "stderr": "",
+      "stdout": "Updated 1 path from main@lib-1.0\none\n"
+    },
+    {
+      "command": "ws-git commit -m 'take lib 1.0'",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "other",
+      "stderr": "",
+      "stdout": "[other <c4>] take lib 1.0 (1 file)\n"
+    },
+    {
+      "command": "ws-git diff main@lib-1.1 -- lib",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "other",
+      "stderr": "",
+      "stdout": "diff --git a/lib/a.txt b/lib/a.txt\n--- a/lib/a.txt\n+++ b/lib/a.txt\n@@ -1 +1 @@\n-one\n+two\n"
+    },
+    {
+      "command": "ws-git diff main@lib-1.1 --stat -- lib",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "other",
+      "stderr": "",
+      "stdout": " lib/a.txt | 2 +-\n 1 file changed, 1 insertion(+), 1 deletion(-)\n"
+    },
+    {
+      "command": "ws-git diff main@<c2> --stat",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "other",
+      "stderr": "",
+      "stdout": " app.txt   | 1 -\n lib/a.txt | 2 +-\n 2 files changed, 1 insertion(+), 2 deletions(-)\n"
+    },
+    {
+      "command": "ws-git diff main@lib-1.0 -- lib",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "other",
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "command": "ws-git diff main@lib-1.1 --cached -- lib",
+      "exit_code": 2,
+      "kind": "run",
+      "session": "other",
+      "stderr": "ws-git: diff <session> takes no --cached or --check: those read your own composition. usage: ws-git diff [<session>[@<commit>]] [--cached] [--check] [--stat] [[--] <paths>]; see 'ws-git help'",
+      "stdout": ""
+    },
+    {
+      "command": "ws-git diff main@nosuch -- lib",
+      "exit_code": 1,
+      "kind": "run",
+      "session": "other",
+      "stderr": "ws-git: nosuch is not a commit, a short id or a tag on session 'main' (ws-git log main, where its commits and its tags both show)",
+      "stdout": ""
+    },
+    {
+      "command": "ws-git diff nosuch@lib-1.1 -- lib",
+      "exit_code": 1,
+      "kind": "run",
+      "session": "other",
+      "stderr": "ws-git: unknown session 'nosuch' (ws-git branch lists them)",
+      "stdout": ""
+    },
+    {
+      "command": "ws-git checkout main@nosuch -- lib",
+      "exit_code": 1,
+      "kind": "run",
+      "session": "other",
+      "stderr": "ws-git: nosuch is not a commit, a short id or a tag on session 'main' (ws-git log main, where its commits and its tags both show)",
+      "stdout": ""
+    },
+    {
+      "command": "ws-git checkout lib-1.1 -- lib",
+      "exit_code": 1,
+      "kind": "run",
+      "session": "other",
+      "stderr": "ws-git: nothing to take from 'lib-1.1': this store holds no session, no store tag and no commit of this session under that name. It is another session's tag: main@lib-1.1.",
+      "stdout": ""
+    },
+    {
+      "command": "ws-git diff lib-1.1 -- lib",
+      "exit_code": 2,
+      "kind": "run",
+      "session": "other",
+      "stderr": "ws-git: diff lib-1.1 -- <paths>: 'lib-1.1' is not a session or a store tag. It is another session's tag: main@lib-1.1. usage: ws-git diff [<session>[@<commit>]] [--cached] [--check] [--stat] [[--] <paths>]; see 'ws-git help'",
+      "stdout": ""
+    },
+    {
+      "command": "ws-git diff lib-1.1",
+      "exit_code": 1,
+      "kind": "run",
+      "session": "other",
+      "stderr": "ws-git: ambiguous argument 'lib-1.1': unknown session, store tag or path. ws-git branch lists the sessions; a pathspec has to name something in your tree. It is another session's tag: main@lib-1.1.",
+      "stdout": ""
+    },
+    {
+      "command": "ws-git show lib-1.1",
+      "exit_code": 1,
+      "kind": "run",
+      "session": "other",
+      "stderr": "ws-git: 'lib-1.1' is not a commit — sessions are branches, and a branch does not switch here. Name a commit from ws-git log, or a tag from ws-git tag. It is another session's tag: main@lib-1.1.",
+      "stdout": ""
+    },
+    {
+      "command": "ws-git show lib-1.1:lib/a.txt",
+      "exit_code": 1,
+      "kind": "run",
+      "session": "other",
+      "stderr": "ws-git: unknown session or store tag 'lib-1.1': this store holds no session and no store tag of that name (ws-git branch lists the sessions, ws-git tag --store the store tags). It is another session's tag: main@lib-1.1.",
+      "stdout": ""
+    },
+    {
+      "command": "cat lib/a.txt",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "other",
+      "stderr": "",
+      "stdout": "one\n"
+    }
+  ],
+  "summary": "Another session reads a tag as <session>@<tag>: show, ls, diff and checkout take it, and so does the line that made it. The bare name is refused, saying whose tag it is, and is never read as theirs."
+}
