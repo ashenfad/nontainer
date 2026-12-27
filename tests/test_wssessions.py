@@ -660,6 +660,22 @@ def test_wake_peer_is_asked_once_the_note_is_queued():
         assert [n.passive for n in store.inbox("peer").pending()] == [True]
 
 
+def test_the_terminal_says_what_a_note_starts():
+    with Store(memory=True) as store, store.open("home") as ws:
+
+        def told(**kwargs):
+            tools = {t.name: t for t in Toolset(ws, **kwargs).tools()}
+            return tools["terminal"].description
+
+        passive = told(send_to=["peer"])
+        assert "an idle one when its next turn starts." in passive
+        assert "--no-wake" not in passive and "starts a turn" not in passive
+        waking = told(send_to=["peer"], wake_peer=lambda _: "waking")
+        assert "an idle one starts a turn for it, if it may." in waking
+        assert "--no-wake" in waking and "when its next turn starts" not in waking
+        assert "ws-sessions send" not in told()
+
+
 def test_a_wake_spends_the_recipients_budget():
     from nontainer.wake import Spent, Wake, Woken
 

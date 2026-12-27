@@ -961,7 +961,15 @@ class Toolset:
             descriptions["terminal"] += (
                 '\nUse ws-sessions send SESSION "note" or pipe to ws-sessions send SESSION - '
                 "to leave information for another session. One at work reads it with its "
-                "next tool result, an idle one when its next turn starts."
+                "next tool result, "
+            )
+            descriptions["terminal"] += (
+                "an idle one when its next turn starts."
+                if wake_peer is None
+                else "an idle one starts a turn for it, if it may. The receipt says "
+                "which. For a problem, say what you saw, where, and how to see it "
+                "again. For news that needs nothing done there, add --no-wake, which "
+                "starts no turn. Don't answer a note just to agree or say thanks."
             )
         self._descriptions = descriptions
 
