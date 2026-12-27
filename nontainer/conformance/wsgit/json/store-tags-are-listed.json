@@ -64,7 +64,7 @@
       "kind": "run",
       "session": "main",
       "stderr": "",
-      "stdout": ""
+      "stdout": "mine -> <c2> (from another session: main@mine)\n"
     },
     {
       "command": "ws-git tag",

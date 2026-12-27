@@ -31,7 +31,7 @@
       "kind": "run",
       "session": "main",
       "stderr": "",
-      "stdout": ""
+      "stdout": "v1 -> <c1> (from another session: main@v1)\n"
     },
     {
       "command": "echo two > a.txt",
@@ -63,7 +63,7 @@
       "kind": "run",
       "session": "main",
       "stderr": "",
-      "stdout": ""
+      "stdout": "v1 -> <c2> (from another session: main@v1)\n"
     },
     {
       "command": "ws-git tag old <c1>",
@@ -71,7 +71,7 @@
       "kind": "run",
       "session": "main",
       "stderr": "",
-      "stdout": ""
+      "stdout": "old -> <c1> (from another session: main@old)\n"
     },
     {
       "command": "ws-git tag",

@@ -40,6 +40,7 @@ Git's spelling is on the left, what it does here on the right.
 | `diff [--cached] [--check] [--stat] [[--] paths...]` | unified diff against your last commit; `--stat` a summary per file |
 | `diff <session> [--stat] [[--] paths...]` | what that session changed since the two last met, which is what `merge <session>` brings (git's `A...B`), grouped by what it was sent to do; for a session forked from a state you don't hold, what it changed since it began |
 | `diff <tag>` | the commit a store tag names, against your last commit |
+| `diff <session>@<commit>` | one state of another session, against your last commit: what `checkout <session>@<commit> -- <paths>` would change. `<session>@<tag>` works too |
 | `log [-n N \| -N] [--oneline] [--all] [-S <string>]` | your own commits, newest first, one line each |
 | `log <session>` | another session's commits |
 | `log <tag>` | the commits the tagged state holds |
@@ -181,7 +182,8 @@ business:
   commits, and `show <session>@<commit>` shows one.
 - **`<session>@<commit>`** — one exact state on one session: this commit
   on this branch. `cherry-pick` requires this form, and
-  `worktree add`, `show` and `checkout <ref> -- <paths>` accept it.
+  `worktree add`, `show`, `ls`, `diff` and `checkout <ref> -- <paths>`
+  accept it.
 - **a tag** — a name you gave one of your own commits with `ws-git tag`.
   It is a ref wherever a ref is taken, and `<session>@<tag>` reads
   another session's bookmark the way `<session>@<commit>` reads one of
@@ -232,6 +234,17 @@ For your own session the refusal names `ws-git log` and `ws-git tag`.
 for another session it names that session's log, which lists both: a
 log line carries the commit and decorates the tags on it.
 
+A bare word that is another session's tag is refused too, and the refusal
+says which session's:
+
+```
+$ ws-git checkout lib-1.1 -- lib
+ws-git: nothing to take from 'lib-1.1': this store holds no session, no store tag and no commit of this session under that name. It is another session's tag: main@lib-1.1.
+```
+
+It is never read as theirs. Two sessions may use one tag name, and which one
+was meant is yours to say.
+
 `diff` refuses a word that names no session, no store tag and nothing
 in your tree, calling it an ambiguous argument rather than reading it
 as a pathspec that matches nothing. Silence there means "no
@@ -245,6 +258,8 @@ name is a ref:
 
 ```
 $ ws-git tag before-refactor
+before-refactor -> 3250a37 (from another session: main@before-refactor)
+
 $ ws-git tag
 before-refactor -> 3250a37
 
@@ -261,6 +276,10 @@ bookmarks whatever the ref names. The bare `ws-git tag` prints `(none)`
 when you have made none. A name already taken is refused, as
 git refuses one, and `-f` moves it. `ws-git tag -d <name>` drops the
 name and leaves the commit exactly where it is.
+
+Unlike git, making a tag prints a line. It gives the spelling another session
+has to use, which is the one to put in a note to it. `ws-git log <session>`
+lists another session's tags beside its commits.
 
 `ws-git tag --store` lists the store's tags instead, newest first, whichever
 session they came from. Every version published with `store.publish` has one,
@@ -292,8 +311,9 @@ your index and your commit graph, in your session:
 
 Besides a name already in use, it refuses a name spelled like a commit
 id (seven or more hex characters), which is what lets a tag be read
-before a hash with nothing ambiguous about it, and a name git would not
-take as a ref: one starts with a letter, a digit or `_`, may go on with
+before a hash with nothing ambiguous about it; the name of a session, which
+the tag would answer for in every verb that takes a ref; and a name git would
+not take as a ref: one starts with a letter, a digit or `_`, may go on with
 `.`, `-` and `/` as well, holds no `..`, and ends in neither `.` nor
 `/`.
 

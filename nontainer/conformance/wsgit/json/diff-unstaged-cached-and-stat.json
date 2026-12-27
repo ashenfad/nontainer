@@ -102,7 +102,7 @@
       "exit_code": 2,
       "kind": "run",
       "session": "main",
-      "stderr": "ws-git: diff takes no '--word-diff'. usage: ws-git diff [<session>] [--cached] [--check] [--stat] [[--] <paths>]; see 'ws-git help'",
+      "stderr": "ws-git: diff takes no '--word-diff'. usage: ws-git diff [<session>[@<commit>]] [--cached] [--check] [--stat] [[--] <paths>]; see 'ws-git help'",
       "stdout": ""
     }
   ],

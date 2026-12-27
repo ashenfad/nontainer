@@ -465,7 +465,7 @@ def test_tag_across_the_rungs(ws):
     assert ws.terminal("ws-git tag").stdout == "(none)\n"
     r = ws.terminal("ws-git tag start")
     assert r.exit_code == 0, _said(r)
-    assert r.stdout == ""
+    assert r.stdout.startswith(f"start -> {first} (from another session: ")
     assert ws.terminal("ws-git tag").stdout == f"start -> {first}\n"
 
     ws.terminal("cat > a.txt <<'EOF'\ntwo\nEOF\nws-git commit -m second")

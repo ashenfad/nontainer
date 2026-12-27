@@ -1205,7 +1205,8 @@ def test_tag_creates_lists_and_deletes(ws):
 
     r = ws.terminal("ws-git tag v1")
     assert r.exit_code == 0
-    assert r.stdout == ""  # silent, like git tag
+    # the spelling another session needs, which git has no use for
+    assert r.stdout == f"v1 -> {first} (from another session: wsgit@v1)\n"
 
     assert ws.terminal("ws-git tag").stdout == f"v1 -> {first}\n"
 
@@ -1337,6 +1338,50 @@ def test_index_tags_is_a_record_not_a_live_view(ws):
     assert list(got) == ["v1"]
     got["sneaky"] = "abc"
     assert list(ws.index.tags()) == ["v1"]
+
+
+def _run(ws, command):
+    """One command line that must succeed; its output."""
+    register_wsgit(ws)
+    r = ws.terminal(command)
+    assert r.exit_code == 0, r.stderr
+    return r.stdout
+
+
+def test_a_bare_name_says_which_sessions_have_it_as_a_tag(peer_ws, store):
+    """Refused, never read as theirs: two sessions may use one name."""
+    for n in range(5):
+        with store.open(f"lib{n}") as lib:
+            _run(lib, "echo x > a.txt; ws-git commit -m a; ws-git tag v9")
+    r = peer_ws.terminal("ws-git checkout v9 -- a.txt")
+    assert r.exit_code == 1
+    assert r.stderr.endswith(
+        "It is another session's tag: lib0@v9, lib1@v9, lib2@v9 and 2 more."
+    )
+    # A word that is nobody's tag gets no such sentence.
+    r = peer_ws.terminal("ws-git checkout v8 -- a.txt")
+    assert r.exit_code == 1 and "another session's tag" not in r.stderr
+
+
+def test_diff_reads_an_at_sign_in_a_file_name_as_the_file(peer_ws):
+    _run(peer_ws, "echo one > icon@2x.txt; ws-git commit -m icon")
+    _run(peer_ws, "echo two > icon@2x.txt")
+    assert "+two" in _run(peer_ws, "ws-git diff icon@2x.txt")
+    r = peer_ws.terminal("ws-git diff icon@3x.txt")
+    assert r.exit_code == 1 and "ambiguous argument 'icon@3x.txt'" in r.stderr
+
+
+def test_diff_of_an_exact_state_takes_its_paths_after_it(peer_ws, store):
+    with store.open("lib") as lib:
+        _run(lib, "echo x > a.txt; ws-git commit -m a; ws-git tag v1")
+    r = peer_ws.terminal("ws-git diff lib@v1:a.txt")
+    assert r.exit_code == 1 and "takes its paths after the ref" in r.stderr
+    # The spelling worktree prints for a store tag is an exact state too.
+    with store.open("lib") as lib:
+        head = lib.head
+    store.tags.add(f"lib@{head}", "shipped")
+    out = _run(peer_ws, f"ws-git diff @store/tag/shipped@{head} -- a.txt")
+    assert out == _run(peer_ws, "ws-git diff shipped -- a.txt") and "+x" in out
 
 
 def test_another_sessions_tag_is_a_ref(peer_ws, store):
