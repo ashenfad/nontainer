@@ -10,6 +10,8 @@ The corpora are synced, and both stacks list files, find peers and leave
 notes the same way. Next, nontainer-studio puts the recipes in front of
 people. What to drop is decided after that.
 
+[One Hub that also runs Python](one-hub.md) plans where the two servers go.
+
 Three uses on agex-studio drive it:
 
 - **A character library.** One session maintains posable, animated
