@@ -45,12 +45,18 @@ ws-env run --from calendar ws-pytest -q
 ws-env run --from calendar@abc1234 -- python probe.py
 cat probe.py | ws-env run --from calendar python -
 ws-env run --copy-live ws-curl -f http://localhost/api/events
+ws-env run --copy-live sh -c 'COMMAND && COMMAND'
 ```
 
 The outer shell owns pipes and redirections. In the fourth example the
 caller supplies a script and Calendar supplies its files and imports.
 Redirecting the output to a file keeps that file in the caller's workspace.
-For several requests sharing a database, run one script.
+
+For several commands sharing the same files and test data, quote them for
+`sh -c`. `sh FILE` runs a file from the project, and `sh` alone reads the
+commands from stdin. `bash` means the same. The run's own terminal runs
+them, unless the host registered a command with that name or the profile's
+executor has a real shell.
 
 ## Choose the lifetime of test data
 
