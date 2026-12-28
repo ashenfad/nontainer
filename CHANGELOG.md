@@ -13,6 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   folders `shared/NAME/` that have an `ABOUT.md`, each as
   `SESSION:shared/NAME` with a one-line summary. Rows from `--json` and
   `--jsonl` gain `offers`. No Commons mount is needed.
+- `ws-env run` takes several commands: `ws-env run --copy-live sh -c 'COMMAND
+  && COMMAND'` runs them on the same files and test data, so an agent can
+  write a row and then read it back. `sh FILE` and commands on stdin work too,
+  and `bash` means the same. The in-process terminal has no `sh`, so these
+  used to fail with `command not found`.
 
 ### Changed
 

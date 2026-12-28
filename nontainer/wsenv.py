@@ -23,6 +23,7 @@ if TYPE_CHECKING:
     from . import Profile, StateChanges, TerminalResult, Workspace
 
 _USAGE = "ws-env run [--from SESSION[@REV]] [--copy-live] [--] COMMAND [ARG ...]"
+_SH = "sh takes -c 'COMMANDS', a FILE of commands, or commands on stdin"
 
 
 @dataclass(frozen=True)
@@ -162,8 +163,16 @@ class EnvironmentRunner:
             or any(not isinstance(arg, str) or "\0" in arg for arg in argv)
         ):
             raise ValueError("Expected a command and arguments")
-        script = shlex.join(argv)
+        from . import TerminalResult
+
         with self._workspace(ws, source, copy_live, changes) as trial:
+            try:
+                script = _shell_script(trial, argv, stdin)
+            except ValueError as exc:
+                return TerminalResult(stdout="", exit_code=1, stderr=str(exc))
+            if script is not None:
+                return trial.terminal(script)
+            script = shlex.join(argv)
             if stdin:
                 trial.files.fs.write("/tmp/ws-env-stdin", stdin.encode())
                 script += " < /tmp/ws-env-stdin"
@@ -175,6 +184,30 @@ class EnvironmentCheck:
     runner: EnvironmentRunner
     argv: tuple[str, ...]
     copy_live: bool
+
+
+def _shell_script(trial: Workspace, argv: Sequence[str], stdin: str) -> str | None:
+    """The script given to sh or bash, for the trial's own terminal to run.
+
+    None for any other command, and where the terminal has a sh: one the
+    host registered, or the machine's own under real bash.
+    """
+    name, *args = argv
+    if (
+        name not in ("sh", "bash")
+        or name in trial.runtime.commands
+        or not trial.runtime.supports_commands
+    ):
+        return None
+    if stdin and not args:
+        return stdin
+    if not stdin and len(args) == 2 and args[0] == "-c":
+        return args[1]
+    if not stdin and len(args) == 1 and args[0] and not args[0].startswith("-"):
+        if not trial.files.fs.isfile(args[0]):
+            raise ValueError(f"{name}: {args[0]}: No such file")
+        return trial.files.read(args[0]).decode()
+    raise ValueError(_SH)
 
 
 def _parse(args: list[str]):
@@ -221,6 +254,7 @@ class _Command:
             if self.runner:
                 ctx.stdout.write(
                     "Run at the project root. Files and test data are discarded on exit. Default source includes your edits.\n"
+                    "For several commands on the same test data, use sh -c 'COMMAND && COMMAND'.\n"
                 )
             if self.test:
                 ctx.stdout.write(

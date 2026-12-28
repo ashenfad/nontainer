@@ -1,13 +1,21 @@
 """Authoring tests select one environment for the complete invocation."""
 
 import json
+import shlex
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 
 import pytest
 
-from nontainer import HostObject, Profile, PythonConfig, Store, WorkspaceError
+from nontainer import (
+    EnvironmentRunner,
+    HostObject,
+    Profile,
+    PythonConfig,
+    Store,
+    WorkspaceError,
+)
 from nontainer.adapters.tools import Toolset
 from nontainer.apps import (
     AppsConfig,
@@ -466,3 +474,92 @@ def test_selected_profile_preserves_factories_and_never_reselects_live():
                     actual["fixture"].obj
                     is not draft.runtime.python_config.host_objects["fixture"].obj
                 )
+
+
+def test_run_takes_several_commands_on_the_same_test_data():
+    live = Rows(["live"])
+    cfg = python_for(live)
+    both = (
+        "python -c \"from host import db; db.insert('new')\" && "
+        'python -c "from host import db; print(db.read())"'
+    )
+    with Store(memory=True) as store, store.open("a", python=cfg) as ws:
+        runner = EnvironmentRunner(lambda _: Profile(python=cfg))
+        runner.register(ws)
+        ws.files.write("steps.sh", f"#!/bin/sh\n{both}\n")
+        ws.commit()
+        head = ws.head
+        for command in (
+            f"sh -c {shlex.quote(both)}",
+            "bash steps.sh",
+            f"sh <<'E'\n{both}\nE",
+        ):
+            result = ws.terminal(f"ws-env run --copy-live {command}")
+            assert result.stdout == "['live', 'new']\n", result
+        assert live.read() == ["live"]
+        # its files too, and its exit code
+        result = ws.terminal(
+            "ws-env run sh -c 'echo x > made && cat made | tr x y; cat none'"
+        )
+        assert result.stdout == "y\n" and result.exit_code == 1
+        assert "none" in result.stderr
+        assert ws.head == head and not ws.files.fs.exists("made")
+        assert store.sessions() == ["a"]
+        # a host's own check is the same
+        check = runner.check("sh", "steps.sh", copy_live=True)
+        result = check.runner.run(ws, check.argv, copy_live=check.copy_live)
+        assert result.stdout == "['live', 'new']\n", result
+
+
+def test_run_says_how_sh_is_used_and_leaves_a_host_its_own():
+    usage = "ws-env: sh takes -c 'COMMANDS', a FILE of commands, or commands on stdin"
+    with Store(memory=True) as store, store.open("a") as ws:
+        runner = EnvironmentRunner(lambda _: Profile())
+        runner.register(ws)
+        ws.files.write("steps.sh", "true")
+        for args in (
+            "sh",
+            "sh -c",
+            "sh -x steps.sh",
+            "sh -c true more",
+            "sh steps.sh more",
+            "sh -c true <<E\nin\nE",
+            "bash steps.sh <<E\nin\nE",
+        ):
+            result = ws.terminal(f"ws-env run {args}")
+            assert not result and result.stderr.strip() == usage, (args, result)
+        result = ws.terminal("ws-env run bash none.sh")
+        assert result.exit_code == 1 and "bash: none.sh: No such file" in result.stderr
+        assert runner.run(ws, ["sh"]).exit_code == 1
+        assert "sh -c" in ws.terminal("ws-env --help").stdout
+
+        def theirs(ctx):
+            ctx.stdout.write(f"theirs: {ctx.args} {ctx.stdin.read()}")
+
+        own = EnvironmentRunner(
+            lambda _: Profile(),
+            configure=lambda trial: trial.runtime.register_command("sh", theirs),
+        )
+        assert own.run(ws, ["sh", "-c", "echo no"]).stdout == (
+            "theirs: ['-c', 'echo no'] "
+        )
+        assert own.run(ws, ["sh"], stdin="in").stdout == "theirs: [] in"
+
+
+def test_run_uses_the_real_sh_where_there_is_one(tmp_path):
+    pytest.importorskip("dud")
+    from nontainer.executor_dud import DudExecutor
+
+    def real():
+        return DudExecutor(backend="subprocess")
+
+    with Store(tmp_path) as store, store.open("a") as ws:
+        EnvironmentRunner(lambda _: Profile(executor_factory=real)).register(ws)
+        ws.files.write("steps.sh", 'echo "$0 $1"')
+        for command, out in (
+            ("ws-env run sh -c 'echo a > made && cat made'", "a\n"),
+            # refused by the in-process terminal
+            ("ws-env run bash -e steps.sh more", "steps.sh more\n"),
+        ):
+            result = ws.terminal(command)
+            assert result.stdout == out, (command, result)
