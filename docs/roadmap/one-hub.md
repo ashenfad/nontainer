@@ -96,8 +96,8 @@ around that, unless nontainer redirects it too or blocks the function.
 
 The test is a suite that tries each library's readers and writers on real files
 outside the session. **It runs again whenever a library's version changes,**
-since a new release can add a way in. The ready libraries
-[pass a first version of it](#evidence).
+since a new release can add a way in. It is `tests/test_library_files.py`, and
+[it found gaps](#evidence) that the first probes had missed.
 
 The Hub's owner can shorten the list. Adding to it takes a passing test. An
 agent can't install a package.
@@ -254,11 +254,12 @@ These are small trials on one Mac, with throwaway scripts and data.
 - **Python fits in a TypeScript session.** In an `@agex-ts/world` session, a
   `python` command read a file and the database with pandas and wrote a CSV.
   The whole terminal command made one commit. agex-ts was not changed.
-- **The ready libraries keep to the session.** Under process isolation, 38 of 39
-  attempts to read or write real files through numpy, pandas, pyarrow,
-  matplotlib and plotly stayed inside it. The other, pandas with a SQLite
-  address, stopped early because `sqlalchemy` wasn't installed, so it shows
-  nothing.
+- **The ready libraries needed work.** A first set of 39 probes found no way to
+  a real file, but it only looked at absolute paths and errors. The test suite,
+  which also checks that each function works on the session's own files, found
+  several: `numpy.savetxt` wrote to the real disk, a pickle ran code, and
+  matplotlib could start other programs. They are closed, apart from
+  `DataFrame.query`, which can still call a function the sandbox refuses.
 - **A library that isn't safe does get out.** `sqlite3`, allowed on purpose, read
   and wrote files outside the session, with process and with kernel isolation.
 - **sandtrap is fast once its worker is running.** The same handlers, called

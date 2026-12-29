@@ -31,6 +31,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and `bash` means the same. The in-process terminal has no `sh`, so these
   used to fail with `command not found`.
 
+### Fixed
+
+- `numpy.loadtxt`, `genfromtxt` and `fromregex` read the workspace's files,
+  and `savetxt` writes there. They used an `open` that numpy saved when it was
+  imported, so reads failed, and `savetxt` left an empty file in the workspace
+  and wrote its data to the host's disk.
+
+### Security
+
+These close ways out of the sandbox that the `dataframes` and `plotting`
+presets left open. The new `tests/test_library_files.py` tries every file
+function of the preset libraries, and fails when a release adds one.
+
+- Agent code can no longer use a module that a preset library imports for
+  itself, such as `matplotlib.subprocess`. This needs sandtrap 0.11.
+- `pyarrow.MemoryMappedFile.create` is refused, as `create_memory_map` was. It
+  created a file on the host's disk.
+- pandas' and numpy's pickle loading is refused, since a pickle runs whatever
+  code it names: `read_pickle`, `to_pickle` and `numpy.load` with
+  `allow_pickle=True`. Save a table as Parquet.
+- Refused in pandas: HDF5 (`read_hdf`, `to_hdf`, `HDFStore`) and `read_spss`,
+  whose C libraries open the host's files; the clipboard; and a database URL
+  given to `read_sql` or `to_sql`.
+- matplotlib starts no other program: ffmpeg, ImageMagick or TeX. Save an
+  animation as a `.gif` with `writer="pillow"`.
+- Refused in numpy: `testing.runstring`, `rundocs` and `measure`, `ctypeslib`
+  and `f2py`. Refused in matplotlib: its `testing` and `sphinxext` packages.
+
 ### Changed
 
 - Requires kvgit 0.6.1. A frozen workspace left open on a commit that was

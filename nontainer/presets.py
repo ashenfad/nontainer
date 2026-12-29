@@ -328,12 +328,38 @@ _NUMPY_EXCLUDE = (
     "seed",
     "set_state",
     "get_state",
+    # each runs source, a compiler or a shared library outside the sandbox
+    "runstring",
+    "rundocs",
+    "measure",
+    "test",
+    "ctypeslib",
+    "numpy.ctypeslib*",
+    "f2py",
+    "numpy.f2py*",
 )
 
 _PANDAS_EXCLUDE = (
     "_*",
     "*._*",
     "eval",  # pd.eval / DataFrame.eval: string-expression evaluation
+    # unpickling runs whatever code the file names (numpy.load's
+    # allow_pickle is refused in _pandas_io)
+    "read_pickle",
+    "to_pickle",
+    "pandas.io.pickle*",
+    "pandas.compat.pickle_compat*",
+    # HDF5 and SPSS files are opened by a C library, on the host's disk
+    "read_hdf",
+    "to_hdf",
+    "HDFStore",
+    "pandas.io.pytables*",
+    "read_spss",
+    # the clipboard of whoever runs the host
+    "read_clipboard",
+    "to_clipboard",
+    "pandas.io.clipboard*",
+    "test",
     "pandas.core*",
     "pandas.plotting*",
     "pandas.testing*",
@@ -360,9 +386,14 @@ def dataframes() -> list[ModuleGrant]:
     import numpy
     import pandas
 
+    # refuses pickles and database URLs, in the host now and in a worker when
+    # it re-imports the grants, as _arrow_io does below
+    from . import _pandas_io
+
     grants = [
         ModuleGrant(numpy, recursive=True, exclude=_NUMPY_EXCLUDE),
         ModuleGrant(pandas, recursive=True, exclude=_PANDAS_EXCLUDE),
+        ModuleGrant(_pandas_io, include=(), exclude="*"),
     ]
     # pandas 3 backs its default string dtype with pyarrow; when it's
     # installed, grant it so agent-level `import pyarrow` works too
@@ -395,6 +426,9 @@ _MATPLOTLIB_EXCLUDE = (
     "isinteractive",
     # backend pinned to Agg below; agents can't flip it mid-session
     "switch_backend",
+    # its test helpers start programs, and its Sphinx directives run source
+    "matplotlib.testing*",
+    "matplotlib.sphinxext*",
 )
 
 _PLOTLY_EXCLUDE = (
@@ -406,6 +440,8 @@ _PLOTLY_EXCLUDE = (
     "kaleido",
     "orca",
     "print_grid",
+    "plot_mpl",  # writes a page and opens a browser on it
+    "iplot_mpl",
     "mpl_to_plotly",
     "get_config_*",
     "warning_*",
@@ -453,7 +489,11 @@ def plotting(*, plotly: bool | None = None) -> list[ModuleGrant]:
             stacklevel=2,
         )
 
+    # movies and TeX need other programs, which it refuses in the sandbox
+    from . import _matplotlib_io
+
     grants = [
+        ModuleGrant(_matplotlib_io, include=(), exclude="*"),
         # excludes propagate to submodules (sandtrap >= 0.2.2), so this
         # covers matplotlib.pyplot's show/ion/switch_backend too
         ModuleGrant(matplotlib, recursive=True, exclude=_MATPLOTLIB_EXCLUDE),
@@ -475,4 +515,9 @@ def plotting(*, plotly: bool | None = None) -> list[ModuleGrant]:
                 ModuleGrant(plotly_mod, recursive=True, exclude=_PLOTLY_EXCLUDE)
             )
             grants.append(ModuleGrant(plotly_express, recursive=True))
+            # plotly.colors.qualitative and the other palettes are modules
+            # of this package, which a grant of plotly doesn't cover
+            import _plotly_utils.colors as palettes
+
+            grants.append(ModuleGrant(palettes, recursive=True))
     return grants
