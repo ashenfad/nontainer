@@ -33,7 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Requires kvgit 0.6. A frozen workspace left open on a commit that was
+- Requires kvgit 0.6.1. A frozen workspace left open on a commit that was
   swept now raises `kvgit.MissingContentError` when it reads; it used to
   read its files as missing.
 - With `wake_peer`, the terminal's description now says that a note starts a
