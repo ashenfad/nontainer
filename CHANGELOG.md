@@ -19,12 +19,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   files from the host's disk, and the third calls any C function. A host that
   wants one can grant it.
 - **What a preset excludes is refused through a class too.** `df.to_pickle(path)`
-  was refused, but `pd.DataFrame.to_pickle(df, path)` ran. Fixed in sandtrap.
+  was refused, but `pd.DataFrame.to_pickle(df, path)` ran. This needs sandtrap
+  0.11.1.
+- **A `match` statement is held to the sandbox's rules.** `case
+  object(__globals__=g)` read any attribute unchecked, and with it code could run
+  a program on the host, with process isolation too. This needs sandtrap 0.11.1.
 
 ### Fixed
 
 - **`pd.read_csv` reads files of 5 MB and more** with pandas 3.1, which maps
-  them into memory. It failed with `Bad file descriptor`. Fixed in monkeyfs.
+  them into memory. It failed with `Bad file descriptor`. This needs monkeyfs
+  0.4.5.
 - **Matrix maths no longer crashes a worker on macOS** when `preload_grants` is
   on. `svd`, `eig` and others did, because loading pyarrow's Azure client
   started threads before the worker was forked. It is now loaded on first use.
