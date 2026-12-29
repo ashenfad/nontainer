@@ -507,3 +507,20 @@ class TestAgno:
             chat.close()
         finally:
             store.close()
+
+
+def test_a_trace_reads_after_old_commits_expired(store):
+    with store.open("analyst") as an, store.open("reader") as reader:
+        for n in range(4):
+            an.files.write("a.txt", str(n))
+            _converse(an, _run(f"run-{n}", f"question {n}"))
+        store.expire(older_than=0)
+        reader.files.attach("analyst", "an", trace=True)
+        index = reader.files.read("an/.trace/index.md").decode()
+        assert [f"question {n}" in index for n in range(4)] == [True] * 4
+        found = reader.terminal("find an/.trace -type f").stdout.split()
+        assert len(found) > 20
+        for path in found:
+            assert reader.files.read(path)
+        changed = reader.files.read("an/.trace/runs/001-run-0/changed.md").decode()
+        assert "- files: -" in changed and "have expired" in changed

@@ -300,6 +300,10 @@ class TraceCommit:
     modified: tuple[str, ...] = ()
     removed: tuple[str, ...] = ()
 
+    expired: bool = False
+    """What it changed can't be read any more (``Store.expire``), so it
+    names no paths."""
+
     def __post_init__(self) -> None:
         for name in ("added", "modified", "removed"):
             object.__setattr__(self, name, tuple(sorted(getattr(self, name))))
@@ -315,7 +319,7 @@ class TraceCommit:
             "added": list(self.added),
             "modified": list(self.modified),
             "removed": list(self.removed),
-        }
+        } | ({"expired": True} if self.expired else {})
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> TraceCommit:
@@ -333,7 +337,10 @@ class TraceCommit:
                 )
             paths[name] = tuple(value)
         return cls(
-            id=commit, tool=_str_or_none(data.get("tool"), "commit tool"), **paths
+            id=commit,
+            tool=_str_or_none(data.get("tool"), "commit tool"),
+            expired=_bool(data.get("expired", False), "commit expired"),
+            **paths,
         )
 
 
@@ -588,7 +595,8 @@ class Trace:
 
     ``changes`` holds, by run id, the commits in each run's range that
     changed a file, oldest first (see :func:`run_ranges`); a run it
-    doesn't name has no known range, and its files read ``-``. With
+    doesn't name has no known range, and its files read ``-``, as they
+    do for a run with an expired commit in its range. With
     ``since`` (a ref, printed as given), ``index.md`` marks the runs in
     ``new`` with ``+``.
     """
@@ -672,7 +680,7 @@ class Trace:
     def _files_changed(self, run: TraceRun) -> int | None:
         """How many paths the run changed, or ``None`` if not known."""
         commits = self.changes.get(run.id)
-        if commits is None:
+        if commits is None or any(c.expired for c in commits):
             return None
         return len({p for c in commits for p in c.paths})
 
@@ -792,8 +800,15 @@ class Trace:
             lines.append("Not known: this history holds no landing of the run.")
         elif not commits:
             lines.append("None: the run changed no files.")
-        for i, commit in enumerate(commits or ()):
-            if i:
+        gone = sum(c.expired for c in commits or ())
+        if gone:
+            lines.append(
+                f"Not all known: {gone} commit{'s' if gone != 1 else ''} of the run "
+                f"can't be compared any more, since old files have expired."
+            )
+        shown = [c for c in commits or () if not c.expired]
+        for i, commit in enumerate(shown):
+            if i or gone:
                 lines.append("")
             lines.extend([f"## {commit.id} {commit.tool or '-'}", ""])
             marked = (
