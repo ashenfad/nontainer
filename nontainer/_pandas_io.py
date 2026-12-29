@@ -59,10 +59,9 @@ class _Pickle(ModuleType):
         return getattr(pickle, name)
 
 
-def _open(file: Any, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
-    """Whatever ``open`` is now. numpy names ``mode``, which monkeyfs's
-    ``open`` takes only by position."""
-    return builtins.open(file, mode, *args, **kwargs)
+def _open(*args: Any, **kwargs: Any) -> Any:
+    """Whatever ``open`` is now, not when numpy was imported."""
+    return builtins.open(*args, **kwargs)
 
 
 def _refuse_urls(real: Any) -> Any:
