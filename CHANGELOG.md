@@ -52,6 +52,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - In-process Python (`isolation="none"`) can call `open(path, mode="w")`, which
   raised a `TypeError`, and can save GIF, JPEG and TIFF images, which failed
   with "Bad file descriptor". This needs monkeyfs 0.4.3.
+- With lxml installed, `DataFrame.to_excel` saves its rows, and
+  `pandas.read_html` and `read_xml(..., iterparse=...)` read the workspace's
+  files. The rows used to go to a temporary file on the host's disk, and the
+  workbook couldn't be read back.
 - `ws-git diff <session>` lists what `ws-git merge <session>` brings. After a
   checkout past an earlier merge, the diff also listed that merge's files,
   which the next merge leaves out. Both now name those files and the checkout
@@ -77,6 +81,10 @@ function of the preset libraries, and fails when a release adds one.
 - Refused in pandas: HDF5 (`read_hdf`, `to_hdf`, `HDFStore`) and `read_spss`,
   whose C libraries open the host's files; the clipboard; and a database URL
   given to `read_sql` or `to_sql`.
+- With lxml installed, `pandas.read_html` and `read_xml(..., iterparse=...)`
+  read any file on the host's disk by its path, and a stylesheet given to
+  `read_xml` or `to_xml` could write one. The first two now see only the
+  workspace, and stylesheets are refused.
 - matplotlib starts no other program: ffmpeg, ImageMagick or TeX. Save an
   animation as a `.gif` with `writer="pillow"`.
 - Refused in numpy: `testing.runstring`, `rundocs` and `measure`, `ctypeslib`
