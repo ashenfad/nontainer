@@ -533,6 +533,28 @@ def test_a_query_calls_nothing_the_sandbox_would_refuse(box):
     assert "not accessible" in (run(box, code).error or "")
 
 
+@pytest.mark.parametrize("literal", ["{!r}", "{!r}.encode()"])
+def test_html_as_a_string_works_where_pandas_takes_it(box, monkeypatch, literal):
+    """pandas 2 parses HTML given in place of a path, and pandas 3 refuses."""
+    _skip_without("read_html")
+    from nontainer import _lxml_io
+
+    if box.isolation != "none":
+        pytest.skip("a worker can't be told that it has pandas 2")
+    table = "<table><tr><th>a</th></tr><tr><td>7</td></tr></table>"
+    literal = literal.format(table)
+    code = f"print(pd.read_html({literal}, flavor='lxml')[0].a.tolist())"
+    monkeypatch.setattr(_lxml_io, "_takes_literal_html", lambda: False)
+    assert run(box, code).error is not None
+    monkeypatch.setattr(_lxml_io, "_takes_literal_html", lambda: True)
+    result = run(box, code)
+    assert result.error is None, result.error
+    assert result.stdout.strip() == "[7]"
+    # a path is still only a path
+    host = str(box.host / "t.html")
+    assert "FileNotFoundError" in (run(box, f"pd.read_html({host!r})").error or "")
+
+
 #: Copies its input, and writes a file of its own on the way.
 STYLESHEET = """\
 <xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
