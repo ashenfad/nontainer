@@ -38,6 +38,30 @@ class CommitNotFoundError(WorkspaceError):
     """
 
 
+class CommitExpiredError(CommitNotFoundError):
+    """A commit was named and its files have expired.
+
+    ``Store.expire`` removed what the commit held and kept its record:
+    it is still in the log, with its message and time, and nothing can
+    read, restore, diff or fork it. A kind of
+    :class:`CommitNotFoundError`, so code that already handles a commit
+    it cannot open handles this.
+    """
+
+
+def commit_expired(commit: str, before: str | None = None) -> CommitExpiredError:
+    """The refusal for an expired commit; with ``before``, for what
+    ``commit`` changed when that one, which it followed, has expired."""
+    if before is None:
+        return CommitExpiredError(
+            f"commit {commit[:7]} has expired: only its log entry is left"
+        )
+    return CommitExpiredError(
+        f"what {commit[:7]} changed can't be read any more: the commit "
+        f"before it, {before[:7]}, has expired"
+    )
+
+
 class BookkeepingLost(WorkspaceError):
     """Something landed in the store and the record naming it did not.
 

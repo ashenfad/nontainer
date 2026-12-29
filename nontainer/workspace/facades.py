@@ -634,10 +634,11 @@ class WorkspaceIndexTags:
     """``ws.index.tags``: the names the agent gives its own commits.
 
     Not ``ws.tags``, which are the store's. A ws-git tag is a name in
-    the agent's own blob: it pins nothing against collection (the
-    session's history is append-only and reaches every commit the agent
-    made), it belongs to this session and dies with it, a fork starts
-    with none, and a merge brings none over.
+    the agent's own blob: nothing needs pinning against collection (the
+    session's history reaches every commit the agent made), and
+    ``Store.expire`` spares what it names. It belongs to this session
+    and dies with it, a fork starts with none, and a merge brings none
+    over.
 
     The four verbs and the ``at=`` keyword are ``ws.tags``' and
     ``store.tags``', so the vocabulary is learned once and the object

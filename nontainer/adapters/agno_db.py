@@ -1329,6 +1329,8 @@ class KvgitStoreDb(JsonDb):
         """Cache only current listing rows. A commit ID can be local to
         a session, so keep the session with it. A scratch copy holding
         its parent's conversation still belongs to the parent."""
+        from kvgit import MissingContentError
+
         heads: dict[Ref, dict[str, Any] | None] = {}
         out: list[tuple[Ref, dict[str, Any]]] = []
         for ref in self._refs():
@@ -1338,7 +1340,7 @@ class KvgitStoreDb(JsonDb):
                 try:
                     with self._snapshot(ref) as snapshot:
                         row = _listing_row(_read_agno(snapshot, limit=1))
-                except CommitNotFoundError:
+                except (CommitNotFoundError, MissingContentError):
                     continue  # session deleted since heads were sampled
             heads[ref] = row
             if row is not None and row["session_id"] == ref.session:

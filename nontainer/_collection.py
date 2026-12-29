@@ -14,7 +14,7 @@ from threading import Lock
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-from kvgit import UnknownCommitError
+from kvgit import MissingContentError, UnknownCommitError
 from monkeyfs import VirtualFS
 
 from .migrate import current_layout
@@ -395,7 +395,7 @@ class Collection:
                     ref = f"@store/{self.label}/{uuid4().hex}"
                     try:
                         repo.branches.create(ref, at=head)
-                    except UnknownCommitError:
+                    except (UnknownCommitError, MissingContentError):
                         continue
                     hold.callback(repo.branches.delete, ref, expected=head)
                     state = current_layout(repo.snapshot(commit=head))

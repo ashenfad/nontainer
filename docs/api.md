@@ -66,7 +66,8 @@ and arguments that don't fit a constructor (`HostObject`,
 
 `WorkspaceError` (base) · `NotSupportedError` (capability missing) ·
 `WorkerSetupError` (`PythonConfig.worker_setup` failed on a new worker) ·
-`SessionIdError` · `CommitNotFoundError` · `BookkeepingLost` ·
+`SessionIdError` · `CommitNotFoundError` · `CommitExpiredError` (its
+files were removed by `store.expire`) · `BookkeepingLost` ·
 `SessionsError` (no such job, or an ask refused) · `JobRunning` (not yet) ·
 `TurnInProgress` (a turn is already open on this workspace) ·
 `ScopeClosed` (a call started in a turn attempt that was stopped) ·

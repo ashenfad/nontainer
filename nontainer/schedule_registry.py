@@ -408,5 +408,11 @@ class ScheduleRegistry:
         )
 
 
+def _shared_commit(kv, session: str) -> str | None:
+    """:meth:`ScheduleRegistry.reconciled`, read straight from ``kv``."""
+    raw = kv.get(f"{_PREFIX}{session}/session")
+    return json.loads(raw).get("commit") if raw else None
+
+
 def drop_shared(kv, sessions):
     drop_prefixes(kv, (f"{_PREFIX}{name}/" for name in sessions))

@@ -59,11 +59,13 @@ from .. import conversation
 from ..cache import Cache
 from ..environments import EnvironmentContext, _prepare_python
 from ..errors import (
+    CommitExpiredError,
     CommitNotFoundError,
     HeadMoved,
     LegacyLayoutError,
     NotSupportedError,
     WorkspaceError,
+    commit_expired,
 )
 from ..host_objects import _made_for
 from ..managed_fs import ManagedFS
@@ -1389,6 +1391,8 @@ class Workspace:
                         registry=getattr(self, "_schedule_registry", None),
                     )
                 landed = self._provider.checkout(commit, **self._reclaiming(commit))
+            except CommitExpiredError:
+                raise
             except CommitNotFoundError as e:
                 raise CommitNotFoundError(
                     f"{commit!r} is not a commit on session "
@@ -1833,6 +1837,8 @@ class Workspace:
                 if self._elsewhere(commit, self.session):
                     raise CommitNotFoundError(commit)
                 self._provider.files_at(commit)
+            except CommitExpiredError:
+                raise
             except CommitNotFoundError:
                 raise CommitNotFoundError(
                     f"nothing to {verb} {text!r}: this store holds no "
@@ -2554,7 +2560,7 @@ class Workspace:
         subject = target.info.get("message")
         return self._apply_change(
             base=target.id,
-            theirs=self._change_base(target),
+            theirs=self._change_from(target),
             source=f"{self.session}@{target.id[:7]}",
             verb="revert",
             info={
@@ -2768,7 +2774,7 @@ class Workspace:
         )
         source = str(Ref(parsed.session, target.id[:7]))
         return self._apply_change(
-            base=self._change_base(target),
+            base=self._change_from(target),
             theirs=target.id,
             source=source,
             verb="cherry-pick",
@@ -2816,41 +2822,22 @@ class Workspace:
         )
 
     def _change_base(self, entry: CommitInfo) -> str | None:
-        """The commit one commit's change is measured against.
+        """The commit one commit's change is measured against (see
+        :func:`~nontainer.agentgit.change_base`)."""
+        from ..agentgit import change_base
 
-        A commit says what it HOLDS; what it CHANGED is the difference
-        from the state it was composed on. For an agent commit that is
-        its parent in the AGENT's graph, never the store's: the
-        framework commits the agent's edits for durability as they are
-        made, so the store parent of a ws-git commit already holds
-        them, and the difference against it is bookkeeping and nothing
-        else.
+        return change_base(self._provider.commit_at, entry)
 
-        An agent commit with no agent commit before it was composed on
-        the state its session started from. That is the fork its
-        session began at — every fork leaves one to find, which is what
-        makes a delegate's first commit its own work rather than the
-        tree it inherited — and for a session that was never forked,
-        the empty tree, since what such a commit changed is everything
-        it holds, as reverting a root commit in git removes the files
-        it added.
-
-        Anything else is a framework commit, and the store's own first
-        parent is the state it changed.
-        """
-        from ..agentgit import FORK_TOOL, is_agent_commit, virtual_parents
-
-        if not is_agent_commit(entry.info):
-            return entry.parents[0] if entry.parents else None
-        parents = virtual_parents(entry.info)
-        if parents:
-            return parents[0]
-        walk: CommitInfo | None = entry
-        while walk is not None and walk.parents:
-            walk = self._provider.commit_at(walk.parents[0])
-            if walk is not None and walk.info.get("tool") == FORK_TOOL:
-                return walk.id
-        return None
+    def _change_from(self, entry: CommitInfo) -> str | None:
+        """:meth:`_change_base`, for applying the change: refused where
+        either end of it has expired."""
+        if entry.expired:
+            raise commit_expired(entry.id)
+        base = self._change_base(entry)
+        before = self._provider.commit_at(base) if base is not None else None
+        if before is not None and before.expired:
+            raise commit_expired(entry.id, before.id)
+        return base
 
     def _apply_change(
         self,

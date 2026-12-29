@@ -301,9 +301,8 @@ The title is the `title` in the tag's own `info`, else in the publication's
 **The tag is your bookmark, not a name in the store.** It lives with
 your index and your commit graph, in your session:
 
-- It pins nothing. The store's history is append-only and every commit
-  you made is reachable from your head, so there is nothing for a tag
-  to hold in place — which is what the host's tags are for.
+- It keeps the commit's files. A host may let old commits expire (see
+  below), and a tagged one is spared for as long as the tag is there.
 - It is gone when the session is.
 - A fork starts with none, and a merge brings none over. A name you
   chose points into your log, and your log is not the one the delegate
@@ -962,13 +961,37 @@ and no others — a file both sides hold unchanged counts the same on each
 side, so it cannot move the total — and bytes that are not text hold no
 occurrences, so a binary file never matches.
 
+## Expired commits
+
+A host may clean up old history with `store.expire`
+([store.md](api/store.md)). An expired commit keeps its place in the log
+and loses its files:
+
+```
+$ ws-git log
+3f1c2aa fourth
+91d0b7e third
+c02e5d4 (expired) second
+77ab120 (tag: v1) first
+```
+
+Reading, restoring, tagging or branching from it says `commit c02e5d4
+has expired: only its log entry is left`. `show` still prints its message
+and the paths it changed. `show`, `revert` and `cherry-pick` need the
+commit before it too, and say so when that one has expired. `log -S`
+passes over the commits it can't read and ends with how many
+(`# not searched, expired: 2 older commits`).
+
+Your last commit, the one before it, your tags and stashes, and the
+commit a fork began at never expire. Tag a commit to keep it.
+
 ## The script corpus
 
 `ws-git` is text a model reads, so a port of it is checked against what
 this one prints. `nontainer.conformance.wsgit` holds short scripts, one
 per behaviour: terminal commands in named sessions, plus the host steps
-that set a scene (exact bytes, a store tag, a deleted session, a root or
-ignore patterns, a stored conversation run). `python -m
+that set a scene (exact bytes, a store tag, a deleted session, an expiry,
+a root or ignore patterns, a stored conversation run). `python -m
 nontainer.conformance.export` runs each one and writes it under
 `nontainer/conformance/wsgit/json/` with every command's stdout, stderr
 and exit code. Commit ids are named by first appearance (`<c1>` for the

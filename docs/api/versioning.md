@@ -593,7 +593,9 @@ and takes no `kind`.
 ordinary commit, two for a merge, empty for a root commit and for a
 provider whose history is a list rather than a graph. A merge's first
 parent is the side it was made from, so `ws.diff(merge.parents[0],
-merge.id)` is the merge's own work.
+merge.id)` is the merge's own work. `CommitInfo.expired` is true for a
+commit whose files [`store.expire`](store.md) removed: the record is all
+that is left, and opening it raises `CommitExpiredError`.
 
 ### Tags (`ws.caps.tags`)
 
