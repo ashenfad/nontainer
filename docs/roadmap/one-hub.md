@@ -90,7 +90,7 @@ around that, unless nontainer redirects it too or blocks the function.
 
 | Libraries | Status |
 | --- | --- |
-| numpy, pandas, pyarrow | Ready for files, as `presets.dataframes()`. It redirects pyarrow's native file access, including pandas' Parquet files. pyarrow can still [reach the network](hub-python.md#what-has-to-be-fixed-first) |
+| numpy, pandas, pyarrow | Ready for files, as `presets.dataframes()`. It redirects pyarrow's native file access, including pandas' Parquet files. Up to nontainer 0.37.1, pyarrow can [reach the network](hub-python.md#what-has-to-be-fixed-first) |
 | matplotlib, plotly | Ready, as `presets.plotting()` |
 | scipy, scikit-learn | Probably easy, since they mostly work in memory. They need a preset and the test |
 | polars | Needs its path-based readers and writers redirected, as for pyarrow, or blocked |
@@ -123,8 +123,8 @@ Two cheap steps limit the harm:
 - **Python gets a process of its own,** apart from the Hub's, with none of the
   Hub's API keys in its environment.
 - **Grants stay narrow.** No library is meant to get the network or the real disk.
-  pyarrow's S3 client [still does](hub-python.md#what-has-to-be-fixed-first), and
-  that has to close first.
+  Up to nontainer 0.37.1 pyarrow's S3 client
+  [does](hub-python.md#what-has-to-be-fixed-first), so the Hub needs a later one.
 
 Two limits still need an answer:
 
