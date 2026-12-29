@@ -2253,6 +2253,96 @@ def test_a_merge_after_a_cd_in_the_same_call_lands(kid):
     assert kid.files.read("/workspace/kid.md") == b"k\n"
 
 
+def _brought(stdout):
+    """The paths a diff --stat lists, or a merge says it took."""
+    stat = re.findall(r"^ (\S+)\s+\| ", stdout, re.M)
+    return set(stat or re.findall(r"^Auto-merging (\S+)$", stdout, re.M))
+
+
+@pytest.mark.parametrize("commit_since", [False, True])
+def test_diff_and_merge_agree_after_going_back_past_a_merge(kid, store, commit_since):
+    """A checkout appends, so the store still holds the merge stepped off
+    and the next one leaves its files out. The diff promised them."""
+    child = store.open("parent.kid")
+    register_wsgit(child)
+    kid.terminal("ws-git merge parent.kid")
+    first = kid.index.head
+    child.terminal("echo l > later.md && ws-git commit -m later")
+    kid.terminal("ws-git merge parent.kid")
+    child.terminal("echo n > new.md && ws-git commit -m new")
+    child.close()
+    kid.terminal(f"ws-git checkout {first}")
+    if commit_since:
+        kid.terminal("echo m > mine.md && ws-git commit -m mine")
+
+    note = (
+        "# merged before, then undone here: later.md "
+        "(`ws-git checkout parent.kid -- <paths>` takes its copies)\n"
+    )
+    diff = kid.terminal("ws-git diff parent.kid --stat").stdout
+    merge = kid.terminal("ws-git merge parent.kid").stdout
+    assert _brought(diff) == _brought(merge) == {"new.md"}
+    assert note in diff and note in merge
+    assert not kid.files.exists("/workspace/later.md")
+
+
+def test_redoing_the_merge_leaves_nothing_to_name(kid):
+    base = kid.index.head
+    kid.terminal("ws-git merge parent.kid")
+    merged = kid.index.head
+    kid.terminal(f"ws-git checkout {base}")
+    assert "undone here: kid.md" in kid.terminal("ws-git diff parent.kid").stdout
+    kid.terminal(f"ws-git checkout {merged}")
+    assert kid.terminal("ws-git diff parent.kid").stdout == ""
+    assert kid.terminal("ws-git merge parent.kid").stdout == "Already up to date.\n"
+
+
+def test_a_merge_that_lands_nothing_leaves_the_head_and_the_log(kid):
+    """It was recorded as a merge at the store's head, a framework commit,
+    and the agent's log came back empty."""
+    kid.terminal("ws-git merge parent.kid")
+    head, log = kid.index.head, kid.terminal("ws-git log").stdout
+    store_head = kid._provider.head
+    out = kid.index.merge("parent.kid")
+    assert out.merged and out.commit == store_head
+    assert out.conflicts == out.auto_merged == ()
+    assert kid._provider.head == store_head
+    assert kid.index.head == head
+    assert kid.terminal("ws-git log").stdout == log
+
+
+def test_a_child_with_nothing_to_take_from_its_parent_is_up_to_date(kid, store):
+    child = store.open("parent.kid")
+    register_wsgit(child)
+    try:
+        r = child.terminal("ws-git merge parent")
+        assert (r.exit_code, r.stdout) == (0, "Already up to date.\n")
+    finally:
+        child.close()
+
+
+def test_a_stash_popped_again_after_an_abort_is_kept(peer_ws, store):
+    """The second pop lands nothing, and used to drop the stash anyway."""
+    peer_ws.terminal("echo base > doc.txt && ws-git commit -m base")
+    peer_ws.terminal("echo stashed > doc.txt && ws-git stash")
+    peer_ws.terminal("echo here > doc.txt && ws-git commit -m here")
+    assert peer_ws.terminal("ws-git stash pop").exit_code == 1
+    peer_ws.terminal("ws-git merge --abort")
+
+    r = peer_ws.terminal("ws-git stash pop")
+    assert r.exit_code == 1
+    assert r.stdout == (
+        "Already up to date.\n"
+        "# merged before, then undone here: doc.txt "
+        "(`ws-git checkout main.stash-0 -- <paths>` takes its copies)\n"
+    )
+    assert r.stderr == (
+        "ws-git: The stash is kept as stash@{0}: drop it (ws-git stash drop) "
+        "once you are done with it."
+    )
+    assert "main.stash-0" in store.sessions()
+
+
 def test_revert_and_stash_pop_settle_the_same_way(kid):
     kid.terminal("echo b > b.md && ws-git commit -m b")
     head = kid.terminal("ws-git log").stdout.split()[0]

@@ -1293,6 +1293,55 @@ class AgentGit:
             head = self._provider.branch_head(source)
         return parse_blob(self._provider.key_at(head, BLOB_KEY))["base"]
 
+    def undone(
+        self, source: str, *, ours: str | None = None, tip: str | None = None
+    ) -> list[str]:
+        """Files of ``source``'s work that a merge of it leaves out,
+        because this session merged them before and then went back past
+        that merge (a checkout, ``merge --abort``).
+
+        Going back is a new commit on the branch, so the store still
+        holds the merge stepped off and a merge measures from there. The
+        agent's own graph does not hold it, and that difference is the
+        answer: the work up to where the store says the two last met,
+        where no merge the agent's head reaches brought it, and where
+        the file here is not ``source``'s.
+
+        ``ours`` and ``tip`` are the agent's head and the store's, as of
+        now unless given.
+        """
+        provider = self._provider
+        find = getattr(provider, "merge_base", None)
+        if find is None:
+            return []
+        if tip is None:
+            ours, tip = self.head, provider.head
+        theirs = self.source_commit(source)
+        met = find(tip, theirs)
+        if met is None:
+            return []
+        # The two have only a beginning in common: nothing was merged.
+        began = self.source_began(source)
+        for start in (began, self.base):
+            if start is not None and find(met, start) == met:
+                return []
+        at = ours
+        while at is not None:
+            entry = provider.commit_at(at)
+            if entry is None:
+                break
+            if any(find(p, met) == met for p in entry.parents[1:]):
+                return []
+            at = next(iter(virtual_parents(entry.info)), None)
+        merged = (
+            provider.diff(began, met).paths
+            if began is not None
+            else set(provider.files_at(met))
+        )
+        missing = provider.diff(ours or tip, theirs).paths
+        coming = provider.diff(met, theirs).paths
+        return sorted(self._ws._drop_ignored((merged & missing) - coming))
+
     def source_uncommitted(
         self, source: str, *, head: str | None = None
     ) -> tuple[str, ...]:

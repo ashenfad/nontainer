@@ -371,9 +371,10 @@ is an ordinary three-way merge against that same commit, and it comes
 back even though your tree has since moved. Overlapping work conflicts
 exactly as a merge does — markers in the commit, `UU` in `status` — and
 a pop that conflicts **keeps the stash**, so you can drop it yourself
-once the resolution is what you wanted. `ws-git stash drop` deletes one
-without bringing it back, and `ws-git stash show` diffs one against
-your last commit.
+once the resolution is what you wanted. So does a pop that brings
+nothing, because you popped it before and then aborted.
+`ws-git stash drop` deletes one without bringing it back, and
+`ws-git stash show` diffs one against your last commit.
 
 Two refusals, both git's. With nothing modified: `No local changes to
 save`. In a session that has committed nothing: `You do not have the
@@ -498,6 +499,18 @@ when the merge landed, since there is then no commit of yours to go
 back to. A revert and a cherry-pick have no abort: neither records a
 merge to be outstanding, and the way back from either is
 `ws-git checkout <your commit before it>`.
+
+**Merging again after an abort brings none of that work.** The aborted
+merge is still in the history, so the store counts the work as merged. The same
+goes for a merge you went back past with `ws-git checkout`. The merge
+and `ws-git diff <session>` both name the files left out, and a path
+checkout takes that session's copies of them, replacing yours:
+
+```
+$ ws-git merge other
+Already up to date.
+# merged before, then undone here: shared.md (`ws-git checkout other -- <paths>` takes its copies)
+```
 
 Non-file contested state — something no merge function can resolve —
 aborts instead, changes nothing, and says so.
@@ -803,7 +816,9 @@ $ ws-git diff analyst.merry-cricket --stat
 
 `ws-git diff <name>` shows what that session changed since the two
 last met: its last commit measured from the merge base, which is what
-`ws-git merge <name>` brings. Your own work since then is not in it. A
+`ws-git merge <name>` brings. Work you merged and then went back past
+is not brought again, so it is named on a line of its own (see
+[Conflicts](#conflicts)). Your own work since then is not in it. A
 straight comparison of the two trees would show everything you did
 since the fork as if the delegate had undone it, and an agent reading
 one took a merge that would have kept its work for one that reverted

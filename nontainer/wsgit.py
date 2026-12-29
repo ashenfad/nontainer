@@ -1023,7 +1023,8 @@ def _stash_pop(git: AgentGit, ws: Any, ctx: Any, word: str | None) -> Any:
 
     A conflict keeps the branch: the markers are in the commit and the
     stash is still there to read, so nothing is lost by an agent that
-    resolves them wrongly.
+    resolves them wrongly. So does a pop that brings nothing, because
+    the stash was popped before.
 
     Refused while a merge is outstanding, because a pop IS a merge: a
     clean one would clear the merge context that is already there and a
@@ -1032,21 +1033,20 @@ def _stash_pop(git: AgentGit, ws: Any, ctx: Any, word: str | None) -> Any:
     can see.
     """
     ws._require_unmerged(git, "stash pop")
+    from termish import CommandResult
+
     index, branch, _ = _stash_pick(ws, word)
-    _settle(ws)
-    result = _merged(
-        git,
-        ws,
-        ctx,
-        ws.index.merge(branch),
-        branch,
-        note=(
-            f" The stash is kept as stash@{{{index}}}: drop it "
-            "(ws-git stash drop) once you are done with it."
-        ),
+    kept = (
+        f"The stash is kept as stash@{{{index}}}: drop it "
+        "(ws-git stash drop) once you are done with it."
     )
+    result, landed = _land_merge(git, ws, ctx, branch, note=f" {kept}")
     if result is not None:
         return result
+    if not landed:
+        # Popped before, so this pop brought nothing: dropping the stash
+        # now could drop the only copy of what an abort took back out.
+        return CommandResult(exit_code=1, stderr=kept)
     _stash_store(ws).delete(branch)
     ctx.stdout.write(f"Dropped stash@{{{index}}} ({branch})\n")
     return None
@@ -1149,15 +1149,14 @@ def _merge(git: AgentGit, ws: Any, ctx: Any, rest: list[str]) -> Any:
             "merge",
             "merge takes one session name (ws-git branch lists them), or --abort.",
         )
-    source = rest[0]
-    _settle(ws)
-    return _merged(git, ws, ctx, ws.index.merge(source), source)
+    return _land_merge(git, ws, ctx, rest[0])[0]
 
 
-def _merged(
-    git: AgentGit, ws: Any, ctx: Any, out: Any, source: str, note: str = ""
-) -> Any:
-    """Render what a merge did. ``None`` means it landed clean.
+def _land_merge(
+    git: AgentGit, ws: Any, ctx: Any, source: str, note: str = ""
+) -> tuple[Any, bool]:
+    """Merge ``source`` and render what that did: the result (``None``
+    when nothing conflicted), and whether a merge landed at all.
 
     One shape for every merge, whoever asked for it: the verb the agent
     typed and the pop that merges a stash back are the same operation,
@@ -1165,8 +1164,38 @@ def _merged(
     way. ``note`` is what the caller has to add about the state it
     keeps on its own side.
     """
+    _settle(ws)
+    # Read before the merge moves them: what it left out is judged from
+    # where it started.
+    ours, tip = git.head, ws._provider.head
+    out = ws.index.merge(source)
+    landed = out.merged and out.commit != tip
+    result = _merged(git, ws, ctx, out, source, note, landed)
+    if out.merged:
+        undone = git.undone(source, ours=ours, tip=tip)
+        if undone:
+            ctx.stdout.write(_undone_note(ws, source, undone) + "\n")
+    return result, landed
+
+
+def _undone_note(ws: Any, source: str, paths: Iterable[str]) -> str:
+    """The files a merge of ``source`` leaves out, and how to get them."""
+    shown = ", ".join(_show(ws, p) for p in paths)
+    return (
+        f"# merged before, then undone here: {shown} "
+        f"(`ws-git checkout {source} -- <paths>` takes its copies)"
+    )
+
+
+def _merged(
+    git: AgentGit, ws: Any, ctx: Any, out: Any, source: str, note: str, landed: bool
+) -> Any:
+    """Render one merge's outcome. ``None`` means no conflict."""
     from termish import CommandResult
 
+    if out.merged and not landed:
+        ctx.stdout.write("Already up to date.\n")
+        return None
     if not out.merged:
         lines = [f"CONFLICT: {_show(ws, path)}" for path in out.conflicts]
         lines.append(
@@ -2227,7 +2256,12 @@ def _diff_branch(
     Against a SESSION it is git's ``A...B``: that session's last commit
     measured from the commit the two last met at, the base a merge
     resolves against. That is exactly what ``ws-git merge <name>``
-    brings. Measured from this session's own commit instead, everything
+    brings. The two last met where the STORE says, as the merge reads
+    it: a checkout moves this session's head back and stays a commit on
+    its branch, so work merged and then stepped off is not brought
+    again. It is named instead (:meth:`AgentGit.undone`).
+
+    Measured from this session's own commit instead, everything
     this session did since the fork would read as the other one undoing
     it, and an agent reading such a diff took a merge that would have
     kept its work for one that reverted it. Paths this session ALSO
@@ -2250,7 +2284,12 @@ def _diff_branch(
     if tagged is None:
         find = getattr(provider, "merge_base", None)
         if find is not None:
-            base = find(ours, theirs)
+            base = find(provider.head, theirs)
+            # Named by a commit of the agent's own where that holds the
+            # same files: the store's may be one its log never shows.
+            own = find(ours, theirs)
+            if base and own and not ws._drop_ignored(provider.diff(own, base).paths):
+                base = own
             # No common history: a merge resolves against the empty
             # tree, so everything that session holds is what it brings.
             unrelated = base is None
@@ -2332,9 +2371,15 @@ def _diff_branch(
         )
         both_label = "# also changed here since then"
         both_note = "(the merge combines both sides, or marks a conflict)"
+    undone = git.undone(name) if tagged is None else []
     if paths:
         changed = [p for p in changed if _under_any(p, paths)]
+        undone = [p for p in undone if _under_any(p, paths)]
+    if undone:
+        lines.append(_undone_note(ws, name, undone))
     if not changed:
+        if lines:
+            ctx.stdout.write("\n".join(lines) + "\n")
         return None
     if header:
         lines.append(header)
