@@ -1,0 +1,86 @@
+{
+  "name": "a-merge-redone-by-a-checkout",
+  "steps": [
+    {
+      "command": "echo base > a.txt; ws-git commit -m base",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": "[main <c1>] base (1 file)\n"
+    },
+    {
+      "command": "ws-git branch worker",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "command": "echo 1 > one.txt; ws-git commit -m one",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "worker",
+      "stderr": "",
+      "stdout": "[worker <c2>] one (1 file)\n"
+    },
+    {
+      "command": "ws-git merge worker",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": "Auto-merging one.txt\n[main <c3>] merge worker (1 file)\n"
+    },
+    {
+      "command": "ws-git checkout <c1>",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": "[main] restored to <c1>\n"
+    },
+    {
+      "command": "ws-git diff worker --stat",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": "# what worker changed since <c1>, where the two last met: what `ws-git merge worker` brings\n one.txt | 1 +\n 1 file changed, 1 insertion(+), 0 deletions(-)\n"
+    },
+    {
+      "command": "ws-git checkout <c3>",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": "[main] restored to <c3>\n"
+    },
+    {
+      "command": "ws-git diff worker --stat",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "command": "ws-git merge worker",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": "Already up to date.\n"
+    },
+    {
+      "command": "ls",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": "a.txt\none.txt\n"
+    }
+  ],
+  "summary": "Going back past a merge and then forward to it again leaves nothing to merge."
+}

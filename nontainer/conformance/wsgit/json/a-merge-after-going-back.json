@@ -95,7 +95,7 @@
       "kind": "run",
       "session": "main",
       "stderr": "",
-      "stdout": "# merged before, then undone here: four.txt, three.txt (`ws-git checkout worker -- <paths>` takes its copies)\n# what worker changed since <c6>, where the two last met: what `ws-git merge worker` brings\n five.txt | 1 +\n six.txt  | 1 +\n 2 files changed, 2 insertions(+), 0 deletions(-)\n"
+      "stdout": "# what worker changed since <c3>, where the two last met: what `ws-git merge worker` brings\n five.txt  | 1 +\n four.txt  | 1 +\n six.txt   | 1 +\n three.txt | 1 +\n 4 files changed, 4 insertions(+), 0 deletions(-)\n"
     },
     {
       "command": "ws-git diff worker --stat -- three.txt",
@@ -103,7 +103,7 @@
       "kind": "run",
       "session": "main",
       "stderr": "",
-      "stdout": "# merged before, then undone here: three.txt (`ws-git checkout worker -- <paths>` takes its copies)\n"
+      "stdout": "# what worker changed since <c3>, where the two last met: what `ws-git merge worker` brings\n three.txt | 1 +\n 1 file changed, 1 insertion(+), 0 deletions(-)\n"
     },
     {
       "command": "echo mine > mine.txt; ws-git commit -m mine",
@@ -119,7 +119,7 @@
       "kind": "run",
       "session": "main",
       "stderr": "",
-      "stdout": "# merged before, then undone here: four.txt, three.txt (`ws-git checkout worker -- <paths>` takes its copies)\n# what worker changed since <c6>, where the two last met: what `ws-git merge worker` brings\n five.txt | 1 +\n six.txt  | 1 +\n 2 files changed, 2 insertions(+), 0 deletions(-)\n"
+      "stdout": "# what worker changed since <c3>, where the two last met: what `ws-git merge worker` brings\n five.txt  | 1 +\n four.txt  | 1 +\n six.txt   | 1 +\n three.txt | 1 +\n 4 files changed, 4 insertions(+), 0 deletions(-)\n"
     },
     {
       "command": "ws-git merge worker",
@@ -127,7 +127,7 @@
       "kind": "run",
       "session": "main",
       "stderr": "",
-      "stdout": "Auto-merging five.txt\nAuto-merging six.txt\n[main <c11>] merge worker (2 files)\n# merged before, then undone here: four.txt, three.txt (`ws-git checkout worker -- <paths>` takes its copies)\n"
+      "stdout": "Auto-merging five.txt\nAuto-merging four.txt\nAuto-merging six.txt\nAuto-merging three.txt\n[main <c11>] merge worker (4 files)\n"
     },
     {
       "command": "ls",
@@ -135,23 +135,7 @@
       "kind": "run",
       "session": "main",
       "stderr": "",
-      "stdout": "a.txt\nfive.txt\nmine.txt\none.txt\nsix.txt\ntwo.txt\n"
-    },
-    {
-      "command": "ws-git checkout worker -- three.txt four.txt",
-      "exit_code": 0,
-      "kind": "run",
-      "session": "main",
-      "stderr": "",
-      "stdout": "Updated 2 paths from worker\n"
-    },
-    {
-      "command": "ws-git commit -m 'the rest'",
-      "exit_code": 0,
-      "kind": "run",
-      "session": "main",
-      "stderr": "",
-      "stdout": "[main <c12>] the rest (2 files)\n"
+      "stdout": "a.txt\nfive.txt\nfour.txt\nmine.txt\none.txt\nsix.txt\nthree.txt\ntwo.txt\n"
     },
     {
       "command": "ws-git diff worker --stat",
@@ -175,8 +159,8 @@
       "kind": "run",
       "session": "main",
       "stderr": "",
-      "stdout": "<c12> the rest\n<c11> ws-git.merge from worker\n<c10> mine\n<c4> ws-git.merge from worker\n<c1> base\n"
+      "stdout": "<c11> ws-git.merge from worker\n<c10> mine\n<c4> ws-git.merge from worker\n<c1> base\n"
     }
   ],
-  "summary": "A checkout past a merge does not make the store forget it: diff and merge both leave out the work merged before, and both name it."
+  "summary": "After a checkout past a merge, as after git's reset, diff lists the work merged before and merge brings it."
 }

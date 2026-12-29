@@ -810,6 +810,7 @@ class Store(_Publishing, _Changes):
         self._require_own_layout("expire")
         if self._backend != "kvgit":
             return 0
+        from ..providers.kvgit import restores
         from .expiry import pointed_at
 
         asked = [self._kept_ref(state) for state in keep]
@@ -819,7 +820,12 @@ class Store(_Publishing, _Changes):
             held = {commit for ref in asked if (commit := self._kept_commit(ref))}
             cutoff = time.time() - older_than
             held |= pointed_at(repo, self.sessions(), cutoff=cutoff, kept=set(held))
-            return repo.expire(older_than=older_than, keep=held, min_age=min_age)
+            return repo.expire(
+                older_than=older_than,
+                keep=held,
+                restores=restores(),
+                min_age=min_age,
+            )
 
     @staticmethod
     def _kept_ref(state: "str | Ref") -> Ref:

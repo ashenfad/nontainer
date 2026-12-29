@@ -1,0 +1,94 @@
+{
+  "name": "a-fork-merges-a-parent-that-went-back",
+  "steps": [
+    {
+      "command": "echo base > a.txt; ws-git commit -m base",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": "[main <c1>] base (1 file)\n"
+    },
+    {
+      "command": "ws-git branch worker",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "command": "echo 1 > one.txt; ws-git commit -m one",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "worker",
+      "stderr": "",
+      "stdout": "[worker <c2>] one (1 file)\n"
+    },
+    {
+      "command": "ws-git merge worker",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": "Auto-merging one.txt\n[main <c3>] merge worker (1 file)\n"
+    },
+    {
+      "command": "ws-git checkout <c1>",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": "[main] restored to <c1>\n"
+    },
+    {
+      "command": "echo mine > mine.txt; ws-git commit -m mine",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": "[main <c4>] mine (1 file)\n"
+    },
+    {
+      "command": "ws-git diff main --stat",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "worker",
+      "stderr": "",
+      "stdout": "# what main changed since <c1>, where the two last met: what `ws-git merge main` brings\n mine.txt | 1 +\n 1 file changed, 1 insertion(+), 0 deletions(-)\n"
+    },
+    {
+      "command": "ws-git merge main",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "worker",
+      "stderr": "",
+      "stdout": "Auto-merging mine.txt\n[worker <c5>] merge main (1 file)\n"
+    },
+    {
+      "command": "ls",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "worker",
+      "stderr": "",
+      "stdout": "a.txt\nmine.txt\none.txt\n"
+    },
+    {
+      "command": "ws-git merge worker",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": "Auto-merging one.txt\n[main <c6>] merge worker (1 file)\n"
+    },
+    {
+      "command": "ls",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": "a.txt\nmine.txt\none.txt\n"
+    }
+  ],
+  "summary": "The parent merged the fork's work and then went back past it. That is not a change to the work, so merging the parent keeps it."
+}

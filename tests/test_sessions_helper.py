@@ -313,6 +313,26 @@ def test_a_resumed_answer_lists_only_what_is_new_since_the_merge(parent, store):
     assert second.changed == {"seed": ("/workspace/export.py",), "elsewhere": ()}
 
 
+def test_a_resumed_answer_lists_what_the_parent_went_back_past(parent, store):
+    """The parent merged the first answer and then went back past it, so a
+    merge brings that work again, and the next answer names it again."""
+
+    class ByTask(Scripted):
+        def run(self, session, task, *, budget=None):
+            self.writes = {"/workspace/" + task: task + "\n"}
+            return super().run(session, task, budget=budget)
+
+    with Sessions(parent, ByTask(store, {}), inbox=Inbox()) as sessions:
+        before = parent.head
+        first = sessions.ask("api.py", wait=True)
+        assert parent.index.merge(first.branch).merged
+        parent.checkout(before)
+        second = sessions.ask("export.py", resume=first.branch, wait=True)
+    both = ("/workspace/api.py", "/workspace/export.py")
+    assert second.changed["seed"] == both
+    assert parent.index.merge(first.branch).auto_merged == both
+
+
 def test_a_resumed_delegate_is_judged_by_the_parents_ignore_rules(store):
     """A resumed child is read through a handle opened again, which must
     carry the parent's ignore rules as a fork does: an ignored path is
@@ -1228,6 +1248,24 @@ def test_a_fork_point_in_the_askers_history_is_not_outside(parent, store):
         answer = sessions.ask("x", fork_from="mine", wait=True)
     assert answer.provenance["from"] == "mine"
     assert "outside" not in answer.provenance
+
+
+def test_a_fork_point_the_asker_went_back_past_is_outside(parent, store):
+    """A merge of that delegate brings the work stepped off as well, so the
+    answer doesn't offer it as "take all of it"."""
+    before = parent.head
+    parent.files.write("/workspace/tried.md", "tried\n")
+    store.tags.add(parent, "tried")
+    parent.checkout(before)
+    with Sessions(
+        parent, Scripted(store, {"/workspace/x.md": "x\n"}), inbox=Inbox()
+    ) as sessions:
+        answer = sessions.ask("x", fork_from="tried", wait=True)
+    assert answer.provenance["outside"] is True
+    assert parent.index.merge(answer.branch).auto_merged == (
+        "/workspace/tried.md",
+        "/workspace/x.md",
+    )
 
 
 def test_a_diff_of_a_delegate_forked_here_reads_as_before(parent, store):

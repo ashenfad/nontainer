@@ -2260,41 +2260,72 @@ def _brought(stdout):
 
 
 @pytest.mark.parametrize("commit_since", [False, True])
-def test_diff_and_merge_agree_after_going_back_past_a_merge(kid, store, commit_since):
-    """A checkout appends, so the store still holds the merge stepped off
-    and the next one leaves its files out. The diff promised them."""
+@pytest.mark.parametrize("by", ["agent", "host"])
+def test_a_merge_after_going_back_brings_what_was_merged(kid, store, by, commit_since):
+    """A checkout appends, so the store still holds the merge stepped off.
+    Git reads a branch after a reset as never having made it."""
     child = store.open("parent.kid")
     register_wsgit(child)
     kid.terminal("ws-git merge parent.kid")
-    first = kid.index.head
+    first, state = kid.index.head, kid.head
     child.terminal("echo l > later.md && ws-git commit -m later")
     kid.terminal("ws-git merge parent.kid")
     child.terminal("echo n > new.md && ws-git commit -m new")
     child.close()
-    kid.terminal(f"ws-git checkout {first}")
+    if by == "agent":
+        kid.terminal(f"ws-git checkout {first}")
+    else:
+        kid.checkout(state)
     if commit_since:
         kid.terminal("echo m > mine.md && ws-git commit -m mine")
 
-    note = (
-        "# merged before, then undone here: later.md "
-        "(`ws-git checkout parent.kid -- <paths>` takes its copies)\n"
-    )
     diff = kid.terminal("ws-git diff parent.kid --stat").stdout
     merge = kid.terminal("ws-git merge parent.kid").stdout
-    assert _brought(diff) == _brought(merge) == {"new.md"}
-    assert note in diff and note in merge
-    assert not kid.files.exists("/workspace/later.md")
-
-
-def test_redoing_the_merge_leaves_nothing_to_name(kid):
-    base = kid.index.head
-    kid.terminal("ws-git merge parent.kid")
-    merged = kid.index.head
-    kid.terminal(f"ws-git checkout {base}")
-    assert "undone here: kid.md" in kid.terminal("ws-git diff parent.kid").stdout
-    kid.terminal(f"ws-git checkout {merged}")
+    assert _brought(diff) == _brought(merge) == {"later.md", "new.md"}
+    assert kid.files.read("/workspace/later.md") == b"l\n"
     assert kid.terminal("ws-git diff parent.kid").stdout == ""
     assert kid.terminal("ws-git merge parent.kid").stdout == "Already up to date.\n"
+
+
+def test_taking_files_from_a_commit_is_not_going_back(kid):
+    """``ws.take`` is recorded as a checkout too, of some paths. The
+    branch still holds everything it did."""
+    base = kid.head
+    kid.terminal("ws-git merge parent.kid")
+    kid.terminal("echo changed > a.md && ws-git commit -m changed")
+    kid.take(f"parent@{base}", paths=["a.md"])
+    assert kid.files.read("/workspace/a.md") == b"a\n"
+    kid.terminal("ws-git commit -m taken")
+    assert kid.terminal("ws-git merge parent.kid").stdout == "Already up to date.\n"
+
+
+def test_an_expired_meeting_point_refuses_the_merge_and_the_diff(kid, store):
+    """``Store.expire`` spares it; an expiry that was not told of the
+    checkouts does not."""
+    from nontainer.agentgit import AgentGit
+
+    first = kid.index.head
+    kid.terminal("ws-git merge parent.kid")
+    kid.terminal("echo b > b.md && ws-git commit -m b")
+    kid.terminal(f"ws-git checkout {first}")
+    for text in "xyz":
+        kid.terminal(f"echo {text} > c.md && ws-git commit -m {text}")
+    theirs = AgentGit(kid).source_commit("parent.kid")
+    met = kid._provider.merge_base(kid.head, theirs)
+    store.repo.expire(older_than=0, min_age=0)
+    assert kid._provider.commit_at(met).expired
+
+    head = kid.head
+    for verb in ("merge", "diff"):
+        r = kid.terminal(f"ws-git {verb} parent.kid")
+        assert (r.exit_code, r.stdout) == (1, "")
+        assert r.stderr == (
+            f"ws-git: can't {verb} parent.kid: where the two last met "
+            f"({met[:7]}) has expired.\n"
+            "ws-git checkout parent.kid -- <paths> takes its files."
+        )
+    assert kid.head == head
+    assert kid.terminal("ws-git checkout parent.kid -- kid.md").exit_code == 0
 
 
 def test_a_merge_that_lands_nothing_leaves_the_head_and_the_log(kid):
@@ -2321,26 +2352,21 @@ def test_a_child_with_nothing_to_take_from_its_parent_is_up_to_date(kid, store):
         child.close()
 
 
-def test_a_stash_popped_again_after_an_abort_is_kept(peer_ws, store):
-    """The second pop lands nothing, and used to drop the stash anyway."""
+def test_a_stash_popped_again_after_an_abort_comes_back(peer_ws, store):
+    """The second pop landed nothing, and dropped the stash anyway."""
     peer_ws.terminal("echo base > doc.txt && ws-git commit -m base")
+    first = peer_ws.index.head
     peer_ws.terminal("echo stashed > doc.txt && ws-git stash")
     peer_ws.terminal("echo here > doc.txt && ws-git commit -m here")
-    assert peer_ws.terminal("ws-git stash pop").exit_code == 1
-    peer_ws.terminal("ws-git merge --abort")
-
-    r = peer_ws.terminal("ws-git stash pop")
-    assert r.exit_code == 1
-    assert r.stdout == (
-        "Already up to date.\n"
-        "# merged before, then undone here: doc.txt "
-        "(`ws-git checkout main.stash-0 -- <paths>` takes its copies)\n"
-    )
-    assert r.stderr == (
-        "ws-git: The stash is kept as stash@{0}: drop it (ws-git stash drop) "
-        "once you are done with it."
-    )
-    assert "main.stash-0" in store.sessions()
+    for _ in range(2):
+        assert peer_ws.terminal("ws-git stash pop").exit_code == 1
+        assert b"stashed" in peer_ws.files.read("/workspace/doc.txt")
+        assert "main.stash-0" in store.sessions()
+        peer_ws.terminal("ws-git merge --abort")
+    peer_ws.terminal(f"ws-git checkout {first}")
+    assert peer_ws.terminal("ws-git stash pop").exit_code == 0
+    assert peer_ws.files.read("/workspace/doc.txt") == b"stashed\n"
+    assert "main.stash-0" not in store.sessions()
 
 
 def test_revert_and_stash_pop_settle_the_same_way(kid):

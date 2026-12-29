@@ -1,0 +1,70 @@
+{
+  "name": "a-fork-of-a-commit-gone-back-past",
+  "steps": [
+    {
+      "command": "echo base > a.txt; ws-git commit -m base",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": "[main <c1>] base (1 file)\n"
+    },
+    {
+      "command": "echo tried > tried.txt; ws-git commit -m tried",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": "[main <c2>] tried (1 file)\n"
+    },
+    {
+      "command": "ws-git branch worker",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "command": "ws-git checkout <c1>",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": "[main] restored to <c1>\n"
+    },
+    {
+      "command": "echo 1 > one.txt; ws-git commit -m one",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "worker",
+      "stderr": "",
+      "stdout": "[worker <c3>] one (1 file)\n"
+    },
+    {
+      "command": "ws-git diff worker --stat",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": "# what worker changed since it began at <c4>, a state this session's history does not hold: `ws-git merge worker` would also bring 1 other path(s) from that state, and `ws-git checkout worker -- <paths>` takes only these\n one.txt | 1 +\n 1 file changed, 1 insertion(+), 0 deletions(-)\n"
+    },
+    {
+      "command": "ws-git merge worker",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": "Auto-merging one.txt\nAuto-merging tried.txt\n[main <c5>] merge worker (2 files)\n"
+    },
+    {
+      "command": "ls",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": "a.txt\none.txt\ntried.txt\n"
+    }
+  ],
+  "summary": "A fork begun at a commit this session then left brings that commit's work too, and diff says so."
+}

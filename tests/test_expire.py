@@ -185,6 +185,26 @@ def test_an_offer_can_be_reviewed_after_its_worker_is_gone(store):
         assert [f.path for f in changed.files] == ["/workspace/a.txt"]
 
 
+def test_where_a_session_that_went_back_would_merge_from_stays_whole(store):
+    with store.open("main") as ws:
+        start = write(ws, "start")[0]
+        ws.index.commit("start")
+        base = ws.head
+        with ws.fork("side") as side:
+            write(side, "side", path="side.txt")
+            side.index.commit("side")
+        ws.index.merge("side")
+        ws.checkout(base)
+        write(ws, *"xyz", path="mine.txt")
+        ws.index.commit("mine")
+        for _ in range(2):
+            store.expire(older_than=0, min_age=0)
+        assert start in expired(store, "main")
+        assert base not in expired(store, "main")
+        out = ws.index.merge("side")
+        assert out.auto_merged == ("/workspace/side.txt",)
+
+
 def test_a_delegate_from_an_expired_commit_says_so(store):
     with store.open("home") as ws:
         first, *_ = write(ws, *"abcd")

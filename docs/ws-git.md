@@ -371,8 +371,8 @@ is an ordinary three-way merge against that same commit, and it comes
 back even though your tree has since moved. Overlapping work conflicts
 exactly as a merge does — markers in the commit, `UU` in `status` — and
 a pop that conflicts **keeps the stash**, so you can drop it yourself
-once the resolution is what you wanted. So does a pop that brings
-nothing, because you popped it before and then aborted.
+once the resolution is what you wanted. After `merge --abort`, popping
+it again brings the change again.
 `ws-git stash drop` deletes one without bringing it back, and
 `ws-git stash show` diffs one against your last commit.
 
@@ -500,17 +500,22 @@ back to. A revert and a cherry-pick have no abort: neither records a
 merge to be outstanding, and the way back from either is
 `ws-git checkout <your commit before it>`.
 
-**Merging again after an abort brings none of that work.** The aborted
-merge is still in the history, so the store counts the work as merged. The same
-goes for a merge you went back past with `ws-git checkout`. The merge
-and `ws-git diff <session>` both name the files left out, and a path
-checkout takes that session's copies of them, replacing yours:
+**Merging again after an abort gives the same merge again**, conflicts
+included, and popping a stash again brings its change again. The same
+goes for a merge you went back past with `ws-git checkout`: as after
+git's `reset`, the next merge brings that work too. The history keeps the
+merge you left, but `merge` and `ws-git diff <session>` don't count it.
+
+A merge starts from the commit the two sessions last met at. If that
+commit's files have [expired](api/store.md), both refuse:
 
 ```
 $ ws-git merge other
-Already up to date.
-# merged before, then undone here: shared.md (`ws-git checkout other -- <paths>` takes its copies)
+ws-git: can't merge other: where the two last met (3250a37) has expired.
+ws-git checkout other -- <paths> takes its files.
 ```
+
+`store.expire` keeps every such commit, so this is rare.
 
 Non-file contested state — something no merge function can resolve —
 aborts instead, changes nothing, and says so.
@@ -814,15 +819,14 @@ $ ws-git diff analyst.merry-cricket --stat
  1 file changed, 1 insertion(+), 0 deletions(-)
 ```
 
-`ws-git diff <name>` shows what that session changed since the two
-last met: its last commit measured from the merge base, which is what
-`ws-git merge <name>` brings. Work you merged and then went back past
-is not brought again, so it is named on a line of its own (see
-[Conflicts](#conflicts)). Your own work since then is not in it. A
-straight comparison of the two trees would show everything you did
+`ws-git diff <name>` shows what that session changed since the two last
+met: its last commit measured from the merge base, which is what
+`ws-git merge <name>` brings. That includes work you merged and then went back
+past (see [Conflicts](#conflicts)). Your own work since then is not in
+it. A straight comparison of the two trees would show everything you did
 since the fork as if the delegate had undone it, and an agent reading
-one took a merge that would have kept its work for one that reverted
-it. Where you also changed a path the delegate changed, a line says so:
+one took a merge that would have kept its work for one that reverted it.
+Where you also changed a path the delegate changed, a line says so:
 there the merge combines both sides, or marks a conflict. The diff
 groups the delegate's changes by the view it was given:
 

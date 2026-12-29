@@ -60,10 +60,13 @@ from typing import TYPE_CHECKING, Any
 from monkeyfs import VirtualFS
 
 from ..agentgit import BLOB_KEY as _WS_BLOB_KEY
+from ..agentgit import CHECKOUT_TOOL
 from ..errors import (
+    CommitExpiredError,
     CommitNotFoundError,
     NotSupportedError,
     WorkspaceError,
+    base_expired,
     commit_expired,
 )
 from ..planes import (
@@ -88,6 +91,8 @@ from ..views import VIEW_KEY as _VIEW_KEY
 from ..views import parse_seed
 
 if TYPE_CHECKING:
+    from kvgit import RestoreRule
+
     from ..workspace.results import FileDescription
 
 #: How many commits ``checkout`` will make to land the target's exact
@@ -310,6 +315,18 @@ def _commit_info(commit: Any) -> CommitInfo:
         tree=commit.root,
         parents=tuple(commit.parents),
         expired=commit.expired,
+    )
+
+
+def restores() -> "tuple[RestoreRule, ...]":
+    """Which commits put an earlier one back whole, for kvgit: a ws-git
+    checkout (``merge --abort`` and ``stash`` included) and the host's.
+    Taking some paths is a ``checkout`` too, and restores nothing."""
+    from kvgit import RestoreRule
+
+    return (
+        RestoreRule("restore_of", has={"tool": CHECKOUT_TOOL}),
+        RestoreRule("target", has={"tool": "checkout"}, lacks=("taken_from",)),
     )
 
 
@@ -1521,12 +1538,15 @@ class KvgitProvider:
         other, source_head = self._current_layout_side(source, other, source_head)
 
         # The rules are the same three-way rules an apply resolves by,
-        # read against the base kvgit's own merge will use: the merged
+        # read against the base the merge below is given: the merged
         # bytes of a contested file are a function of that base, and a
         # row whose size was computed against a different one would
         # describe bytes nothing holds.
-        base = self._merge_base(self._wt.head, source_head)
-        at_base = self._snapshot(base) if base is not None else None
+        base = self.merge_base(self._wt.head, source_head)
+        try:
+            at_base = self._snapshot(base) if base is not None else None
+        except CommitExpiredError:
+            raise base_expired("merge", source, base) from None
         texts = _TextMerges()
         merge_fns, merge_prefixes = self._three_way_rules(
             other, at_base, ignore, texts=texts
@@ -1547,6 +1567,9 @@ class KvgitProvider:
         try:
             result = self._wt.merge(
                 commit=source_head,
+                # A merge from a named base always lands. Ours holding
+                # theirs already is kvgit's to find, and lands nothing.
+                base=None if base == source_head else base,
                 merge_fns=merge_fns,
                 merge_prefixes=merge_prefixes,
                 info={"tool": "ws-git.merge", "source": source, **(info or {})},
@@ -2212,25 +2235,21 @@ class KvgitProvider:
         return out
 
     def merge_base(self, ours: str, theirs: str) -> str | None:
-        """The commit a merge of these two would resolve against, or
-        ``None`` when they share none: what ``ws-git diff <session>``
-        measures the other side's changes from, so the diff shows what a
-        merge would bring."""
-        return self._merge_base(ours, theirs)
+        """The commit a merge of these two resolves against, or ``None``
+        when they share none: what ``ws-git diff <session>`` measures the
+        other side's changes from, so the diff shows what a merge brings.
 
-    def _merge_base(self, ours: str, theirs: str) -> str | None:
-        """The commit a three-way merge of these two heads resolves against.
-
-        It must be the base kvgit's own merge uses: the merged bytes of
-        a contested file are a function of that base, and a row whose
-        size was computed against a different one would describe bytes
-        nothing holds. kvgit's ``merge_base`` is that base by contract.
-        ``None`` when there is none to be had, and the sizes then fall
-        back to a side's own.
+        A checkout is a new commit on the branch, on top of everything it
+        went back past. Here it counts as made on the commit it restored
+        and nothing else (:func:`restores`), as git's history reads after
+        a reset. So work merged and then stepped off comes with the next
+        merge.
         """
+        from kvgit import UnknownCommitError
+
         try:
-            return self._repo.merge_base(ours, theirs)
-        except Exception:  # noqa: BLE001 - no base is an answer, not a failure
+            return self._repo.merge_base(ours, theirs, restores=restores())
+        except UnknownCommitError:
             return None
 
     def _row_merge_fn(self, row_key: str, other: Any, at_lca: Any):

@@ -558,8 +558,8 @@ SCRIPTS: tuple[Script, ...] = (
     ),
     Script(
         "a-merge-after-going-back",
-        "A checkout past a merge does not make the store forget it: diff and "
-        "merge both leave out the work merged before, and both name it.",
+        "After a checkout past a merge, as after git's reset, diff lists the "
+        "work merged before and merge brings it.",
         (
             Run("echo base > a.txt; ws-git commit -m base"),
             Run("ws-git branch worker"),
@@ -578,26 +578,75 @@ SCRIPTS: tuple[Script, ...] = (
             Run("ws-git diff worker --stat"),
             Run("ws-git merge worker"),
             Run("ls"),
-            Run("ws-git checkout worker -- three.txt four.txt"),
-            Run("ws-git commit -m 'the rest'"),
             Run("ws-git diff worker --stat"),
             Run("ws-git merge worker"),
             Run("ws-git log --oneline"),
         ),
     ),
     Script(
+        "a-merge-redone-by-a-checkout",
+        "Going back past a merge and then forward to it again leaves nothing to merge.",
+        (
+            Run("echo base > a.txt; ws-git commit -m base"),
+            Run("ws-git branch worker"),
+            Run("echo 1 > one.txt; ws-git commit -m one", "worker"),
+            Run("ws-git merge worker"),
+            Run("ws-git checkout <c1>"),
+            Run("ws-git diff worker --stat"),
+            Run("ws-git checkout <c3>"),
+            Run("ws-git diff worker --stat"),
+            Run("ws-git merge worker"),
+            Run("ls"),
+        ),
+    ),
+    Script(
+        "a-fork-merges-a-parent-that-went-back",
+        "The parent merged the fork's work and then went back past it. That "
+        "is not a change to the work, so merging the parent keeps it.",
+        (
+            Run("echo base > a.txt; ws-git commit -m base"),
+            Run("ws-git branch worker"),
+            Run("echo 1 > one.txt; ws-git commit -m one", "worker"),
+            Run("ws-git merge worker"),
+            Run("ws-git checkout <c1>"),
+            Run("echo mine > mine.txt; ws-git commit -m mine"),
+            Run("ws-git diff main --stat", "worker"),
+            Run("ws-git merge main", "worker"),
+            Run("ls", "worker"),
+            Run("ws-git merge worker"),
+            Run("ls"),
+        ),
+    ),
+    Script(
+        "a-fork-of-a-commit-gone-back-past",
+        "A fork begun at a commit this session then left brings that commit's "
+        "work too, and diff says so.",
+        (
+            Run("echo base > a.txt; ws-git commit -m base"),
+            Run("echo tried > tried.txt; ws-git commit -m tried"),
+            Run("ws-git branch worker"),
+            Run("ws-git checkout <c1>"),
+            Run("echo 1 > one.txt; ws-git commit -m one", "worker"),
+            Run("ws-git diff worker --stat"),
+            Run("ws-git merge worker"),
+            Run("ls"),
+        ),
+    ),
+    Script(
         "a-merge-again-after-an-abort",
-        "The aborted merge stays in the history, so merging again lands "
-        "nothing and says which files it left out.",
+        "Merging again after an abort gives the same conflict again. Once "
+        "resolved, the work counts as merged.",
         (
             *_conflict(),
             Run("ws-git merge worker"),
             Run("ws-git merge --abort"),
             Run("ws-git diff worker --stat"),
             Run("ws-git merge worker"),
-            Run("ws-git log --oneline"),
-            Run("ws-git checkout worker -- doc.txt"),
             Run("cat doc.txt"),
+            Run("cat > doc.txt <<'EOF'\na\nBOTH\nc\nEOF"),
+            Run("ws-git commit -m resolved"),
+            Run("ws-git merge worker"),
+            Run("ws-git log --oneline"),
         ),
     ),
     Script(
@@ -742,9 +791,9 @@ SCRIPTS: tuple[Script, ...] = (
         ),
     ),
     Script(
-        "a-stash-popped-again-after-an-abort-is-kept",
-        "The pop was aborted, so popping again lands nothing: the stash stays "
-        "rather than being dropped with its work nowhere.",
+        "a-stash-popped-again-after-an-abort",
+        "Popping again after an abort brings the stash's change again, and "
+        "drops the stash when it lands clean.",
         (
             Run("echo base > a.txt"),
             Run("ws-git commit -m base"),
@@ -755,9 +804,12 @@ SCRIPTS: tuple[Script, ...] = (
             Run("ws-git stash pop"),
             Run("ws-git merge --abort"),
             Run("ws-git stash pop"),
-            Run("ws-git stash list"),
-            Run("ws-git checkout main.stash-0 -- a.txt"),
             Run("cat a.txt"),
+            Run("ws-git merge --abort"),
+            Run("ws-git checkout <c1>"),
+            Run("ws-git stash pop"),
+            Run("cat a.txt"),
+            Run("ws-git stash list"),
         ),
     ),
     # -- expiry ----------------------------------------------------------------
@@ -890,9 +942,9 @@ SCRIPTS: tuple[Script, ...] = (
     ),
     Script(
         "expiry-spares-where-two-ws-git-heads-meet",
-        "After a checkout of an earlier merge, two sessions' last ws-git "
-        "commits meet at an older commit than their branches do. diff "
-        "reads it to name the work in between, so it stays whole.",
+        "After a checkout of an earlier merge, two sessions meet at an older "
+        "commit than they last merged at. diff and merge read it, so it stays "
+        "whole.",
         (
             Run("echo base > a.txt; ws-git commit -m base"),
             Run("ws-git branch worker"),
@@ -907,6 +959,8 @@ SCRIPTS: tuple[Script, ...] = (
             Run("ws-git checkout <c4>"),
             Expire(),
             Run("ws-git diff worker --stat"),
+            Run("ws-git merge worker"),
+            Run("ls"),
         ),
     ),
     Script(
