@@ -1,0 +1,105 @@
+{
+  "name": "expiry-spares-where-two-ws-git-heads-meet",
+  "steps": [
+    {
+      "command": "echo base > a.txt; ws-git commit -m base",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": "[main <c1>] base (1 file)\n"
+    },
+    {
+      "command": "ws-git branch worker",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "command": "echo 1 > one.txt; ws-git commit -m one",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "worker",
+      "stderr": "",
+      "stdout": "[worker <c2>] one (1 file)\n"
+    },
+    {
+      "command": "echo 2 > two.txt; ws-git commit -m two",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "worker",
+      "stderr": "",
+      "stdout": "[worker <c3>] two (1 file)\n"
+    },
+    {
+      "command": "ws-git merge worker",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": "Auto-merging one.txt\nAuto-merging two.txt\n[main <c4>] merge worker (2 files)\n"
+    },
+    {
+      "command": "echo 3 > three.txt; ws-git commit -m three",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "worker",
+      "stderr": "",
+      "stdout": "[worker <c5>] three (1 file)\n"
+    },
+    {
+      "command": "echo 4 > four.txt; ws-git commit -m four",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "worker",
+      "stderr": "",
+      "stdout": "[worker <c6>] four (1 file)\n"
+    },
+    {
+      "command": "ws-git merge worker",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": "Auto-merging four.txt\nAuto-merging three.txt\n[main <c7>] merge worker (2 files)\n"
+    },
+    {
+      "command": "echo 5 > five.txt; ws-git commit -m five",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "worker",
+      "stderr": "",
+      "stdout": "[worker <c8>] five (1 file)\n"
+    },
+    {
+      "command": "echo 6 > six.txt; ws-git commit -m six",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "worker",
+      "stderr": "",
+      "stdout": "[worker <c9>] six (1 file)\n"
+    },
+    {
+      "command": "ws-git checkout <c4>",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": "[main] restored to <c4>\n"
+    },
+    {
+      "kind": "expire"
+    },
+    {
+      "command": "ws-git diff worker --stat",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": "# what worker changed since <c3>, where the two last met: what `ws-git merge worker` brings\n five.txt  | 1 +\n four.txt  | 1 +\n six.txt   | 1 +\n three.txt | 1 +\n 4 files changed, 4 insertions(+), 0 deletions(-)\n"
+    }
+  ],
+  "summary": "After a checkout of an earlier merge, two sessions' last ws-git commits meet at an older commit than their branches do. diff measures from it, so it stays whole."
+}

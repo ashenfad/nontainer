@@ -4,7 +4,10 @@
 branches and tags stand on: every head, every tag, and the commit any two
 of them would merge from. Nontainer also points at commits from places
 kvgit does not read: a session's ws-git state, the records of its
-delegates, and its schedules. This module collects those.
+delegates, and its schedules. This module collects those. kvgit takes
+each for one more head, so it also spares the commit any two of them
+would merge from: two sessions' ws-git heads can meet at an older commit
+than their branches do, once one checks out an earlier merge.
 
 A port of the store follows the same list. The cases are in the ws-git
 script corpus (:class:`~nontainer.conformance.wsgit.Expire`).
