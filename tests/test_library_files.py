@@ -137,6 +137,8 @@ WRITES = {
     # matplotlib
     "savefig": ("o.png", "FIG.savefig(P)"),
     "savefig pdf": ("o.pdf", "FIG.savefig(P)"),
+    "savefig jpg": ("o.jpg", "FIG.savefig(P)"),
+    "savefig tif": ("o.tif", "FIG.savefig(P)"),
     "savefig svg": ("o.svg", "FIG.savefig(P)"),
     "savefig ps": ("o.ps", "FIG.savefig(P)"),
     "PdfPages": ("o.pdf", "with backend_pdf.PdfPages(P) as pdf: pdf.savefig(FIG)"),
@@ -398,9 +400,6 @@ def test_a_writer_leaves_the_host_alone(box, case):
 
     inside = run(box, f"P = 'out-{name}'\n{statement}")
     assert snapshot(box.host) == before
-    if case == "save gif" and box.isolation == "none":
-        # monkeyfs gives the file a descriptor, which Pillow writes to in C
-        pytest.xfail("Pillow can't write a GIF to a workspace file in-process")
     assert inside.error is None, inside.error
     assert box.files.read(f"out-{name}")
 

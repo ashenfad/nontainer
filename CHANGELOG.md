@@ -37,6 +37,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and `savetxt` writes there. They used an `open` that numpy saved when it was
   imported, so reads failed, and `savetxt` left an empty file in the workspace
   and wrote its data to the host's disk.
+- In-process Python (`isolation="none"`) can call `open(path, mode="w")`, which
+  raised a `TypeError`, and can save GIF, JPEG and TIFF images, which failed
+  with "Bad file descriptor". This needs monkeyfs 0.4.3.
 
 ### Security
 
