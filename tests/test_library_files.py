@@ -15,6 +15,7 @@ no signature.
 pyarrow's round trips are in ``test_arrow_io.py``.
 """
 
+import glob
 import gzip
 import importlib.util
 import json
@@ -22,6 +23,7 @@ import os
 import pickle
 import subprocess
 import sys
+import tempfile
 import textwrap
 
 import pytest
@@ -53,7 +55,9 @@ NEEDS = {
     "to_excel": "openpyxl",
     "read_html": "lxml",
     "read_xml": "lxml",
-    "read_xml stylesheet": "lxml",
+    "read_xml iterparse": "lxml",
+    "excel": "openpyxl",
+    "stylesheet": "lxml",
     "to_xml": "lxml",
     "write_html": "plotly",
     "write_json": "plotly",
@@ -90,6 +94,7 @@ READS = {
     "ExcelFile": ("t.xlsx", "pd.ExcelFile(P).parse()"),
     "read_html": ("t.html", "pd.read_html(P)[0]"),
     "read_xml": ("t.xml", "pd.read_xml(P)"),
+    "read_xml iterparse": ("t.xml", "pd.read_xml(P, iterparse=dict(r=['a']))"),
     "get_handle": ("t.csv", "pd.io.common.get_handle(P, 'r').handle.read()"),
     # pyarrow, beside the readers in test_arrow_io.py
     "open": (
@@ -200,6 +205,7 @@ NO_CASE = {
         "CompatValidator",
         # what the readers and writers above are made of
         "CalamineReader",
+        "EtreeXMLFormatter",
         "IOArgs",
         "JsonReader",
         "ODFReader",
@@ -525,6 +531,53 @@ def test_a_library_does_not_hand_out_its_own_imports(box, code):
 def test_a_query_calls_nothing_the_sandbox_would_refuse(box):
     code = "pd.DataFrame({'a': [1]}).query('@np.testing.measure(\\'1\\') >= 0')"
     assert "not accessible" in (run(box, code).error or "")
+
+
+#: Copies its input, and writes a file of its own on the way.
+STYLESHEET = """\
+<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+  xmlns:exsl="http://exslt.org/common" extension-element-prefixes="exsl">
+<xsl:template match="/">
+<exsl:document href="{}"><x/></exsl:document><xsl:copy-of select="."/>
+</xsl:template></xsl:stylesheet>
+"""
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "pd.read_xml('in/t.xml', stylesheet='s.xsl')",
+        "pd.DataFrame({'a': [1]}).to_xml(stylesheet='s.xsl')",
+    ],
+)
+def test_a_stylesheet_is_refused(box, tmp_path, call):
+    """XSLT is a language, and one that writes files."""
+    _skip_without("stylesheet")
+    written = tmp_path / "written.xml"
+    box.files.write("s.xsl", STYLESHEET.format(written))
+    result = run(box, call)
+    assert "stylesheet is not available" in (result.error or "")
+    assert not written.exists()
+
+
+def test_the_host_still_uses_a_stylesheet(box, tmp_path):
+    _skip_without("stylesheet")
+    (tmp_path / "s.xsl").write_text(STYLESHEET.format(tmp_path / "written.xml"))
+    pd.read_xml(box.host / "t.xml", stylesheet=tmp_path / "s.xsl")
+    assert (tmp_path / "written.xml").exists()
+
+
+def test_a_workbook_keeps_its_rows(box):
+    """openpyxl writes each sheet to a temporary file first, by a name that
+    lxml opened on the host's disk."""
+    _skip_without("excel")
+    before = set(glob.glob(os.path.join(tempfile.gettempdir(), "openpyxl.*")))
+    code = "DF.to_excel('rows.xlsx', index=False)\n"
+    result = run(box, code + "print(pd.read_excel('rows.xlsx').a.tolist())")
+    assert result.error is None, result.error
+    assert result.stdout.strip() == "[1, 2]"
+    after = set(glob.glob(os.path.join(tempfile.gettempdir(), "openpyxl.*")))
+    assert after == before
 
 
 @pytest.mark.skipif(not HAS_PLOTLY, reason="plotly is not installed")

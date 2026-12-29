@@ -32,6 +32,8 @@ from typing import Any
 
 import monkeyfs
 
+from . import _lxml_io  # noqa: F401 - what pandas opens through lxml
+
 __all__: list[str] = []
 
 _NO_PICKLE = (
