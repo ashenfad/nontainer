@@ -4,6 +4,8 @@ What ws-git keeps and says is in the shared script corpus
 (``expir*`` under ``conformance/wsgit``). These are the store's half.
 """
 
+import time
+
 import pytest
 from kvgit import UnknownCommitError
 
@@ -232,3 +234,52 @@ def test_a_store_never_written_stays_unwritten(tmp_path):
     with Store(tmp_path / "none") as st:
         assert st.expire(older_than=0) == 0
     assert not (tmp_path / "none").exists()
+
+
+def ws_git_works(ws, ref):
+    """Restore ``ref``, then see that the agent's git still works there."""
+    ws.checkout(ref)
+    ws.index.status()
+    write(ws, "z", path="z.txt")
+    ws.index.commit("z")
+    status = ws.index.status()
+    assert not (status.staged or status.unstaged)
+
+
+def test_ws_git_works_at_a_restored_tag_or_kept_commit(store):
+    with store.open("main") as ws:
+        states = {}
+        for text in "abcdefgh":
+            write(ws, text)
+            ws.index.commit(text)
+            states[text] = ws.head
+            if text == "b":
+                ws.tags.add("saved")
+        store.expire(older_than=0, keep=[states["d"]])
+        ws_git_works(ws, states["b"])
+        ws_git_works(ws, states["d"])
+
+
+@pytest.mark.parametrize("forked", [False, True])
+def test_ws_git_works_at_a_recent_state_whose_last_commit_is_old(
+    store, monkeypatch, forked
+):
+    now = [1_800_000_000.0]
+    monkeypatch.setattr(store.repo, "_now", lambda: now[0])
+    monkeypatch.setattr(time, "time", lambda: now[0])
+    with store.open("home") as home:
+        write(home, "start", path="start.txt")
+        with home.fork("fork") if forked else store.open("main") as ws:
+            now[0] += DAY
+            write(ws, "1")
+            ws.index.commit("one")
+            now[0] += 5 * DAY
+            recent = write(ws, "m", path="n.txt")[0]
+            now[0] += 5 * DAY
+            for text in "xyz":
+                write(ws, text)
+                ws.index.commit(text)
+            now[0] += DAY
+            write(ws, "n", path="n.txt")
+            assert store.expire(older_than=7 * DAY)
+            ws_git_works(ws, recent)
