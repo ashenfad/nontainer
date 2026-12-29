@@ -5,6 +5,30 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Security
+
+- **pyarrow no longer reaches the network.** Its clients for S3, Google Cloud
+  Storage, Azure and HDFS connect from C++, which sandtrap doesn't see, so
+  `pd.read_parquet("s3://...")` worked in a sandbox without a network and could
+  name any server. They are now refused there. With `network=True` they work as
+  before.
+- **`pyarrow.flight`, `pyarrow.substrait` and `pyarrow.cffi` are not in the
+  `dataframes` preset.** The first opens its own connections, the second read
+  files from the host's disk, and the third calls any C function. A host that
+  wants one can grant it.
+- **What a preset excludes is refused through a class too.** `df.to_pickle(path)`
+  was refused, but `pd.DataFrame.to_pickle(df, path)` ran. Fixed in sandtrap.
+
+### Fixed
+
+- **`pd.read_csv` reads files of 5 MB and more** with pandas 3.1, which maps
+  them into memory. It failed with `Bad file descriptor`. Fixed in monkeyfs.
+- **Matrix maths no longer crashes a worker on macOS** when `preload_grants` is
+  on. `svd`, `eig` and others did, because loading pyarrow's Azure client
+  started threads before the worker was forked. It is now loaded on first use.
+
 ## 0.37.1 - 2026-12-29
 
 ### Security

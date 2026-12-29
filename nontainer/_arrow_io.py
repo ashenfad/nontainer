@@ -26,8 +26,18 @@ What is routed:
   ``output_stream``, ``OSFile`` and ``memory_map`` (a read; a writable
   map has no workspace equivalent and is refused).
 
-A URI with a scheme (``s3://``, ``gs://``) is not a local path and is
-left alone. The wrappers are installed when this module is imported,
+pyarrow's clients for S3, Google Cloud Storage, Azure and HDFS open their
+connections in C++ as well, beneath the sockets sandtrap watches. They
+follow its rule here: where sandboxed code has no network, making one is
+refused, by class or by URI (``s3://``, ``gs://``). The host, and code given
+the network, are unaffected.
+
+Loading the Azure client starts threads on macOS. A worker forked after that
+(sandtrap's ``preload_grants``) crashed in the first large matrix operation,
+because Apple's maths library uses the same system threads. So it is loaded
+when something asks for it, not with the rest of ``pyarrow.fs``.
+
+The wrappers are installed when this module is imported,
 which the ``dataframes`` preset does in the host and, by granting it,
 in every worker that re-imports the preset's modules.
 """
@@ -37,18 +47,56 @@ from __future__ import annotations
 import contextlib
 import functools
 import os
+import re
 import stat
 import sys
 import threading
 from typing import Any, Iterator
 
 import monkeyfs
+from sandtrap.net import network_allowed
 
 __all__: list[str] = []
 
+
+def _import_fs() -> Any:
+    """``pyarrow.fs``, without loading its Azure client if nothing has yet."""
+    name = "pyarrow._azurefs"
+    if "pyarrow.fs" in sys.modules or name in sys.modules:
+        import pyarrow.fs as fs
+
+        return fs
+    sys.modules[name] = None  # type: ignore[assignment] - importing it fails
+    try:
+        import pyarrow.fs as fs
+    finally:
+        del sys.modules[name]
+
+    missing = getattr(fs, "_not_imported", [])
+    other = getattr(fs, "__getattr__", None)
+    if "AzureFileSystem" not in missing or other is None:  # pragma: no cover
+        return fs
+    missing.remove("AzureFileSystem")
+
+    def __getattr__(attr: str) -> Any:
+        if attr != "AzureFileSystem":
+            return other(attr)
+        try:
+            from pyarrow._azurefs import AzureFileSystem
+        except ImportError:  # a pyarrow built without it
+            missing.append(attr)
+            return other(attr)
+        fs.AzureFileSystem = _remote(AzureFileSystem)
+        return fs.AzureFileSystem
+
+    fs.__getattr__ = __getattr__
+    return fs
+
+
 try:  # pragma: no cover - exercised wherever pyarrow is installed
     import pyarrow as pa
-    import pyarrow.fs as pafs
+
+    pafs = _import_fs()
 except ImportError:  # pragma: no cover
     pa = None  # type: ignore[assignment]
     pafs = None  # type: ignore[assignment]
@@ -116,6 +164,59 @@ def _local(path: Any) -> str | None:
     if "://" in path:
         return None
     return path
+
+
+def _check_network(what: str) -> None:
+    """Refuse ``what`` where sandtrap would refuse a socket."""
+    if not network_allowed.get():
+        raise PermissionError(
+            f"pyarrow can't use {what} here: sandboxed python has no network "
+            "access. Read a file of the workspace instead."
+        )
+
+
+_SCHEME = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*):")
+
+
+def _check_uri(uri: Any) -> None:
+    """Refuse a URI of anything but local files (or pyarrow's in-memory
+    ``mock``) where there is no network."""
+    found = _SCHEME.match(uri) if isinstance(uri, str) else None
+    if found and found[1].lower() not in ("file", "mock"):
+        _check_network(f"{found[1]}: addresses")
+
+
+class _RemoteMeta(type):
+    """Answers for the client class a :func:`_remote` one stands in for, whose
+    instances pyarrow also makes itself."""
+
+    _real: type
+
+    def __instancecheck__(cls, obj: Any) -> bool:
+        return type.__instancecheck__(cls, obj) or (
+            "_real" in vars(cls) and isinstance(obj, cls._real)
+        )
+
+    def __subclasscheck__(cls, sub: type) -> bool:
+        return type.__subclasscheck__(cls, sub) or (
+            "_real" in vars(cls) and issubclass(sub, cls._real)
+        )
+
+
+def _remote(real: type) -> type:
+    """``real``, a filesystem client, made only where there is a network."""
+
+    def __new__(cls: type, *args: Any, **kwargs: Any) -> Any:
+        _check_network(real.__name__)
+        return real.__new__(cls, *args, **kwargs)
+
+    names = {
+        "__new__": __new__,
+        "__doc__": real.__doc__,
+        "__module__": real.__module__,
+        "_real": real,
+    }
+    return _RemoteMeta(real.__name__, (real,), names)
 
 
 #: The compression pyarrow infers from a path's extension when it opens
@@ -331,6 +432,10 @@ if pa is not None:
     _real_from_uri = _RealFileSystem.from_uri
 
     def from_uri(uri: Any) -> Any:
+        _check_uri(uri)
+        if isinstance(uri, str) and uri.startswith(("abfs:", "abfss:")):
+            # known only once its client is loaded: see _import_fs
+            getattr(pafs, "AzureFileSystem", None)
         filesystem, path = _real_from_uri(uri)
         fs = _active()
         if fs is not None:
@@ -402,6 +507,13 @@ if pa is not None:
         out = _real_ensure(filesystem, **kwargs)
         fs = _active()
         return out if fs is None else _reroute(out, fs)
+
+    _real_region = getattr(pafs, "resolve_s3_region", None)
+
+    @_wraps(_real_region)
+    def resolve_s3_region(bucket: Any) -> Any:
+        _check_network("an S3 bucket")
+        return _real_region(bucket)
 
     _real_input_stream = pa.input_stream
     _real_output_stream = pa.output_stream
@@ -621,6 +733,15 @@ def _replacements() -> dict[int, tuple[Any, Any]]:
         (ipc.RecordBatchFileWriter, _closing_writer(ipc.RecordBatchFileWriter)),
         (ipc.RecordBatchStreamWriter, _closing_writer(ipc.RecordBatchStreamWriter)),
     ]
+    pairs.append((_real_region, resolve_s3_region))
+    # not looked up on the module, which would load Azure's: _import_fs
+    for name in ("S3FileSystem", "GcsFileSystem", "HadoopFileSystem"):
+        client = vars(pafs).get(name)
+        if client is not None:
+            pairs.append((client, _remote(client)))
+    if "AzureFileSystem" in vars(pafs):  # something loaded it before this
+        client = pafs.AzureFileSystem
+        pairs.append((client, _remote(client)))
     # newer than some pyarrow this runs with: each is routed where it exists
     if hasattr(json_, "open_json"):
         pairs.append((json_.open_json, _streaming(json_.open_json, "input_file")))
@@ -657,6 +778,10 @@ def _patch(replacements: dict[int, tuple[Any, Any]]) -> None:
     # a copy, not an iteration: another thread may be importing meanwhile
     for name, module in sys.modules.copy().items():
         if module is None or not (name == "pyarrow" or name.startswith("pyarrow.")):
+            continue
+        if name == "pyarrow._fs":
+            # a compiled module that builds on its classes, such as the Azure
+            # client, looks them up there as it loads and takes no stand-in
             continue
         namespace = getattr(module, "__dict__", None)
         if namespace is None:
