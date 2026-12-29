@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 0.37.0 - 2026-12-28
 
 ### Added
 
@@ -15,69 +15,70 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stashes, fork points and each session's last ws-git commits are spared at
   any age, and `keep` names others. Nothing expires unless you call it, and
   it can't be undone. kvgit before 0.6 can't open a store once something in
-  it has expired, so upgrade everything that uses the store first.
+  it has expired, so upgrade everything that uses the store first (#575,
+  #577).
 - `CommitExpiredError`, a `CommitNotFoundError`, for a commit whose files
   have expired, and `CommitInfo.expired`. `ws-git log` marks such commits
-  `(expired)`.
+  `(expired)` (#575).
 - Shared `ws-git` cases for expiry, with a new `expire` step, in
-  `nontainer/conformance/wsgit/json/`.
+  `nontainer/conformance/wsgit/json/` (#575).
 - `ws-sessions directory` lists what each session offers: its committed
   folders `shared/NAME/` that have an `ABOUT.md`, each as
   `SESSION:shared/NAME` with a one-line summary. Rows from `--json` and
-  `--jsonl` gain `offers`. No Commons mount is needed.
+  `--jsonl` gain `offers`. No Commons mount is needed (#571).
 - `ws-env run` takes several commands: `ws-env run --copy-live sh -c 'COMMAND
   && COMMAND'` runs them on the same files and test data, so an agent can
   write a row and then read it back. `sh FILE` and commands on stdin work too,
   and `bash` means the same. The in-process terminal has no `sh`, so these
-  used to fail with `command not found`.
+  used to fail with `command not found` (#572).
 
 ### Changed
 
 - Requires kvgit 0.6.1. A frozen workspace left open on a commit that was
   swept now raises `kvgit.MissingContentError` when it reads; it used to
-  read its files as missing.
+  read its files as missing (#575, #577).
 - With `wake_peer`, the terminal's description now says that a note starts a
   turn in an idle session, and when to pass `--no-wake`. It used to say that
   an idle session reads a note when its next turn starts, so agents woke
   others for news that needed nothing done (#567).
 - A `ws-git merge` with nothing new to bring prints `Already up to date.`
-  It used to print a merge of 0 files.
+  It used to print a merge of 0 files (#576).
 
 ### Fixed
 
 - `numpy.loadtxt`, `genfromtxt` and `fromregex` read the workspace's files,
   and `savetxt` writes there. They used an `open` that numpy saved when it was
   imported, so reads failed, and `savetxt` left an empty file in the workspace
-  and wrote its data to the host's disk.
+  and wrote its data to the host's disk (#578).
 - In-process Python (`isolation="none"`) can call `open(path, mode="w")`, which
   raised a `TypeError`, and can save GIF, JPEG and TIFF images, which failed
-  with "Bad file descriptor". This needs monkeyfs 0.4.3.
+  with "Bad file descriptor". This needs monkeyfs 0.4.3 (#578).
 - With lxml installed, `DataFrame.to_excel` saves its rows, and
   `pandas.read_html` and `read_xml(..., iterparse=...)` read the workspace's
   files. The rows used to go to a temporary file on the host's disk, and the
-  workbook couldn't be read back.
+  workbook couldn't be read back (#578).
 - `ws-git merge <session>` brings everything git would after a checkout past an
   earlier merge, by the agent or by `ws.checkout`. It used to leave out the
   work merged before, which `ws-git diff <session>` still listed. Merging again
   after `merge --abort` gives the same conflict again. Popping a stash again
-  brings its change: that used to bring nothing and drop the stash.
+  brings its change: that used to bring nothing and drop the stash (#579).
 - Merging a session that went back past a merge of your work keeps your work.
-  It used to delete it.
+  It used to delete it (#579).
 - `store.expire` keeps the commits such merges start from. If one has expired
-  anyway, `merge` and `diff` refuse and say how to take the files.
+  anyway, `merge` and `diff` refuse and say how to take the files (#579).
 - A merge that brings nothing leaves the session's `ws-git log` as it was. The
-  log came back empty until the next commit.
+  log came back empty until the next commit (#576).
 
 ### Security
 
 - `tarfile` and `bz2` read and write the workspace's files. Every session's
   Python has `tarfile`, and it opened the host's: agent code could read a tar
   file there and overwrite any file. So could pandas and numpy with a `.tar` or
-  `.bz2` file. This needs monkeyfs 0.4.4.
+  `.bz2` file. This needs monkeyfs 0.4.4 (#580).
 
 The rest close ways out of the sandbox that the `dataframes` and `plotting`
 presets left open. The new `tests/test_library_files.py` tries every file
-function of the preset libraries, and fails when a release adds one.
+function of the preset libraries, and fails when a release adds one (#578).
 
 - Agent code can no longer use a module that a preset library imports for
   itself, such as `matplotlib.subprocess`. This needs sandtrap 0.11.
