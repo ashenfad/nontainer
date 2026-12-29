@@ -182,7 +182,9 @@ These stay whole at any age:
   commit any two of them would merge from;
 - what ws-git points at in each session: its tags, its last commit and
   the one before it, where a fork began (stashes included), and where
-  `merge --abort` goes back to;
+  `merge --abort` goes back to. The same for every state that
+  `older_than`, a tag or `keep` holds, so restoring one leaves ws-git
+  working;
 - where a delegate was forked and what it last answered from, until its
   branch is swept;
 - the schedules a session last ran by;

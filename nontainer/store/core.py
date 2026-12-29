@@ -26,6 +26,7 @@ from __future__ import annotations
 import os
 import re
 import threading
+import time
 import weakref
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import ExitStack, closing, contextmanager
@@ -771,7 +772,9 @@ class Store(_Publishing, _Changes):
           and the commit any two of them would merge from;
         - what ws-git points at in each session: its tags, its last
           commit and the one before it, where a fork began (stashes
-          included), and where ``merge --abort`` goes back to;
+          included), and where ``merge --abort`` goes back to. The same
+          for every state that ``older_than``, a tag or ``keep`` holds,
+          so restoring one leaves ws-git working;
         - where a delegate was forked and what it last answered from,
           until its branch is swept;
         - the schedules a session last ran by;
@@ -814,7 +817,8 @@ class Store(_Publishing, _Changes):
             if repo is None:
                 return 0
             held = {commit for ref in asked if (commit := self._kept_commit(ref))}
-            held |= pointed_at(repo, self.sessions())
+            cutoff = time.time() - older_than
+            held |= pointed_at(repo, self.sessions(), cutoff=cutoff, kept=set(held))
             return repo.expire(older_than=older_than, keep=held, min_age=min_age)
 
     @staticmethod
