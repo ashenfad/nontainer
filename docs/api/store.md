@@ -37,6 +37,8 @@ store.changes(base, theirs, *, root=None, max_entries=None,
               max_bytes=None) -> StateChanges   # what a land would move
                                           # (versioning.md)
 store.clean(*, min_age=3600) -> int       # sweep unreachable commits
+store.expire(*, older_than, keep=(), min_age=3600) -> int   # drop old
+                                          # commits' files, keep the log
 store.migrate_layout(sessions=None, *, dry_run=False)
     -> dict[str, LayoutMigration]         # pre-monkeyfs-0.1.10 heads
 store.tags -> StoreTags                   # store-scoped tags (below)
@@ -156,6 +158,55 @@ bookkeeping a caller keeps *beside* it. `min_age` is the orphan
 sweep's grace period in seconds (kvgit only), so a concurrent writer
 mid-commit is never swept out from under.
 
+**`store.expire(*, older_than, keep=(), min_age=3600)`** removes the
+files of old commits and keeps the commits; returns how many expired. A
+session keeps every state it was ever in, so a long-lived one keeps every
+version of everything it wrote, and this is how the old ones go. It
+sweeps what `store.clean` does as well. Nothing calls it for you, and it
+can't be undone.
+
+```python
+store.expire(older_than=7 * 86400)                    # on a timer of yours
+store.expire(older_than=7 * 86400, keep=[ref, ...])   # and spare these
+```
+
+A commit's files stay until `older_than` seconds after the session moved
+on from it, so every state from that time can still be opened, restored
+or forked. After that `ws.log` still lists the commit, with
+`CommitInfo.expired` set, and opening it raises `CommitExpiredError`, a
+kind of `CommitNotFoundError`.
+
+These stay whole at any age:
+
+- every session as it is now, every publication and store tag, and the
+  commit any two of them would merge from;
+- what ws-git points at in each session: its tags, its last commit and
+  the one before it, where a fork began (stashes included), and where
+  `merge --abort` goes back to;
+- where a delegate was forked and what it last answered from, until its
+  branch is swept;
+- the schedules a session last ran by;
+- the states in `keep`.
+
+`keep` is for commits you have written down somewhere the store can't
+see: refs (`session@commit`, whole or short) or whole commit ids. It
+holds for that call only, so pass it every time. One that is gone
+already is passed over; a word that names no commit raises `ValueError`.
+
+- **Upgrade first.** The first commit to expire marks the store, and
+  kvgit before 0.6 refuses to open it from then on.
+- **Pick a quiet moment.** What to spare is read as the call starts. An
+  agent that points at an old commit while it runs, and whose turn has
+  not been committed yet, can find that commit expired.
+- **The file on disk stops growing; it doesn't shrink.** SQLite reuses the
+  space for what is written next. To give it back to the system, stop
+  everything using the store and run `VACUUM` on
+  `<path>/kvgit/kvgit.sqlite3`.
+- **An open frozen workspace** on a commit that expires raises
+  `kvgit.MissingContentError` at its next read.
+
+Backends with no history return 0.
+
 **`store.migrate_layout(sessions=None, *, dry_run=False)`** moves
 session heads written before monkeyfs 0.1.10 onto the current layout.
 That layout kept every file's metadata in one `__vfs_metadata__` table
@@ -273,14 +324,15 @@ store.delete("_op.1")
 
 **How long a ref reads.** Heads only move forward — `ws.checkout`
 appends a restoring commit and nothing rewinds — so a commit on a
-session's line resolves for as long as the session exists. Deleting the
-session ends that: `store.resolve` raises `WorkspaceError` (no such
-session), and once no branch or tag reaches the commit, the sweep that
-`store.delete` and `store.clean` run collects it after `min_age` (an
-hour by default). A frozen workspace still open on a swept commit then
-reads its files as missing (`FileNotFoundError`), so close frozen
-workspaces before deleting their session. A store tag keeps a commit
-past its session.
+session's line resolves for as long as the session exists, unless the
+host runs `store.expire`, which lets old ones go (`CommitExpiredError`).
+Deleting the session ends it too: `store.resolve` raises
+`WorkspaceError` (no such session), and once no branch or tag reaches
+the commit, the sweep that `store.delete` and `store.clean` run collects
+it after `min_age` (an hour by default). A frozen workspace still open on
+a swept commit raises `kvgit.MissingContentError` at its next read, so
+close frozen workspaces before deleting their session. A store tag keeps
+a commit past its session, and past any expiry.
 
 **A commit made with live mounts holds the committed tree.** The
 mounted contents were never in it. A frozen open given the same mounts

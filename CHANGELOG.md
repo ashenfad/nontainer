@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`store.expire(older_than=…, keep=…)`** removes the files of old commits
+  and keeps them in the log, so a long-lived session need not keep every
+  version of everything. Sessions as they are now, publications, tags,
+  stashes, fork points and each session's last ws-git commits are spared at
+  any age, and `keep` names others. Nothing expires unless you call it, and
+  it can't be undone. kvgit before 0.6 can't open a store once something in
+  it has expired, so upgrade everything that uses the store first.
+- `CommitExpiredError`, a `CommitNotFoundError`, for a commit whose files
+  have expired, and `CommitInfo.expired`. `ws-git log` marks such commits
+  `(expired)`.
+- Shared `ws-git` cases for expiry, with a new `expire` step, in
+  `nontainer/conformance/wsgit/json/`.
 - `ws-sessions directory` lists what each session offers: its committed
   folders `shared/NAME/` that have an `ABOUT.md`, each as
   `SESSION:shared/NAME` with a one-line summary. Rows from `--json` and
@@ -21,6 +33,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Requires kvgit 0.6. A frozen workspace left open on a commit that was
+  swept now raises `kvgit.MissingContentError` when it reads; it used to
+  read its files as missing.
 - With `wake_peer`, the terminal's description now says that a note starts a
   turn in an idle session, and when to pass `--no-wake`. It used to say that
   an idle session reads a note when its next turn starts, so agents woke

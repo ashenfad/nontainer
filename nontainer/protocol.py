@@ -271,6 +271,11 @@ class CommitInfo:
     work), empty for a root commit and for a provider whose history is
     a list rather than a graph."""
 
+    expired: bool = False
+    """Whether what the commit held has expired (``Store.expire``): the
+    record is all there is, and reading, restoring, diffing or forking
+    it raises :class:`~nontainer.errors.CommitExpiredError`."""
+
 
 @dataclass(frozen=True)
 class TagInfo:

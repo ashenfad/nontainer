@@ -1,0 +1,209 @@
+{
+  "name": "an-expired-commit-is-only-a-log-entry",
+  "steps": [
+    {
+      "command": "echo one > a.txt",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "command": "ws-git commit -m first",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": "[main <c1>] first (1 file)\n"
+    },
+    {
+      "command": "echo two > a.txt; echo b > b.txt",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "command": "ws-git commit -m second",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": "[main <c2>] second (2 files)\n"
+    },
+    {
+      "command": "echo three > a.txt",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "command": "ws-git commit -m third",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": "[main <c3>] third (1 file)\n"
+    },
+    {
+      "command": "echo four > a.txt",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "command": "ws-git commit -m fourth",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": "[main <c4>] fourth (1 file)\n"
+    },
+    {
+      "command": "ws-git log",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": "<c4> fourth\n<c3> third\n<c2> second\n<c1> first\n"
+    },
+    {
+      "kind": "expire"
+    },
+    {
+      "command": "ws-git log",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": "<c4> fourth\n<c3> third\n<c2> (expired) second\n<c1> (expired) first\n"
+    },
+    {
+      "command": "ws-git show <c4>",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": "commit <c4*>\n\n    fourth\n\ndiff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-three\n+four\n"
+    },
+    {
+      "command": "ws-git show <c3>",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": "commit <c3*>\n\n    third\n\n# what <c3> changed can't be read any more: the commit before it, <c2>, has expired\n# changed: /workspace/a.txt\n"
+    },
+    {
+      "command": "ws-git show <c2>",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": "commit <c2*>\n\n    second\n\n# commit <c2> has expired: only its log entry is left\n# changed: /workspace/a.txt\n# changed: /workspace/b.txt\n"
+    },
+    {
+      "command": "ws-git show <c1>:a.txt",
+      "exit_code": 1,
+      "kind": "run",
+      "session": "main",
+      "stderr": "ws-git: commit <c1> has expired: only its log entry is left",
+      "stdout": ""
+    },
+    {
+      "command": "ws-git ls-tree <c1>",
+      "exit_code": 1,
+      "kind": "run",
+      "session": "main",
+      "stderr": "ws-git: commit <c1> has expired: only its log entry is left",
+      "stdout": ""
+    },
+    {
+      "command": "ws-git diff main@<c1>",
+      "exit_code": 1,
+      "kind": "run",
+      "session": "main",
+      "stderr": "ws-git: commit <c1> has expired: only its log entry is left",
+      "stdout": ""
+    },
+    {
+      "command": "ws-git checkout <c1>",
+      "exit_code": 1,
+      "kind": "run",
+      "session": "main",
+      "stderr": "ws-git: commit <c1> has expired: only its log entry is left",
+      "stdout": ""
+    },
+    {
+      "command": "ws-git checkout <c1> -- a.txt",
+      "exit_code": 1,
+      "kind": "run",
+      "session": "main",
+      "stderr": "ws-git: commit <c1> has expired: only its log entry is left",
+      "stdout": ""
+    },
+    {
+      "command": "ws-git tag old <c1>",
+      "exit_code": 1,
+      "kind": "run",
+      "session": "main",
+      "stderr": "ws-git: commit <c1> has expired: only its log entry is left",
+      "stdout": ""
+    },
+    {
+      "command": "ws-git branch old --at <c1>",
+      "exit_code": 1,
+      "kind": "run",
+      "session": "main",
+      "stderr": "ws-git: commit <c1> has expired: only its log entry is left",
+      "stdout": ""
+    },
+    {
+      "command": "ws-git revert <c2>",
+      "exit_code": 1,
+      "kind": "run",
+      "session": "main",
+      "stderr": "ws-git: commit <c2> has expired: only its log entry is left",
+      "stdout": ""
+    },
+    {
+      "command": "ws-git revert <c3>",
+      "exit_code": 1,
+      "kind": "run",
+      "session": "main",
+      "stderr": "ws-git: what <c3> changed can't be read any more: the commit before it, <c2>, has expired",
+      "stdout": ""
+    },
+    {
+      "command": "ws-git log -S four",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": "<c4> + fourth\n# not searched, expired: 3 older commits\n"
+    },
+    {
+      "command": "ws-git log -S one",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": "# not searched, expired: 3 older commits\n"
+    },
+    {
+      "command": "cat a.txt; ws-git status",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": "four\n"
+    }
+  ],
+  "summary": "Once its files have expired, a commit stays in the log and is marked there; every verb that would read it says why it can't."
+}

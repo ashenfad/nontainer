@@ -14,7 +14,7 @@ from secrets import token_hex
 from threading import Event
 from typing import Any, Literal
 
-from kvgit import UnknownCommitError
+from kvgit import MissingContentError, UnknownCommitError
 from termish import CommandResult
 
 from .._collection import read_entries
@@ -291,6 +291,11 @@ def directory_reader(home: Workspace, peers: SessionDirectory) -> Callable[[Any]
                 ]
             except UnknownCommitError:
                 # Deletion and GC may race the branch lookup.
+                continue
+            except MissingContentError:
+                # Or a read after it. Damage on a live branch is no race.
+                if repo.branches.get(peer.session) == head:
+                    raise
                 continue
             if repo.branches.get(peer.session) is None:
                 continue

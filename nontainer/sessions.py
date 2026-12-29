@@ -90,6 +90,7 @@ from .calltable import (
 )
 from .errors import (
     BranchExpired,
+    CommitExpiredError,
     CommitNotFoundError,
     JobRunning,
     NotSupportedError,
@@ -689,6 +690,8 @@ class Sessions:
                 child, child_name, base = self._fork(
                     name, paths=paths, inherit=inherit, at=point
                 )
+            except CommitExpiredError as exc:
+                raise SessionsError(f"nothing to fork at {origin[0]!r}: {exc}") from exc
             except CommitNotFoundError as exc:
                 # The funnel classifies the word; the store is what
                 # knows whether it holds that commit, and it says so

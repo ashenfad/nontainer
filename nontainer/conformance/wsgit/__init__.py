@@ -25,6 +25,9 @@ shown (``ws-git checkout <c2>``); a port substitutes its own ids.
   spell: a file without a final newline, binary content), committed.
 - :class:`Tag` — a store tag of the session's current state.
 - :class:`Delete` — delete a session.
+- :class:`Expire` — expire every commit that nothing needs whole, however
+  recent (``store.expire(older_than=0)``). A port keeps what this one
+  keeps (see :meth:`Store.expire <nontainer.Store.expire>`).
 - :class:`Converse` — a run of the session's conversation, stored the
   way a harness's turn stores one: its body in the neutral trace shape
   (:meth:`~nontainer.traces.TraceRun.to_dict`), landed by a turn that
@@ -52,6 +55,7 @@ from ...traces import TraceRun
 __all__ = [
     "Converse",
     "Delete",
+    "Expire",
     "Open",
     "Run",
     "SCRIPTS",
@@ -110,6 +114,11 @@ class Delete:
 
 
 @dataclass(frozen=True)
+class Expire:
+    """Expire what every commit held that nothing needs whole."""
+
+
+@dataclass(frozen=True)
 class Converse:
     """A run stored in the session's conversation by a turn that ends
     with its status (``completed``, ``failed``, ...)."""
@@ -119,7 +128,7 @@ class Converse:
     harness: str = "neutral"
 
 
-Step = Union[Run, Open, Write, Tag, Delete, Converse]
+Step = Union[Run, Open, Write, Tag, Delete, Expire, Converse]
 
 
 @dataclass(frozen=True)
@@ -281,6 +290,9 @@ def record(script: Script) -> dict[str, Any]:
                     held.close()
                 store.delete(step.session, min_age=0)
                 steps.append({"kind": "delete", "session": step.session})
+            elif isinstance(step, Expire):
+                store.expire(older_than=0, min_age=0)
+                steps.append({"kind": "expire"})
             else:  # pragma: no cover - the types above are all there are
                 raise TypeError(f"unknown step {step!r}")
     finally:

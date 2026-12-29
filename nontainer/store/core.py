@@ -24,6 +24,7 @@ lives.
 from __future__ import annotations
 
 import os
+import re
 import threading
 import weakref
 from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -742,6 +743,99 @@ class Store(_Publishing, _Changes):
                 return 0
             return repo.gc(min_age=min_age)
 
+    def expire(
+        self,
+        *,
+        older_than: float,
+        keep: "Iterable[str | Ref]" = (),
+        min_age: float = 3600,
+    ) -> int:
+        """Remove the files of old commits and keep the commits; returns
+        how many expired. Sweeps what :meth:`clean` does as well.
+
+        A session keeps every state it was ever in, so one that lives
+        long keeps every version of everything it wrote. This lets the
+        old ones go. A commit's files stay until ``older_than`` seconds
+        after the session moved on from it, so anything a session was in
+        that time can still be opened, restored or forked. After that
+        the log still lists the commit, marked
+        :attr:`~nontainer.protocol.CommitInfo.expired`, and opening it
+        raises :class:`~nontainer.errors.CommitExpiredError`.
+
+        **Nothing calls this for you, and it can't be undone.** Run it
+        on a schedule of your own, one process at a time.
+
+        These stay whole at any age:
+
+        - every session as it is now, every publication and store tag,
+          and the commit any two of them would merge from;
+        - what ws-git points at in each session: its tags, its last
+          commit and the one before it, where a fork began (stashes
+          included), and where ``merge --abort`` goes back to;
+        - where a delegate was forked and what it last answered from,
+          until its branch is swept;
+        - the schedules a session last ran by;
+        - the states in ``keep``.
+
+        ``keep`` is for commits you have written down somewhere this
+        store can't see: refs (``session@commit``) or whole commit ids.
+        It holds for this call only, so pass it every time. A state that
+        is gone already is passed over, and a word that names no commit
+        raises ``ValueError``.
+
+        The list is read as the call starts. An agent that points at an
+        old commit while it runs (``ws-git tag v1 <old>``, before that
+        turn is committed) can find it expired afterwards, so a quiet
+        moment is a good one.
+
+        The first commit to expire marks the store, and kvgit before 0.6
+        then refuses to open it. Upgrade everything that uses the store
+        first. ``min_age`` is :meth:`clean`'s. A backend with no history
+        has nothing to expire and returns 0.
+
+        On disk the freed space is reused, not returned: the file stops
+        growing, and shrinks only when SQLite's ``VACUUM`` is run on it.
+        """
+        if (
+            isinstance(older_than, bool)
+            or not isinstance(older_than, (int, float))
+            or not older_than >= 0
+        ):
+            raise ValueError("older_than must be a number of seconds, 0 or more")
+        if isinstance(keep, (str, Ref)):
+            raise TypeError("keep takes a list of refs or commit ids, not one")
+        self._require_own_layout("expire")
+        if self._backend != "kvgit":
+            return 0
+        from .expiry import pointed_at
+
+        asked = [self._kept_ref(state) for state in keep]
+        with self._repo() as repo:
+            if repo is None:
+                return 0
+            held = {commit for ref in asked if (commit := self._kept_commit(ref))}
+            held |= pointed_at(repo, self.sessions())
+            return repo.expire(older_than=older_than, keep=held, min_age=min_age)
+
+    @staticmethod
+    def _kept_ref(state: "str | Ref") -> Ref:
+        """One entry of ``keep`` as a ref: a bare id has no session."""
+        if isinstance(state, str) and re.fullmatch(r"[0-9a-f]{40}", state):
+            return Ref("", state)
+        ref = Ref.parse(state)
+        if not re.fullmatch(r"[0-9a-f]{7,40}", ref.commit):
+            raise ValueError(f"keep names commits, and {str(state)!r} is not one")
+        return ref
+
+    def _kept_commit(self, ref: Ref) -> str | None:
+        """The whole commit a kept ref names, or ``None`` for one gone."""
+        if not SHORT_ID_RE.fullmatch(ref.commit):
+            return ref.commit
+        if ref.tag is not None or ref.session not in set(self._branches()):
+            return None
+        whole = self._expand_commit(ref.session, ref.commit)
+        return None if whole == ref.commit else whole
+
     def migrate_layout(
         self,
         sessions: "str | Iterable[str] | None" = None,
@@ -823,6 +917,7 @@ class Store(_Publishing, _Changes):
         from monkeyfs import VirtualFS
 
         from ..migrate import current_layout
+        from ..providers.kvgit import open_commit
         from ..schedule_specs import read_schedules
         from ..workspace.config import normalize_root
 
@@ -841,7 +936,7 @@ class Store(_Publishing, _Changes):
                 commit = repo.branches.get(session)
                 if commit is None:
                     return None, {}, {}
-            state = current_layout(repo.snapshot(commit=commit))
+            state = current_layout(open_commit(repo, commit))
             specs, errors = read_schedules(
                 VirtualFS(state), root, session, min_interval=self.schedule_min_interval
             )
@@ -877,14 +972,16 @@ class Store(_Publishing, _Changes):
 
         HOW LONG A KVGIT REF READS. Heads only move forward (a checkout
         appends a restoring commit), so a commit on a session's line
-        resolves for as long as that session exists. Deleting it ends
-        that: ``resolve`` raises ``WorkspaceError`` (no such session),
-        and once no branch or tag reaches the commit, the sweep
-        :meth:`delete` and :meth:`clean` run collects it after
+        resolves for as long as that session exists, unless the host
+        runs :meth:`expire`, which lets old ones go
+        (:class:`~nontainer.errors.CommitExpiredError`). Deleting the
+        session ends it too: ``resolve`` raises ``WorkspaceError`` (no
+        such session), and once no branch or tag reaches the commit, the
+        sweep :meth:`delete` and :meth:`clean` run collects it after
         ``min_age``. A frozen workspace still open on a swept commit
-        then reads its files as missing, so close frozen workspaces
-        before deleting their session. A store tag keeps a commit past
-        its session (:attr:`tags`).
+        raises ``kvgit.MissingContentError`` at its next read, so close
+        frozen workspaces before deleting their session. A store tag
+        keeps a commit past its session (:attr:`tags`).
 
         A commit made with live mounts holds the committed tree; the
         mounted contents were never in it. A frozen open given the same
@@ -1025,9 +1122,9 @@ class Store(_Publishing, _Changes):
         session another caller opened and committed to meanwhile is
         theirs, and is left alone.
         """
-        from kvgit import BranchExistsError, UnknownCommitError
+        from kvgit import BranchExistsError, ExpiredCommitError, UnknownCommitError
 
-        from ..errors import CommitNotFoundError
+        from ..errors import CommitNotFoundError, commit_expired
         from ..workspace import _profile_fields
 
         if self._store_provider is not None:
@@ -1121,6 +1218,8 @@ class Store(_Publishing, _Changes):
                 f"{str(parsed)!r} names commit {commit}, which the store no "
                 "longer holds: its session was deleted and the commit swept."
             ) from None
+        except ExpiredCommitError:
+            raise commit_expired(commit) from None
         try:
             ws = self.open(name, **settings)
         except BaseException:
@@ -1865,14 +1964,14 @@ class Store(_Publishing, _Changes):
 
     @staticmethod
     def _frozen_commit(repo: Any, session: str, commit: str) -> WorkspaceProvider:
-        from kvgit import UnknownCommitError
-
-        from ..errors import CommitNotFoundError
-        from ..providers.kvgit import KvgitProvider
+        from ..errors import CommitExpiredError, CommitNotFoundError
+        from ..providers.kvgit import KvgitProvider, open_commit
 
         try:
-            snapshot = repo.snapshot(commit=commit)
-        except UnknownCommitError:
+            snapshot = open_commit(repo, commit)
+        except CommitExpiredError:
+            raise
+        except CommitNotFoundError:
             raise CommitNotFoundError(Store._no_commit_on(session, commit)) from None
         return KvgitProvider(
             repo,

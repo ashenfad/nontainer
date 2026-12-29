@@ -57,7 +57,7 @@ from __future__ import annotations
 import json
 import posixpath
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 from .errors import (
@@ -65,6 +65,7 @@ from .errors import (
     CommitNotFoundError,
     NotSupportedError,
     WorkspaceError,
+    commit_expired,
 )
 from .protocol import (
     CommitInfo,
@@ -193,6 +194,55 @@ def virtual_parents(info: Mapping[str, Any]) -> list[str]:
     if not isinstance(parents, list):
         return []
     return [p for p in parents if isinstance(p, str)]
+
+
+def change_base(
+    record: Callable[[str], CommitInfo | None], entry: CommitInfo | None
+) -> str | None:
+    """The commit one commit's change is measured against.
+
+    A commit says what it HOLDS; what it CHANGED is the difference
+    from the state it was composed on. For an agent commit that is
+    its parent in the AGENT's graph, never the store's: the
+    framework commits the agent's edits for durability as they are
+    made, so the store parent of a ws-git commit already holds
+    them, and the difference against it is bookkeeping and nothing
+    else.
+
+    An agent commit with no agent commit before it was composed on
+    the state its session started from. That is the fork its
+    session began at — every fork leaves one to find, which is what
+    makes a delegate's first commit its own work rather than the
+    tree it inherited — and for a session that was never forked,
+    the empty tree, since what such a commit changed is everything
+    it holds, as reverting a root commit in git removes the files
+    it added.
+
+    Anything else is a framework commit, and the store's own first
+    parent is the state it changed.
+
+    ``record`` reads a commit's record by id, ``None`` for one the store
+    does not hold. No contents are read, so this answers for a commit
+    whose files have expired.
+    """
+    if entry is None:
+        return None
+    if not is_agent_commit(entry.info):
+        return entry.parents[0] if entry.parents else None
+    parents = virtual_parents(entry.info)
+    return parents[0] if parents else fork_commit(record, entry)
+
+
+def fork_commit(
+    record: Callable[[str], CommitInfo | None], entry: CommitInfo | None
+) -> str | None:
+    """The commit :func:`reset_for_fork` made on the line ``entry`` is
+    on, or ``None`` when that session was never forked."""
+    while entry is not None and entry.parents:
+        entry = record(entry.parents[0])
+        if entry is not None and entry.info.get("tool") == FORK_TOOL:
+            return entry.id
+    return None
 
 
 def parse_blob(raw: Any) -> dict[str, Any]:
@@ -1004,9 +1054,9 @@ class AgentGit:
         ``force`` moves it.
 
         The bookmark is the agent's and lives in its blob. It is not a
-        store tag: the store's history is append-only and everything
-        the agent committed is reachable from its head, so there is
-        nothing here to pin against collection. It belongs to this
+        store tag: everything the agent committed is reachable from its
+        head, so no sweep collects it, and an expiry (``Store.expire``)
+        reads the tags and leaves what they name whole. It belongs to this
         session, dies with it, is not inherited by a fork, and is not
         brought over by a merge.
         """
@@ -1018,6 +1068,9 @@ class AgentGit:
                 f"tag {name!r} already exists — ws-git tag -f {name} moves it."
             )
         commit = self.resolve(ref) if ref is not None else self.resolve("HEAD")
+        entry = self.entry(commit)
+        if entry is not None and entry.expired:
+            raise commit_expired(commit)
         blob["tags"] = {**blob["tags"], name: commit}
         self._write(blob)
         return commit

@@ -134,7 +134,13 @@ class _Changes:
         from monkeyfs import VirtualFS
 
         from ..migrate import legacy_keys
-        from ..providers.kvgit import _row, bookkeeping_kind, state_kind
+        from ..providers.kvgit import (
+            _row,
+            bookkeeping_kind,
+            diff_commits,
+            open_commit,
+            state_kind,
+        )
 
         if self._store_provider is not None:
             describe = self._extension("changes")
@@ -167,7 +173,7 @@ class _Changes:
             return result
         repo = self._kvgit_repo(create=True)
         sides = {
-            which: repo.snapshot(commit=ref.commit)
+            which: open_commit(repo, ref.commit)
             for which, ref in (("base", base_ref), ("theirs", theirs_ref))
         }
         for which, ref in (("base", base_ref), ("theirs", theirs_ref)):
@@ -178,7 +184,7 @@ class _Changes:
                     "reads it."
                 )
 
-        raw = _commit_changes(repo.diff(base_ref.commit, theirs_ref.commit))
+        raw = _commit_changes(diff_commits(repo, base_ref.commit, theirs_ref.commit))
         bookkeeping = frozenset(
             bookkeeping_kind(key) for key in raw if state_kind(key) is None
         )

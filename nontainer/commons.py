@@ -11,7 +11,7 @@ from contextlib import ExitStack
 from dataclasses import asdict, dataclass, replace
 from typing import TYPE_CHECKING, Any, Literal
 
-from kvgit import UnknownCommitError
+from kvgit import MissingContentError, UnknownCommitError
 from monkeyfs import VirtualFS
 from termish import CommandResult
 
@@ -313,7 +313,7 @@ vendor/ and ws-libs.toml are read-only. To customize behavior, wrap the installe
                             yield sid, filename, None
                         else:
                             yield sid, filename, data
-                except (OSError, UnknownCommitError):
+                except (OSError, UnknownCommitError, MissingContentError):
                     yield sid, files[0], None
 
     @property

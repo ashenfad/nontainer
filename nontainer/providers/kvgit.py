@@ -60,7 +60,12 @@ from typing import TYPE_CHECKING, Any
 from monkeyfs import VirtualFS
 
 from ..agentgit import BLOB_KEY as _WS_BLOB_KEY
-from ..errors import CommitNotFoundError, NotSupportedError, WorkspaceError
+from ..errors import (
+    CommitNotFoundError,
+    NotSupportedError,
+    WorkspaceError,
+    commit_expired,
+)
 from ..planes import (
     CACHE_PREFIX,
     COMPACTION_PREFIX,
@@ -304,7 +309,35 @@ def _commit_info(commit: Any) -> CommitInfo:
         info=commit.info if isinstance(commit.info, dict) else {},
         tree=commit.root,
         parents=tuple(commit.parents),
+        expired=commit.expired,
     )
+
+
+def open_commit(repo: Any, commit: str) -> Any:
+    """A read-only view of one commit. ``CommitNotFoundError`` for one
+    the store does not hold, ``CommitExpiredError`` for one it holds
+    only the record of."""
+    from kvgit import ExpiredCommitError, UnknownCommitError
+
+    try:
+        return repo.snapshot(commit=commit)
+    except UnknownCommitError:
+        raise CommitNotFoundError(f"No such commit: {commit!r}") from None
+    except ExpiredCommitError:
+        raise commit_expired(commit) from None
+
+
+def diff_commits(repo: Any, a: str, b: str) -> Any:
+    """The store's own diff of two commits, refusing as
+    :func:`open_commit` does."""
+    from kvgit import ExpiredCommitError, UnknownCommitError
+
+    try:
+        return repo.diff(a, b)
+    except UnknownCommitError as e:
+        raise CommitNotFoundError(str(e)) from None
+    except ExpiredCommitError:
+        raise commit_expired(a if repo.get_commit(a).expired else b) from None
 
 
 class _FrozenFS(VirtualFS):
@@ -989,13 +1022,8 @@ class KvgitProvider:
         return record.tree if record is not None else None
 
     def _snapshot(self, commit: str) -> Any:
-        """A read-only view of one commit, or ``CommitNotFoundError``."""
-        from kvgit import UnknownCommitError
-
-        try:
-            return self._repo.snapshot(commit=commit)
-        except UnknownCommitError:
-            raise CommitNotFoundError(f"No such commit: {commit!r}") from None
+        """A read-only view of one commit (see :func:`open_commit`)."""
+        return open_commit(self._repo, commit)
 
     def fork(self, name: str, *, at: str | None = None) -> "KvgitProvider":
         """O(1) branch sharing storage.
@@ -1011,7 +1039,7 @@ class KvgitProvider:
         branch, one commit after the fork point (see
         :mod:`nontainer.migrate`). The fork point itself is untouched.
         """
-        from kvgit import UnknownCommitError
+        from kvgit import ExpiredCommitError, UnknownCommitError
 
         from ..migrate import legacy_keys, migrate_provider
 
@@ -1028,6 +1056,8 @@ class KvgitProvider:
                 self._repo.branches.create(name, at=at)
             except UnknownCommitError as e:
                 raise CommitNotFoundError(at) from e
+            except ExpiredCommitError:
+                raise commit_expired(at) from None
         child = KvgitProvider(
             self._repo, self._repo.worktree(name), session=name, owns_repo=False
         )
@@ -1071,8 +1101,6 @@ class KvgitProvider:
         fetch per side, and a candidate is kept only if its bytes
         differ. So asking what changed costs the change, not the tree.
         """
-        from kvgit import UnknownCommitError
-
         if self._wt is None:
             head = self._state.snapshot.commit
             pending = self._state.pending
@@ -1082,10 +1110,7 @@ class KvgitProvider:
             pending = set(status.updated) | set(status.removed)
         candidates = pending
         if commit != head:
-            try:
-                raw = self._repo.diff(commit, head)
-            except UnknownCommitError as e:
-                raise CommitNotFoundError(str(e)) from None
+            raw = diff_commits(self._repo, commit, head)
             candidates |= set(raw.added) | set(raw.removed) | set(raw.modified)
         keys = self._file_keys(candidates)
         if not keys:
@@ -1432,12 +1457,7 @@ class KvgitProvider:
         only for files the pointer diff already flagged — and it is what
         makes "what changed since I published" mean what it says.
         """
-        from kvgit import UnknownCommitError
-
-        try:
-            raw = self._repo.diff(a, b)
-        except UnknownCommitError as e:
-            raise CommitNotFoundError(str(e)) from None
+        raw = diff_commits(self._repo, a, b)
         return WorkspaceDiff(
             added=frozenset(self._file_keys(raw.added).values()),
             removed=frozenset(self._file_keys(raw.removed).values()),

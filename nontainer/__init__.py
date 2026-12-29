@@ -27,7 +27,7 @@ Public surface:
     MergeOutcome, WorkspaceStatus
     LayoutMigration     -- store.migrate_layout's report for one session
     errors: WorkspaceError, NotSupportedError, SessionIdError,
-            CommitNotFoundError, BookkeepingLost, SessionsError,
+            CommitNotFoundError, CommitExpiredError, BookkeepingLost, SessionsError,
             JobRunning, BranchExpired, CacheError, HarvestLost,
             LegacyLayoutError, LegacyDiskStoreError, WorkerSetupError,
             HeadMoved, LandConflict, ChangesTooLarge, TurnInProgress,
@@ -61,6 +61,7 @@ from .errors import (
     BranchExpired,
     CallLost,
     ChangesTooLarge,
+    CommitExpiredError,
     CommitNotFoundError,
     HeadMoved,
     JobRunning,
@@ -194,6 +195,7 @@ __all__ = [
     "NotSupportedError",
     "WorkerSetupError",
     "SessionIdError",
+    "CommitExpiredError",
     "CommitNotFoundError",
     "BookkeepingLost",
     "SessionsError",

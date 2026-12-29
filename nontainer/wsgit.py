@@ -42,9 +42,9 @@ wherever cheap; each deviation carries a recorded reason:
   ``revert`` takes no ``-m``: a merge commit reverts to ours, which is
   the only side a session has.
 - ``tag`` names a commit in the agent's own blob, never in the store:
-  the session's history is append-only and reaches every commit the
-  agent made, so there is nothing for a tag to pin. It dies with the
-  session, a fork starts with none, and a merge brings none over.
+  the session's history reaches every commit the agent made, so no
+  sweep takes one, and an expiry spares what a tag names. It dies with
+  the session, a fork starts with none, and a merge brings none over.
   ``tag --store`` lists the store's tags instead. git's own ``-a`` makes
   an annotated tag, so the flag that widens the listing isn't that.
 - A **store tag** is a ref the read verbs take (``diff``, ``log``,
@@ -98,7 +98,13 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from .agentgit import HASH_RE, MERGE_TOOL, PICK_TOOL, AgentGit
-from .errors import CommitNotFoundError, NotSupportedError, WorkspaceError
+from .errors import (
+    CommitExpiredError,
+    CommitNotFoundError,
+    NotSupportedError,
+    WorkspaceError,
+    commit_expired,
+)
 from .protocol import read_files
 from .virtual_process import require_outer
 from .wsverb import FerrySpec, abspath, tag
@@ -1845,9 +1851,6 @@ def _show_commit(
     # agent's graph, and its change is from the fork's base.
     parent = ws._change_base(entry)
     files = entry.info.get("files")
-    new = git.files_at(commit)
-    old = git.files_at(parent) if parent else {}
-    want = set(files) if isinstance(files, list) else (set(new) | set(old))
     lines = [f"commit {entry.id}{decoration}"]
     message = entry.info.get("message")
     if message:
@@ -1855,10 +1858,26 @@ def _show_commit(
         lines.append(f"    {message}")
     lines.append("")
     ctx.stdout.write("\n".join(lines) + "\n")
+    try:
+        new = git.files_at(commit)
+        old = git.files_at(parent) if parent else {}
+    except CommitExpiredError:
+        return _show_expired(ctx, entry, parent)
+    want = set(files) if isinstance(files, list) else (set(new) | set(old))
     body = _render_diff(ws, sorted(want), old, new)
     if body:
         ctx.stdout.write("\n".join(body) + "\n")
     return None
+
+
+def _show_expired(ctx: Any, entry: Any, before: str | None) -> None:
+    """The rest of ``show`` where the change can't be read any more: why,
+    and the paths the commit's record says it took."""
+    why = commit_expired(entry.id, None if entry.expired else before)
+    ctx.stdout.write(f"# {why}\n")
+    files = entry.info.get("files")
+    if isinstance(files, list) and files:
+        ctx.stdout.write("".join(f"# changed: {path}\n" for path in sorted(files)))
 
 
 def _show_tagged(ws: Any, ctx: Any, name: str, commit: str) -> Any:
@@ -1882,8 +1901,6 @@ def _show_tagged(ws: Any, ctx: Any, name: str, commit: str) -> Any:
     head = parse_blob(ws._provider.key_at(commit, BLOB_KEY))["head"] or commit
     entry = ws._change_commit(head)
     base = ws._change_base(entry)
-    new = ws._provider.files_at(entry.id)
-    old = ws._provider.files_at(base) if base else {}
     lines = [f"commit {entry.id} (tag: {name})"]
     message = entry.info.get("message")
     if message:
@@ -1891,10 +1908,16 @@ def _show_tagged(ws: Any, ctx: Any, name: str, commit: str) -> Any:
         lines.append(f"    {message}")
     lines.append("")
     ctx.stdout.write("\n".join(lines) + "\n")
-    changed = ws._provider.diff(base, entry.id).paths if base else new
-    body = _render_diff(ws, sorted(changed), old, new)
-    if body:
-        ctx.stdout.write("\n".join(body) + "\n")
+    try:
+        new = ws._provider.files_at(entry.id)
+        old = ws._provider.files_at(base) if base else {}
+        changed = ws._provider.diff(base, entry.id).paths if base else new
+    except CommitExpiredError:
+        _show_expired(ctx, entry, base)
+    else:
+        body = _render_diff(ws, sorted(changed), old, new)
+        if body:
+            ctx.stdout.write("\n".join(body) + "\n")
     _show_tag_tail(ws, ctx, entry.id, commit)
     return None
 
@@ -2467,10 +2490,15 @@ def _log_out(
                 )
                 return None
         return _log_lines(entries, ctx, tags)
-    found = _capped(_pickaxe(ws._provider, walk, needle), limit)
-    return _log_lines(
-        [entry for entry, _ in found], ctx, tags, {e.id: s for e, s in found}
-    )
+    unread: list[str] = []
+    found = _capped(_pickaxe(ws._provider, walk, needle, unread), limit)
+    _log_lines([entry for entry, _ in found], ctx, tags, {e.id: s for e, s in found})
+    if unread:
+        n = len(unread)
+        ctx.stdout.write(
+            f"# not searched, expired: {n} older commit{'' if n == 1 else 's'}\n"
+        )
+    return None
 
 
 def _began_elsewhere(
@@ -2547,18 +2575,23 @@ def _walk(git: AgentGit, every: bool):
         yield entry, git._ws._change_base(entry)
 
 
-def _pickaxe(provider: Any, walk: Any, needle: str):
+def _pickaxe(provider: Any, walk: Any, needle: str, unread: list[str]):
     """``(commit, "+" or "-")`` for the commits where the number of
     times ``needle`` occurs in the tree changed — git's pickaxe rule.
 
     Only the files that changed between a commit and its parent are
     read: a file both sides hold unchanged contributes the same count
     to each, so it cannot move the total. Bytes that are not text hold
-    no occurrences, so a binary file is never a match.
+    no occurrences, so a binary file is never a match. A commit whose
+    change can't be read any more is passed over, and added to ``unread``.
     """
     for entry, parent in walk:
-        new = provider.files_at(entry.id)
-        old = provider.files_at(parent) if parent else {}
+        try:
+            new = provider.files_at(entry.id)
+            old = provider.files_at(parent) if parent else {}
+        except CommitExpiredError:
+            unread.append(entry.id)
+            continue
         if parent is None:
             changed: Any = set(new)
         else:
@@ -2599,6 +2632,8 @@ def _log_lines(
         # thing that can is one of this session's own tags.
         named = (tags or {}).get(entry.id)
         deco = f" (tag: {', '.join(named)})" if named else ""
+        if entry.expired:
+            deco += " (expired)"
         line = f"{entry.id[:7]}{deco} {mark}{subject}"
         if tool == MERGE_TOOL and entry.info.get("source"):
             line += f" from {entry.info['source']}"

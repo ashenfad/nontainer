@@ -90,7 +90,9 @@ That gives three properties worth naming:
 - **Abandoned turns stay in the log.** The commits a checkout stepped
   off are still reachable from the head, so garbage collection never
   reclaims them and `store.clean()` finds nothing after a checkout.
-  Nothing has to be tagged or forked before stepping off it.
+  Nothing has to be tagged or forked before stepping off it. A host that
+  wants the space back calls `store.expire`, which removes what commits
+  older than a given age held and leaves them in the log.
 - **Undo is redo-able.** The commit before a restore is the one the
   restore stepped off, so checking that one out goes back to where the
   checkout was invoked.
