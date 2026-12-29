@@ -466,6 +466,16 @@ if pa is not None:
             return _real_create_memory_map(path, size)
         raise OSError(_NO_MAP)
 
+    _RealMapped = pa.MemoryMappedFile
+
+    class MemoryMappedFile(metaclass=_stand_in(_RealMapped)):  # type: ignore[misc]
+        __doc__ = _RealMapped.__doc__
+
+        create = staticmethod(create_memory_map)
+
+        def __new__(cls, *args: Any, **kwargs: Any) -> Any:
+            return _RealMapped(*args, **kwargs)
+
     def _arg(args: tuple, kwargs: dict, at: int, name: str) -> Any:
         """The argument at position ``at`` or named ``name``."""
         return args[at] if len(args) > at else kwargs.get(name)
@@ -598,6 +608,7 @@ def _replacements() -> dict[int, tuple[Any, Any]]:
         (_real_output_stream, output_stream),
         (_real_memory_map, memory_map),
         (_real_create_memory_map, create_memory_map),
+        (_RealMapped, MemoryMappedFile),
         (csv.read_csv, _reader(csv.read_csv, "input_file", decompress=True)),
         (csv.open_csv, _streaming(csv.open_csv, "input_file")),
         (csv.write_csv, _writer(csv.write_csv, "output_file")),

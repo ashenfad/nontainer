@@ -27,7 +27,7 @@ dependencies = [
     # whose features nontainer uses; the CHANGELOG says which needed what.
     "termish>=0.10.0",
     "monkeyfs>=0.4.2",
-    "sandtrap[render]>=0.10.1",
+    "sandtrap[render]>=0.11.0",
     # 0.6 can expire what old commits hold, and says when a commit's
     # contents are gone. Capped below 0.7: a new kvgit minor version may
     # change the storage format, as 0.5 did for disk stores.
@@ -84,11 +84,14 @@ dev = [
     "pytest-asyncio",
     "pytest-xdist",
     "httpx2",
-    # exercised by the preset tests (plotly deliberately left out —
-    # its preset path is importorskip'd)
+    # exercised by the preset tests, with what pandas needs for the Excel,
+    # HTML and XML files in test_library_files.py
     "numpy",
     "pandas",
     "matplotlib",
+    "plotly",
+    "openpyxl",
+    "lxml",
     # agno's own SqliteDb, which the aborted-run tests use beside the
     # workspace dbs: it stores runs in their own table on agno 3
     "sqlalchemy",
