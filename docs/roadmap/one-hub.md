@@ -14,12 +14,13 @@ libraries share. This page covers where their servers go.
   history, the clock and the paired devices.
 - **Python is a second way to run code in a session,** beside `run_ts`. An
   agent uses it on the same files and the same app database.
-- **It starts on sandtrap,** with a short list of libraries. `dud` stays
-  possible behind the same contract.
+- **It starts on sandtrap with process isolation,** and a short list of
+  libraries that keep to the session's files. `dud` stays possible behind the
+  same contract.
 - **Apps stay JavaScript.** Python prepares data for them. Python handlers wait
   for an app that needs one.
-- **Native code must be kept off the owner's files first.** Today
-  [it isn't](#before-it-runs-on-a-real-hub).
+- **The library list is the protection.** It guards against mistakes, and
+  [not against hostile code](#what-this-protects-against).
 
 ## Why one Hub
 
@@ -81,8 +82,9 @@ scripts, and needs no change to agex-ts.
 ## The libraries
 
 **A library joins the list when a test shows that its file access lands in the
-session, or fails with a clear message.** sandtrap redirects Python's own file
-calls. A library that opens files from native code goes around that.
+session, or fails with a clear message.** sandtrap uses monkeyfs to redirect
+Python's own file calls. A library that opens files from native code goes
+around that, unless nontainer redirects it too or blocks the function.
 
 | Libraries | Status |
 | --- | --- |
@@ -92,47 +94,46 @@ calls. A library that opens files from native code goes around that.
 | polars | Needs its path-based readers and writers redirected, as for pyarrow, or blocked |
 | DuckDB, `sqlite3` | Left out. Opening files natively is central to both. `db` covers the app's own data |
 
-The Hub's owner chooses the list. An agent can't install a package.
+The test is a suite that tries each library's readers and writers on real files
+outside the session. **It runs again whenever a library's version changes,**
+since a new release can add a way in. The ready libraries
+[pass a first version of it](#evidence).
 
-## Before it runs on a real Hub
+The Hub's owner can shorten the list. Adding to it takes a passing test. An
+agent can't install a package.
 
-**sandtrap's strictest setting doesn't protect files here.** With
-`isolation="kernel"`, the operating system limits a worker's file access only
-when the session's files are a real folder. nontainer keeps them in a virtual
-filesystem, so sandtrap skips that limit. It still blocks the network.
+## What this protects against
 
-In a test on macOS, `sqlite3` was allowed on purpose. It then read and wrote
-files outside the session. The library list is therefore the only thing
-between Python code and the owner's files, and a Hub's folder holds API keys.
-One gap in one library would be enough.
+The Hub sets `isolation="process"`, as nontainer-studio does. nontainer's own
+default is `"none"`, so the Hub must ask for it. Agent code then runs in a
+separate process, and a crash there doesn't take the Hub down.
 
-A virtual filesystem should make a strict limit easier, because the session's
-code has no need of the real disk. The worker needs to read Python and its
-libraries, and to use a private temporary folder. So:
-
-- **sandtrap should offer that limit** for a virtual filesystem, on macOS and
-  Linux.
-- **The library list becomes the second layer,** and mostly there to give a
-  clear message.
-- **A Hub refuses to run Python without it.** It doesn't fall back.
-
-**Even then, sandtrap is meant for cooperative code.** Its
+**This guards against mistakes, not hostile code.** Process isolation adds no
+limits from the operating system. A gap in one library could reach the owner's
+files or the network, and an agent that reads the web can be misled into looking
+for one. sandtrap's
 [security notes](https://github.com/ashenfad/sandtrap/blob/main/docs/security.md#threat-model)
-say so, and add that code which escapes its Python layer could run in the
-process that started the worker. So keep that process apart from the Hub's own,
-with no keys in it.
+say the same. nontainer-studio already runs on this trust. It suits an owner's
+own Hub, and the setup should say so plainly.
 
-An agent that reads the web can be misled into writing hostile code, and the
-Hub runs its TypeScript in a sandboxed browser with no network. Before Python
-is on by default, compare the two and write down what the owner is trusting. If
-sandtrap isn't enough, that is a reason for `dud`.
+Two cheap steps limit the harm:
 
-Two smaller limits also need an answer:
+- **Python gets a process of its own,** apart from the Hub's, with none of the
+  Hub's API keys in its environment.
+- **Grants stay narrow.** No library gets the network or the real disk.
+
+Two limits still need an answer:
 
 - **Runaway native code.** A long loop inside a library runs past sandtrap's
   timeout. The Hub needs a deadline that kills the worker, and **Stop** must do
   the same.
 - **Memory.** `memory_limit_mb` isn't reliable on macOS.
+
+**`isolation="kernel"` could come later, as an extra layer.** It would block the
+network today. It doesn't limit file access yet, because sandtrap applies that
+limit only when the session's files are a real folder, and nontainer keeps them
+in a virtual filesystem. sandtrap could learn to block the real disk in that
+case too.
 
 ## Apps
 
@@ -167,7 +168,8 @@ these would be reason to add it:
 - Real work needs DuckDB, polars reading large files itself, or a package that
   can't pass the library test.
 - Agents need real `bash` or other programs.
-- The Hub runs work that its owner doesn't trust.
+- The Hub runs work that its owner doesn't trust, or has to hold against hostile
+  code.
 
 nontainer already runs both behind [one interface](../extending.md), so the
 contract above holds. It could be a choice for each session. Its costs are a
@@ -189,13 +191,13 @@ anything.
 
 ## Build order
 
-### 1. Close the file gap
+### 1. Test the libraries
 
-Add the limit to sandtrap for virtual filesystems. Then turn the library test
-into a suite that every library on the list must pass.
+Turn the probes behind this page into the suite, and cover every file reader
+and writer of the ready libraries. Fix or block whatever fails.
 
-*Done when* `sqlite3`, allowed on purpose, can't read or write a file outside
-the session on macOS or Linux.
+*Done when* the suite passes under process isolation on macOS and Linux, and
+runs in CI when a library's version changes.
 
 ### 2. Python on the Hub
 
@@ -252,9 +254,13 @@ These are small trials on one Mac, with throwaway scripts and data.
 - **Python fits in a TypeScript session.** In an `@agex-ts/world` session, a
   `python` command read a file and the database with pandas and wrote a CSV.
   The whole terminal command made one commit. agex-ts was not changed.
-- **Native code escapes the virtual filesystem.** With process and with kernel
-  isolation, `sqlite3` read and wrote files outside the session. Python's own
-  `open()` and pandas' Parquet reader could not.
+- **The ready libraries keep to the session.** Under process isolation, 38 of 39
+  attempts to read or write real files through numpy, pandas, pyarrow,
+  matplotlib and plotly stayed inside it. The other, pandas with a SQLite
+  address, stopped early because `sqlalchemy` wasn't installed, so it shows
+  nothing.
+- **A library that isn't safe does get out.** `sqlite3`, allowed on purpose, read
+  and wrote files outside the session, with process and with kernel isolation.
 - **sandtrap is fast once its worker is running.** The same handlers, called
   five times each:
 
