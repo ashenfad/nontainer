@@ -15,6 +15,7 @@ no signature.
 pyarrow's round trips are in ``test_arrow_io.py``.
 """
 
+import bz2
 import glob
 import gzip
 import importlib.util
@@ -71,6 +72,7 @@ READS = {
     "load mmap": ("a.npy", "np.load(P, mmap_mode=None).tolist()"),
     "load npz": ("a.npz", "np.load(P)['a'].tolist()"),
     "loadtxt gz": ("n.csv.gz", "np.loadtxt(P, delimiter=',').tolist()"),
+    "loadtxt bz2": ("n.csv.bz2", "np.loadtxt(P, delimiter=',').tolist()"),
     "loadtxt": ("n.csv", "np.loadtxt(P, delimiter=',').tolist()"),
     "genfromtxt": ("n.csv", "np.genfromtxt(P, delimiter=',').tolist()"),
     "fromregex": (
@@ -81,6 +83,9 @@ READS = {
     "read_csv": ("t.csv", "pd.read_csv(P)"),
     "read_csv python": ("t.csv", "pd.read_csv(P, engine='python')"),
     "read_csv pyarrow": ("t.csv", "pd.read_csv(P, engine='pyarrow')"),
+    "read_csv bz2": ("t.csv.bz2", "pd.read_csv(P)"),
+    "read_csv xz": ("t.csv.xz", "pd.read_csv(P)"),
+    "read_csv tar": ("t.csv.tar", "pd.read_csv(P)"),
     "read_table": ("t.csv", "pd.read_table(P)"),
     "read_fwf": ("t.csv", "pd.read_fwf(P)"),
     "read_json": ("t.json", "pd.read_json(P)"),
@@ -125,10 +130,14 @@ WRITES = {
     "savez": ("o.npz", "np.savez(P, a=np.arange(3))"),
     "savez_compressed": ("o.npz", "np.savez_compressed(P, a=np.arange(3))"),
     "savetxt": ("o.csv", "np.savetxt(P, np.arange(3))"),
+    "savetxt bz2": ("o.csv.bz2", "np.savetxt(P, np.arange(3))"),
     # pandas
     "to_csv": ("o.csv", "DF.to_csv(P)"),
     "to_csv gzip": ("o.csv.gz", "DF.to_csv(P)"),
     "to_csv zip": ("o.csv.zip", "DF.to_csv(P)"),
+    "to_csv bz2": ("o.csv.bz2", "DF.to_csv(P)"),
+    "to_csv xz": ("o.csv.xz", "DF.to_csv(P)"),
+    "to_csv tar": ("o.csv.tar", "DF.to_csv(P)"),
     "to_json": ("o.json", "DF.to_json(P)"),
     "to_html": ("o.html", "DF.to_html(P)"),
     "to_string": ("o.txt", "DF.to_string(P)"),
@@ -318,7 +327,9 @@ def _files(root):
     (root / "n.csv").write_text("1,2\n3,4\n")
     (root / "n.csv.gz").write_bytes(gzip.compress(b"1,2\n3,4\n"))
     (root / "m.mplstyle").write_text("lines.linewidth: 7.5\n")
-    df.to_csv(root / "t.csv", index=False)
+    (root / "n.csv.bz2").write_bytes(bz2.compress(b"1,2\n3,4\n"))
+    for suffix in ("", ".bz2", ".xz", ".tar"):
+        df.to_csv(root / f"t.csv{suffix}", index=False)
     df.to_json(root / "t.json")
     df.to_json(root / "t.jsonl", orient="records", lines=True)
     df.to_parquet(root / "t.parquet")

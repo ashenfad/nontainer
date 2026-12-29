@@ -67,7 +67,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-These close ways out of the sandbox that the `dataframes` and `plotting`
+- `tarfile` and `bz2` read and write the workspace's files. Every session's
+  Python has `tarfile`, and it opened the host's: agent code could read a tar
+  file there and overwrite any file. So could pandas and numpy with a `.tar` or
+  `.bz2` file. This needs monkeyfs 0.4.4.
+
+The rest close ways out of the sandbox that the `dataframes` and `plotting`
 presets left open. The new `tests/test_library_files.py` tries every file
 function of the preset libraries, and fails when a release adds one.
 
