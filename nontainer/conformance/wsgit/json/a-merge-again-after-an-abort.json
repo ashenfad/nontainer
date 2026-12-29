@@ -79,31 +79,15 @@
       "kind": "run",
       "session": "main",
       "stderr": "",
-      "stdout": "# merged before, then undone here: doc.txt (`ws-git checkout worker -- <paths>` takes its copies)\n"
+      "stdout": "# what worker changed since <c5>, where the two last met: what `ws-git merge worker` brings\n# also changed here since then: doc.txt (the merge combines both sides, or marks a conflict)\n doc.txt | 2 +-\n 1 file changed, 1 insertion(+), 1 deletion(-)\n"
     },
     {
       "command": "ws-git merge worker",
-      "exit_code": 0,
+      "exit_code": 1,
       "kind": "run",
       "session": "main",
-      "stderr": "",
-      "stdout": "Already up to date.\n# merged before, then undone here: doc.txt (`ws-git checkout worker -- <paths>` takes its copies)\n"
-    },
-    {
-      "command": "ws-git log --oneline",
-      "exit_code": 0,
-      "kind": "run",
-      "session": "main",
-      "stderr": "",
-      "stdout": "<c3> main edit\n<c1> base\n"
-    },
-    {
-      "command": "ws-git checkout worker -- doc.txt",
-      "exit_code": 0,
-      "kind": "run",
-      "session": "main",
-      "stderr": "",
-      "stdout": "Updated 1 path from worker\n"
+      "stderr": "ws-git: Merge landed with conflict markers in 1 file(s): fix them and commit (ws-git status shows them as UU).",
+      "stdout": "CONFLICT (content): Merge conflict in doc.txt\n[main <c6>] merge worker (1 file)\n"
     },
     {
       "command": "cat doc.txt",
@@ -111,8 +95,40 @@
       "kind": "run",
       "session": "main",
       "stderr": "",
-      "stdout": "a\nWORKER\nc\n"
+      "stdout": "a\n<<<<<<< ours\nMAIN\n=======\nWORKER\n>>>>>>> theirs\nc\n"
+    },
+    {
+      "command": "cat > doc.txt <<'EOF'\na\nBOTH\nc\nEOF",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "command": "ws-git commit -m resolved",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": "[main <c7>] resolved (1 file)\n"
+    },
+    {
+      "command": "ws-git merge worker",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": "Already up to date.\n"
+    },
+    {
+      "command": "ws-git log --oneline",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": "<c7> resolved\n<c6> ws-git.merge from worker\n<c3> main edit\n<c1> base\n"
     }
   ],
-  "summary": "The aborted merge stays in the history, so merging again lands nothing and says which files it left out."
+  "summary": "Merging again after an abort gives the same conflict again. Once resolved, the work counts as merged."
 }

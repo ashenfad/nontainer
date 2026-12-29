@@ -103,6 +103,7 @@ from .errors import (
     CommitNotFoundError,
     NotSupportedError,
     WorkspaceError,
+    base_expired,
     commit_expired,
 )
 from .protocol import read_files
@@ -1023,8 +1024,7 @@ def _stash_pop(git: AgentGit, ws: Any, ctx: Any, word: str | None) -> Any:
 
     A conflict keeps the branch: the markers are in the commit and the
     stash is still there to read, so nothing is lost by an agent that
-    resolves them wrongly. So does a pop that brings nothing, because
-    the stash was popped before.
+    resolves them wrongly. So does a pop that brings nothing.
 
     Refused while a merge is outstanding, because a pop IS a merge: a
     clean one would clear the merge context that is already there and a
@@ -1044,8 +1044,8 @@ def _stash_pop(git: AgentGit, ws: Any, ctx: Any, word: str | None) -> Any:
     if result is not None:
         return result
     if not landed:
-        # Popped before, so this pop brought nothing: dropping the stash
-        # now could drop the only copy of what an abort took back out.
+        # This history already holds the stash. Dropping it is the
+        # agent's to do.
         return CommandResult(exit_code=1, stderr=kept)
     _stash_store(ws).delete(branch)
     ctx.stdout.write(f"Dropped stash@{{{index}}} ({branch})\n")
@@ -1165,26 +1165,10 @@ def _land_merge(
     keeps on its own side.
     """
     _settle(ws)
-    # Read before the merge moves them: what it left out is judged from
-    # where it started.
-    ours, tip = git.head, ws._provider.head
+    before = ws._provider.head
     out = ws.index.merge(source)
-    landed = out.merged and out.commit != tip
-    result = _merged(git, ws, ctx, out, source, note, landed)
-    if out.merged:
-        undone = git.undone(source, ours=ours, tip=tip)
-        if undone:
-            ctx.stdout.write(_undone_note(ws, source, undone) + "\n")
-    return result, landed
-
-
-def _undone_note(ws: Any, source: str, paths: Iterable[str]) -> str:
-    """The files a merge of ``source`` leaves out, and how to get them."""
-    shown = ", ".join(_show(ws, p) for p in paths)
-    return (
-        f"# merged before, then undone here: {shown} "
-        f"(`ws-git checkout {source} -- <paths>` takes its copies)"
-    )
+    landed = out.merged and out.commit != before
+    return _merged(git, ws, ctx, out, source, note, landed), landed
 
 
 def _merged(
@@ -2256,10 +2240,9 @@ def _diff_branch(
     Against a SESSION it is git's ``A...B``: that session's last commit
     measured from the commit the two last met at, the base a merge
     resolves against. That is exactly what ``ws-git merge <name>``
-    brings. The two last met where the STORE says, as the merge reads
-    it: a checkout moves this session's head back and stays a commit on
-    its branch, so work merged and then stepped off is not brought
-    again. It is named instead (:meth:`AgentGit.undone`).
+    brings, work merged before and then stepped off by a checkout
+    included. It is measured from this session's store head, as the
+    merge is: a fork may have begun at a commit after the agent's last.
 
     Measured from this session's own commit instead, everything
     this session did since the fork would read as the other one undoing
@@ -2285,6 +2268,10 @@ def _diff_branch(
         find = getattr(provider, "merge_base", None)
         if find is not None:
             base = find(provider.head, theirs)
+            if base is not None and base != theirs:
+                met = provider.commit_at(base)
+                if met is not None and met.expired:
+                    raise base_expired("diff", name, base)
             # Named by a commit of the agent's own where that holds the
             # same files: the store's may be one its log never shows.
             own = find(ours, theirs)
@@ -2371,15 +2358,9 @@ def _diff_branch(
         )
         both_label = "# also changed here since then"
         both_note = "(the merge combines both sides, or marks a conflict)"
-    undone = git.undone(name) if tagged is None else []
     if paths:
         changed = [p for p in changed if _under_any(p, paths)]
-        undone = [p for p in undone if _under_any(p, paths)]
-    if undone:
-        lines.append(_undone_note(ws, name, undone))
     if not changed:
-        if lines:
-            ctx.stdout.write("\n".join(lines) + "\n")
         return None
     if header:
         lines.append(header)

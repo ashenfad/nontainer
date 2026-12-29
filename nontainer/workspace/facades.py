@@ -562,9 +562,9 @@ class WorkspaceIndex:
 
         A source whose last commit this session's history already holds
         lands nothing: the outcome is ``merged`` with no paths, and its
-        ``commit`` is the head there was. That includes work merged and
-        then undone by a checkout, which appends and so leaves the merge
-        in the history.
+        ``commit`` is the head there was. Work merged and then stepped
+        off by a checkout or ``merge --abort`` is brought again, as git
+        brings it after a reset.
         """
         return self._ws._merge(source)
 

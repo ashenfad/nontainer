@@ -1,5 +1,5 @@
 {
-  "name": "a-stash-popped-again-after-an-abort-is-kept",
+  "name": "a-stash-popped-again-after-an-abort",
   "steps": [
     {
       "command": "echo base > a.txt",
@@ -70,24 +70,40 @@
       "exit_code": 1,
       "kind": "run",
       "session": "main",
-      "stderr": "ws-git: The stash is kept as stash@{0}: drop it (ws-git stash drop) once you are done with it.",
-      "stdout": "Already up to date.\n# merged before, then undone here: a.txt (`ws-git checkout main.stash-0 -- <paths>` takes its copies)\n"
+      "stderr": "ws-git: Merge landed with conflict markers in 1 file(s): fix them and commit (ws-git status shows them as UU). The stash is kept as stash@{0}: drop it (ws-git stash drop) once you are done with it.",
+      "stdout": "CONFLICT (content): Merge conflict in a.txt\n[main <c4>] merge main.stash-0 (1 file)\n"
     },
     {
-      "command": "ws-git stash list",
+      "command": "cat a.txt",
       "exit_code": 0,
       "kind": "run",
       "session": "main",
       "stderr": "",
-      "stdout": "stash@{0}: base\n"
+      "stdout": "<<<<<<< ours\ncommitted\n=======\nstashed\n>>>>>>> theirs\n"
     },
     {
-      "command": "ws-git checkout main.stash-0 -- a.txt",
+      "command": "ws-git merge --abort",
       "exit_code": 0,
       "kind": "run",
       "session": "main",
       "stderr": "",
-      "stdout": "Updated 1 path from main.stash-0\n"
+      "stdout": "[main] aborted merge of main.stash-0, restored to <c2>\n"
+    },
+    {
+      "command": "ws-git checkout <c1>",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": "[main] restored to <c1>\n"
+    },
+    {
+      "command": "ws-git stash pop",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": "Auto-merging a.txt\n[main <c5>] merge main.stash-0 (1 file)\nDropped stash@{0} (main.stash-0)\n"
     },
     {
       "command": "cat a.txt",
@@ -96,7 +112,15 @@
       "session": "main",
       "stderr": "",
       "stdout": "stashed\n"
+    },
+    {
+      "command": "ws-git stash list",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": "(none)\n"
     }
   ],
-  "summary": "The pop was aborted, so popping again lands nothing: the stash stays rather than being dropped with its work nowhere."
+  "summary": "Popping again after an abort brings the stash's change again, and drops the stash when it lands clean."
 }

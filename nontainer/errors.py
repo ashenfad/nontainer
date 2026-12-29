@@ -62,6 +62,15 @@ def commit_expired(commit: str, before: str | None = None) -> CommitExpiredError
     )
 
 
+def base_expired(verb: str, source: str, base: str) -> CommitExpiredError:
+    """The refusal for a merge or a diff of ``source`` whose starting
+    point, the commit it last met this session at, has expired."""
+    return CommitExpiredError(
+        f"can't {verb} {source}: where the two last met ({base[:7]}) has "
+        f"expired.\nws-git checkout {source} -- <paths> takes its files."
+    )
+
+
 class BookkeepingLost(WorkspaceError):
     """Something landed in the store and the record naming it did not.
 

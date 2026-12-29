@@ -56,12 +56,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `pandas.read_html` and `read_xml(..., iterparse=...)` read the workspace's
   files. The rows used to go to a temporary file on the host's disk, and the
   workbook couldn't be read back.
-- `ws-git diff <session>` lists what `ws-git merge <session>` brings. After a
-  checkout past an earlier merge, the diff also listed that merge's files,
-  which the next merge leaves out. Both now name those files and the checkout
-  that takes them, and so does a merge made again after `merge --abort`.
-- `ws-git stash pop` keeps the stash when the pop brings nothing. Popping again
-  after `merge --abort` dropped the stash without bringing its work back.
+- `ws-git merge <session>` brings everything git would after a checkout past an
+  earlier merge, by the agent or by `ws.checkout`. It used to leave out the
+  work merged before, which `ws-git diff <session>` still listed. Merging again
+  after `merge --abort` gives the same conflict again. Popping a stash again
+  brings its change: that used to bring nothing and drop the stash.
+- Merging a session that went back past a merge of your work keeps your work.
+  It used to delete it.
+- `store.expire` keeps the commits such merges start from. If one has expired
+  anyway, `merge` and `diff` refuse and say how to take the files.
 - A merge that brings nothing leaves the session's `ws-git log` as it was. The
   log came back empty until the next commit.
 
