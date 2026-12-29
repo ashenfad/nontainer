@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import builtins
 import functools
+import io
 import os
 from typing import Any
 
@@ -31,6 +32,27 @@ _NO_STYLESHEET = (
     "an XML stylesheet is not available in the workspace: it can write files "
     "outside it. Reshape the table with pandas instead."
 )
+
+
+def _takes_literal_html() -> bool:
+    import pandas
+
+    return int(pandas.__version__.split(".")[0]) < 3
+
+
+def _open_html(source: Any) -> Any:
+    """The open file, or on pandas 2 the text itself: ``read_html`` took HTML
+    as well as a path there, and parsed what it couldn't open."""
+    try:
+        return builtins.open(source, "rb")
+    except (OSError, ValueError):
+        if not _takes_literal_html():
+            raise
+        if isinstance(source, str) and "<" in source:
+            return io.StringIO(source)
+        if isinstance(source, bytes) and b"<" in source:
+            return io.BytesIO(source)
+        raise
 
 
 def _is_path(value: Any) -> bool:
@@ -50,7 +72,7 @@ def _html_from_file(real: Any) -> Any:
         # pandas opens a URL itself, and passes on what it opened
         if not (_in_sandbox() and _is_path(path)) or is_url(path):
             return real(self)
-        with builtins.open(path, "rb") as file:
+        with _open_html(path) as file:
             self.io = file
             try:
                 return real(self)
