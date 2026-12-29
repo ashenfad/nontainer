@@ -1060,11 +1060,11 @@ wheels = [
 
 [[package]]
 name = "monkeyfs"
-version = "0.4.3"
+version = "0.4.4"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/57/68/9712395e296efea6ec402134982a4413f90129919de36fbd6ca140c3a6b5/monkeyfs-0.4.3.tar.gz", hash = "sha256:51357356b280f76301c55c8842bd9494b6fb230965e384daa3f4579957d6c133", size = 193067, upload-time = "2026-12-29T04:32:22.834Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/41/cf/6bf6d8db034f579d69e1540521da09f597cbeaa8dc68ec3f166124468c18/monkeyfs-0.4.4.tar.gz", hash = "sha256:9e8a7d551cb8395a42501137cefb0d394f9e1858873957e35dd38f10bc08b644", size = 195209, upload-time = "2026-12-29T07:12:54.57Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/8f/fc/92c05c4dfbddd7f4940960938f4ba5c1b81519e317fec17a6650dfe28a98/monkeyfs-0.4.3-py3-none-any.whl", hash = "sha256:4ec7db4977e67ad45021af71f05b1e454d88aa2465a4768a9da11062374dd6b7", size = 94509, upload-time = "2026-12-29T04:32:21.923Z" },
+    { url = "https://files.pythonhosted.org/packages/f8/df/5ad399895eb39870250aec7d0d85e3c6974d6c94483e20312eafc4a57d2a/monkeyfs-0.4.4-py3-none-any.whl", hash = "sha256:11ce490e25b4509ff296848b4e181add7e390418bf0e3be33d93b6009c6a931d", size = 94754, upload-time = "2026-12-29T07:12:53.522Z" },
 ]
 
 [[package]]
@@ -1142,7 +1142,7 @@ requires-dist = [
     { name = "lxml", marker = "extra == 'dev'" },
     { name = "matplotlib", marker = "extra == 'dev'" },
     { name = "mcp", marker = "extra == 'mcp'", specifier = ">=1.19,<2" },
-    { name = "monkeyfs", specifier = ">=0.4.3" },
+    { name = "monkeyfs", specifier = ">=0.4.4" },
     { name = "numpy", marker = "extra == 'dev'" },
     { name = "openpyxl", marker = "extra == 'dev'" },
     { name = "pandas", marker = "extra == 'dev'" },
