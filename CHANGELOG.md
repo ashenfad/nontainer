@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 0.37.1 - 2026-12-29
 
 ### Security
 
@@ -14,10 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   outside the string could not: modules that a library imports, private and
   excluded members, sandtrap's own helpers and, with `level=`, the host's
   variables. Its attributes now go through the sandbox's check, and its `@`
-  names come only from sandboxed code.
+  names come only from sandboxed code (#582).
 - **So is a method that pandas is given by name.** `df.agg("to_hdf", ...)`
   called what the preset excludes, as did `apply`, `transform`, groups,
-  windows and `pivot_table`.
+  windows and `pivot_table` (#582).
 
 In both, host code works as before, even when the sandbox calls it.
 
