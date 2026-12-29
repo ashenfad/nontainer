@@ -31,6 +31,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and `bash` means the same. The in-process terminal has no `sh`, so these
   used to fail with `command not found`.
 
+### Changed
+
+- Requires kvgit 0.6.1. A frozen workspace left open on a commit that was
+  swept now raises `kvgit.MissingContentError` when it reads; it used to
+  read its files as missing.
+- With `wake_peer`, the terminal's description now says that a note starts a
+  turn in an idle session, and when to pass `--no-wake`. It used to say that
+  an idle session reads a note when its next turn starts, so agents woke
+  others for news that needed nothing done (#567).
+- A `ws-git merge` with nothing new to bring prints `Already up to date.`
+  It used to print a merge of 0 files.
+
 ### Fixed
 
 - `numpy.loadtxt`, `genfromtxt` and `fromregex` read the workspace's files,
@@ -40,6 +52,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - In-process Python (`isolation="none"`) can call `open(path, mode="w")`, which
   raised a `TypeError`, and can save GIF, JPEG and TIFF images, which failed
   with "Bad file descriptor". This needs monkeyfs 0.4.3.
+- `ws-git diff <session>` lists what `ws-git merge <session>` brings. After a
+  checkout past an earlier merge, the diff also listed that merge's files,
+  which the next merge leaves out. Both now name those files and the checkout
+  that takes them, and so does a merge made again after `merge --abort`.
+- `ws-git stash pop` keeps the stash when the pop brings nothing. Popping again
+  after `merge --abort` dropped the stash without bringing its work back.
+- A merge that brings nothing leaves the session's `ws-git log` as it was. The
+  log came back empty until the next commit.
 
 ### Security
 
@@ -61,29 +81,6 @@ function of the preset libraries, and fails when a release adds one.
   animation as a `.gif` with `writer="pillow"`.
 - Refused in numpy: `testing.runstring`, `rundocs` and `measure`, `ctypeslib`
   and `f2py`. Refused in matplotlib: its `testing` and `sphinxext` packages.
-
-### Changed
-
-- Requires kvgit 0.6.1. A frozen workspace left open on a commit that was
-  swept now raises `kvgit.MissingContentError` when it reads; it used to
-  read its files as missing.
-- With `wake_peer`, the terminal's description now says that a note starts a
-  turn in an idle session, and when to pass `--no-wake`. It used to say that
-  an idle session reads a note when its next turn starts, so agents woke
-  others for news that needed nothing done (#567).
-- A `ws-git merge` with nothing new to bring prints `Already up to date.`
-  It used to print a merge of 0 files.
-
-### Fixed
-
-- `ws-git diff <session>` lists what `ws-git merge <session>` brings. After a
-  checkout past an earlier merge, the diff also listed that merge's files,
-  which the next merge leaves out. Both now name those files and the checkout
-  that takes them, and so does a merge made again after `merge --abort`.
-- `ws-git stash pop` keeps the stash when the pop brings nothing. Popping again
-  after `merge --abort` dropped the stash without bringing its work back.
-- A merge that brings nothing leaves the session's `ws-git log` as it was. The
-  log came back empty until the next commit.
 
 ## 0.36.0 - 2026-12-26
 
