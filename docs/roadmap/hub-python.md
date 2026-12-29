@@ -186,7 +186,7 @@ never reach it.
 
 ## What has to be fixed first
 
-The first four affect anyone who uses these libraries through nontainer 0.37.1.
+The first five affect anyone who uses these libraries through nontainer 0.37.1.
 Each belongs in the library that causes it.
 
 | # | Problem | Where | State |
@@ -195,7 +195,7 @@ Each belongs in the library that causes it.
 | 2 | pyarrow reaches the network. Its clients connect from C++, which sandtrap doesn't see. `pyarrow.substrait` also read files from the host's disk | nontainer | Fix written |
 | 3 | What a grant excludes can be reached through its class: `pd.DataFrame.to_pickle(df, path)` | sandtrap | Fix written |
 | 4 | Matrix maths crashes a worker on macOS. Loading pyarrow's Azure client starts threads, and a worker forked after that can't use Apple's maths library | nontainer | Fix written |
-| 5 | A `match` statement reads any attribute, unchecked, and can run a program on the host | sandtrap | **Open** |
+| 5 | A `match` statement reads any attribute, unchecked, and can run a program on the host, with process isolation too | sandtrap | Fix written |
 
 Then three things the prototype did without:
 
