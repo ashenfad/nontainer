@@ -15,9 +15,9 @@ main parts, and [what it showed](#what-the-prototype-showed) is at the end.
 - **Each `python` call gets a fresh worker process,** as a real `python` would.
   Starting one took about 20 ms.
 - **Stop kills that worker** and touches no other session.
-- **agex-ts doesn't change.** nontainer, sandtrap and monkeyfs need
-  [some fixes](#what-has-to-be-fixed-first) first, and most of those are problems
-  people can hit today.
+- **agex-ts doesn't change.** The Python libraries need
+  [eight changes](#what-has-to-be-fixed-first) first. Three are released and two
+  are due in nontainer's next release.
 
 ## What an agent sees
 
@@ -187,15 +187,15 @@ never reach it.
 ## What has to be fixed first
 
 The first five affect anyone who uses these libraries through nontainer 0.37.1.
-Each belongs in the library that causes it.
+Each is fixed in the library that causes it.
 
 | # | Problem | Where | State |
 | --- | --- | --- | --- |
-| 1 | `pd.read_csv` fails on a file of 5 MB or more. Since 3.1 pandas maps such a file into memory, and a session's file has no real file handle to map | monkeyfs | Fix written |
-| 2 | pyarrow reaches the network. Its clients connect from C++, which sandtrap doesn't see. `pyarrow.substrait` also read files from the host's disk | nontainer | Fix written |
-| 3 | What a grant excludes can be reached through its class: `pd.DataFrame.to_pickle(df, path)` | sandtrap | Fix written |
-| 4 | Matrix maths crashes a worker on macOS. Loading pyarrow's Azure client starts threads, and a worker forked after that can't use Apple's maths library | nontainer | Fix written |
-| 5 | A `match` statement reads any attribute, unchecked, and can run a program on the host, with process isolation too | sandtrap | Fix written |
+| 1 | `pd.read_csv` fails on a file of 5 MB or more. Since 3.1 pandas maps such a file into memory, and a session's file has no real file handle to map | monkeyfs | Fixed in 0.4.5 |
+| 2 | pyarrow reaches the network. Its clients connect from C++, which sandtrap doesn't see. `pyarrow.substrait` also read files from the host's disk | nontainer | Next release |
+| 3 | What a grant excludes can be reached through its class: `pd.DataFrame.to_pickle(df, path)` | sandtrap | Fixed in 0.11.1 |
+| 4 | Matrix maths crashes a worker on macOS. Loading pyarrow's Azure client starts threads, and a worker forked after that can't use Apple's maths library | nontainer | Next release |
+| 5 | A `match` statement reads any attribute, unchecked, and can run a program on the host, with process isolation too | sandtrap | Fixed in 0.11.1 |
 
 Then three things the prototype did without:
 
@@ -213,15 +213,15 @@ This adds nothing to [what the roadmap says](one-hub.md#what-this-protects-again
 it guards against mistakes, not hostile code. Two points matter for a Hub:
 
 - **The library list and sandtrap's checks are what keep Python offline and off
-  the disk.** Items 2, 3 and 5 get past them, so the Hub shouldn't ship Python until
-  they are closed.
+  the disk.** Items 2, 3 and 5 got past them, so the Hub shouldn't ship Python on
+  anything older than the releases that close them.
 - **The setup command says plainly** that agents will run Python on this computer
   as this user, with no limits from the operating system.
 
 ## Building it
 
-**1. The libraries.** The items above, each with a test. monkeyfs and sandtrap are
-released first, then nontainer. The first five are worth releasing by themselves.
+**1. The libraries.** The items above, each with a test. The first five don't wait
+for the rest.
 
 **2. agex-studio.** The Python program, the `python` command beside `curl` in
 `hubProfile`, the test database in `serviceOptions`, and the setup command.
