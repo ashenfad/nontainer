@@ -7,6 +7,7 @@ adds Python for data work, run by nontainer. It doesn't merge the two stacks.
 
 [One core for nontainer and agex-ts](convergence.md) covers what the two
 libraries share. This page covers where their servers go.
+[The Hub's `python` command](hub-python.md) is the design for step 2.
 
 ## The short version
 
@@ -63,9 +64,10 @@ print(sales.n.mean())
 
 Behind it:
 
-1. The Hub sends the session's files, or only what changed since the last call.
-2. Python runs, and its calls to `db` go back to the Hub.
-3. Python returns its output and the files it changed.
+1. The Hub gives the script to Python.
+2. Python runs. Each file it opens and each call to `db`
+   [goes back to the Hub](hub-python.md#files-on-demand).
+3. Python returns its output.
 4. **The Hub makes the commit,** one for the whole terminal command. Python
    never writes the store.
 
@@ -88,7 +90,7 @@ around that, unless nontainer redirects it too or blocks the function.
 
 | Libraries | Status |
 | --- | --- |
-| numpy, pandas, pyarrow | Ready, as `presets.dataframes()`. It redirects pyarrow's native file access, including pandas' Parquet files |
+| numpy, pandas, pyarrow | Ready for files, as `presets.dataframes()`. It redirects pyarrow's native file access, including pandas' Parquet files. pyarrow can still [reach the network](hub-python.md#what-nontainer-needs-first) |
 | matplotlib, plotly | Ready, as `presets.plotting()` |
 | scipy, scikit-learn | Probably easy, since they mostly work in memory. They need a preset and the test |
 | polars | Needs its path-based readers and writers redirected, as for pyarrow, or blocked |
@@ -120,7 +122,9 @@ Two cheap steps limit the harm:
 
 - **Python gets a process of its own,** apart from the Hub's, with none of the
   Hub's API keys in its environment.
-- **Grants stay narrow.** No library gets the network or the real disk.
+- **Grants stay narrow.** No library is meant to get the network or the real disk.
+  pyarrow's S3 client [still does](hub-python.md#what-nontainer-needs-first), and
+  that has to close first.
 
 Two limits still need an answer:
 
@@ -201,10 +205,12 @@ runs in CI when a library's version changes.
 
 ### 2. Python on the Hub
 
-- A small nontainer program that the Hub starts when Python is first used, and
-  keeps running. Each session has its own worker.
+[The design](hub-python.md) has the details.
+
+- A small program on nontainer that the Hub starts when Python is first used, and
+  keeps running. Each call has its own worker.
 - The `python` command, with files, `db` and the libraries marked ready.
-- Only changed files are sent each way.
+- Files are read and written through the Hub, as a script needs them.
 - **Stop**, a deadline and a crashed worker all leave the session usable.
 - Charts reach the chat the way they do from `run_ts`.
 - A short skill on when to use Python, and how to hand results to an app.
@@ -233,16 +239,10 @@ matching the Hub feature for feature is no longer a goal.
 
 ## Still open
 
-- **Where Python comes from.** The Hub is a Node program. Its owner needs a
-  Python environment with the right packages, and a simple way to get one.
-- **What `db` looks like.** In `run_ts`, `query` is awaited and returns
-  `{ rows }`, each row an object. nontainer-studio's returns a list of tuples.
-  The proposal is a plain call that returns a list of dicts, which pandas takes
-  as it is, with the same SQL and the same limits as `run_ts`.
 - **Python in scheduled commands.** A nightly refresh is a good use. It should
   follow whatever limits the Hub puts on other unattended work.
-- **Large files.** Sending changes helps, but a session with gigabytes of data
-  hasn't been tried.
+- **Large files.** A script reads only what it opens, but a session with gigabytes
+  of data hasn't been tried.
 
 ## Evidence
 
@@ -258,8 +258,7 @@ These are small trials on one Mac, with throwaway scripts and data.
   a real file, but it only looked at absolute paths and errors. The test suite,
   which also checks that each function works on the session's own files, found
   several: `numpy.savetxt` wrote to the real disk, a pickle ran code, and
-  matplotlib could start other programs. They are closed, apart from
-  `DataFrame.query`, which can still call a function the sandbox refuses.
+  matplotlib could start other programs. They are closed.
 - **A library that isn't safe does get out.** `sqlite3`, allowed on purpose, read
   and wrote files outside the session, with process and with kernel isolation.
 - **sandtrap is fast once its worker is running.** The same handlers, called
