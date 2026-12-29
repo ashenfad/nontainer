@@ -15,8 +15,9 @@ main parts, and [what it showed](#what-the-prototype-showed) is at the end.
 - **Each `python` call gets a fresh worker process,** as a real `python` would.
   Starting one took about 20 ms.
 - **Stop kills that worker** and touches no other session.
-- **agex-ts doesn't change.** nontainer needs [six fixes](#what-nontainer-needs-first)
-  first, and three of those are problems people can hit today.
+- **agex-ts doesn't change.** nontainer, sandtrap and monkeyfs need
+  [some fixes](#what-has-to-be-fixed-first) first, and most of those are problems
+  people can hit today.
 
 ## What an agent sees
 
@@ -183,46 +184,44 @@ in what agents are told.
 home folder of its own and the settings the libraries need. The keys in `.env`
 never reach it.
 
-## What nontainer needs first
+## What has to be fixed first
 
-The first three are in nontainer 0.37.1 and can affect anyone using these
-libraries. The prototype got by without the last three.
+The first four affect anyone who uses these libraries through nontainer 0.37.1.
+Each belongs in the library that causes it.
 
-1. **`pd.read_csv` fails on a file of 5 MB or more.** Since pandas 3.1 it reads
-   such files in parallel through a real file handle, which a session's file
-   doesn't have. `mode.max_threads = 1` avoids it, and `presets.dataframes()`
-   should set that.
-2. **pyarrow can reach the network.** Its S3 client is native code, so sandtrap
-   doesn't see it: `pd.read_parquet("s3://...")` sent a real request. An address of
-   the caller's choice works too. The preset must refuse every remote filesystem,
-   by class and by URL, and the library tests must cover them.
-3. **Matrix maths can crash a worker on macOS.** Apple's maths library doesn't
-   survive being loaded before a fork, which is how `preload_grants` makes workers
-   cheap. nontainer-studio uses that setting. `svd`, `eig`, `eigh`, `qr` and `lstsq`
-   all died. With `VECLIB_MAXIMUM_THREADS=1` they all worked. The presets should set it, as they
-   already do for pyarrow's allocator.
-4. **A Stop that always works.** `interrupt()` waits for the code's next step, which
-   native code may not reach. It needs an option to kill the worker after a moment.
-5. **Charts without a workspace.** `materialize_ui` wants a `Workspace`, but uses
-   only its files and root.
-6. **Tracebacks that name the script.** They say `<sandtrap:4>` for `stats.py`.
+| # | Problem | Where | State |
+| --- | --- | --- | --- |
+| 1 | `pd.read_csv` fails on a file of 5 MB or more. Since 3.1 pandas maps such a file into memory, and a session's file has no real file handle to map | monkeyfs | Fix written |
+| 2 | pyarrow reaches the network. Its clients connect from C++, which sandtrap doesn't see. `pyarrow.substrait` also read files from the host's disk | nontainer | Fix written |
+| 3 | What a grant excludes can be reached through its class: `pd.DataFrame.to_pickle(df, path)` | sandtrap | Fix written |
+| 4 | Matrix maths crashes a worker on macOS. Loading pyarrow's Azure client starts threads, and a worker forked after that can't use Apple's maths library | nontainer | Fix written |
+| 5 | A `match` statement reads any attribute, unchecked, and can run a program on the host | sandtrap | **Open** |
+
+Then three things the prototype did without:
+
+6. **A Stop that always works** (sandtrap, then nontainer). `interrupt()` waits for
+   the code's next step, which native code may not reach. It needs an option to kill
+   the worker after a moment.
+7. **Charts without a workspace** (nontainer). `materialize_ui` wants a `Workspace`,
+   but uses only its files and root.
+8. **Tracebacks that name the script** (nontainer). They say `<sandtrap:4>` for
+   `stats.py`.
 
 ## Trust
 
 This adds nothing to [what the roadmap says](one-hub.md#what-this-protects-against):
 it guards against mistakes, not hostile code. Two points matter for a Hub:
 
-- **The library list is what keeps Python offline and off the disk.** Item 2 shows
-  how one native client gets past it, so the Hub shouldn't ship Python until that
-  is closed.
+- **The library list and sandtrap's checks are what keep Python offline and off
+  the disk.** Items 2, 3 and 5 get past them, so the Hub shouldn't ship Python until
+  they are closed.
 - **The setup command says plainly** that agents will run Python on this computer
   as this user, with no limits from the operating system.
 
 ## Building it
 
-**1. nontainer.** The six items above, each with a test, and a release. The first
-three are worth releasing by themselves. CI already runs on macOS, which item 3
-needs.
+**1. The libraries.** The items above, each with a test. monkeyfs and sandtrap are
+released first, then nontainer. The first five are worth releasing by themselves.
 
 **2. agex-studio.** The Python program, the `python` command beside `curl` in
 `hubProfile`, the test database in `serviceOptions`, and the setup command.
