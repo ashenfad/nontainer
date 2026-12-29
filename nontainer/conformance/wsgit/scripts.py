@@ -826,6 +826,27 @@ SCRIPTS: tuple[Script, ...] = (
         ),
     ),
     Script(
+        "expiry-spares-where-two-ws-git-heads-meet",
+        "After a checkout of an earlier merge, two sessions' last ws-git "
+        "commits meet at an older commit than their branches do. diff "
+        "measures from it, so it stays whole.",
+        (
+            Run("echo base > a.txt; ws-git commit -m base"),
+            Run("ws-git branch worker"),
+            Run("echo 1 > one.txt; ws-git commit -m one", "worker"),
+            Run("echo 2 > two.txt; ws-git commit -m two", "worker"),
+            Run("ws-git merge worker"),
+            Run("echo 3 > three.txt; ws-git commit -m three", "worker"),
+            Run("echo 4 > four.txt; ws-git commit -m four", "worker"),
+            Run("ws-git merge worker"),
+            Run("echo 5 > five.txt; ws-git commit -m five", "worker"),
+            Run("echo 6 > six.txt; ws-git commit -m six", "worker"),
+            Run("ws-git checkout <c4>"),
+            Expire(),
+            Run("ws-git diff worker --stat"),
+        ),
+    ),
+    Script(
         "a-conversation-outlives-expiry",
         "A session's trace still reads after its old commits expired: only "
         "what those changed is no longer known.",
