@@ -980,7 +980,9 @@ has expired: only its log entry is left`. `show` still prints its message
 and the paths it changed. `show`, `revert` and `cherry-pick` need the
 commit before it too, and say so when that one has expired. `log -S`
 passes over the commits it can't read and ends with how many
-(`# not searched, expired: 2 older commits`).
+(`# not searched, expired: 2 older commits`). A trace keeps the whole
+conversation; the files a run changed read `-` where they can't be told
+any more, and its `changed.md` says so.
 
 Your last commit, the one before it, your tags and stashes, and the
 commit a fork began at never expire. Tag a commit to keep it.

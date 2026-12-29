@@ -118,7 +118,8 @@ class TraceSource(Protocol):
 NeutralTraces()                         # the source for runs stored as TraceRun.to_dict()
                                         # (harness name NEUTRAL, "neutral")
 
-TraceCommit(id, tool, added=(), modified=(), removed=())   # paths relative to the root
+TraceCommit(id, tool, added=(), modified=(), removed=(), expired=False)   # paths relative
+                                        # to the root; expired: its change can't be read any more
 run_ranges(runs, infos) -> dict[str, range]   # each run's commits, by position in infos (oldest first)
 
 Trace(runs, *, session, commit, harness, changes=None, since=None, new=())

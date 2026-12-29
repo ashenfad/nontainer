@@ -211,6 +211,21 @@ CASES: tuple[Case, ...] = (
         new=(_NOTES.id,),
     ),
     Case(
+        "what-expired-commits-changed-is-not-known",
+        "A run with expired commits in its range reads - for its files: "
+        "changed.md says how many can't be compared, then lists the commits "
+        "that still can. The conversation reads as ever.",
+        (_CHART, _NOTES),
+        changes={
+            _CHART.id: (
+                TraceCommit("4c1d2e3", "run_python", expired=True),
+                TraceCommit("9a8b7c6", "terminal", expired=True),
+                _CHART_CHANGED[2],
+            ),
+            _NOTES.id: (TraceCommit("0d1e2f3", "terminal", expired=True),),
+        },
+    ),
+    Case(
         "names-and-values-that-need-care",
         "A run id and a tool name with characters a path can't hold, "
         "arguments that are not strings (an integral float prints as an "

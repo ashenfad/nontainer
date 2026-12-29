@@ -236,7 +236,8 @@ def _changes(
     provider: Any, commits: "list[CommitInfo]", span: range, root: str
 ) -> "list[TraceCommit]":
     """The commits at ``span`` in ``commits`` that changed a file, each
-    against the commit before it, with paths relative to ``root``."""
+    against the commit before it, with paths relative to ``root``. One
+    that can't be compared because either has expired is marked so."""
     from ..traces import TraceCommit
 
     base = root.rstrip("/")
@@ -250,12 +251,16 @@ def _changes(
     for i in span:
         commit = commits[i]
         before = commits[i - 1].id if i else (commit.parents or (None,))[0]
-        if before is None:  # a root commit: everything in it is added
-            added, modified, removed = list(provider.files_at(commit.id)), [], []
-        else:
-            diff = provider.diff(before, commit.id)
-            added, modified, removed = diff.added, diff.modified, diff.removed
-        if not (added or modified or removed):
+        expired = False
+        try:
+            if before is None:  # a root commit: everything in it is added
+                added, modified, removed = list(provider.files_at(commit.id)), [], []
+            else:
+                diff = provider.diff(before, commit.id)
+                added, modified, removed = diff.added, diff.modified, diff.removed
+        except CommitExpiredError:
+            added, modified, removed, expired = [], [], [], True
+        if not (added or modified or removed or expired):
             continue
         tool = commit.info.get("tool")
         out.append(
@@ -265,6 +270,7 @@ def _changes(
                 added=tuple(rel(p) for p in added),
                 modified=tuple(rel(p) for p in modified),
                 removed=tuple(rel(p) for p in removed),
+                expired=expired,
             )
         )
     return out

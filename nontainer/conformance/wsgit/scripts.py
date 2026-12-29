@@ -825,6 +825,25 @@ SCRIPTS: tuple[Script, ...] = (
             Run("cat doc.txt"),
         ),
     ),
+    Script(
+        "a-conversation-outlives-expiry",
+        "A session's trace still reads after its old commits expired: only "
+        "what those changed is no longer known.",
+        (
+            Run("echo 'q1,4' > sales.csv", "analyst"),
+            Converse(_SUMMED, "analyst"),
+            Run("echo 'q2,6' >> sales.csv", "analyst"),
+            Converse(_BY_REGION, "analyst"),
+            Run("echo 'q3,7' >> sales.csv", "analyst"),
+            Run("echo 'q4,9' >> sales.csv", "analyst"),
+            Expire(),
+            Run("ws-git log analyst --all"),
+            Run("ws-git worktree add --trace an analyst"),
+            Run("cat an/.trace/index.md"),
+            Run("cat an/.trace/runs/002-77b0e2d1/changed.md"),
+            Run("cat an/.trace/runs/002-77b0e2d1/run.md"),
+        ),
+    ),
     # -- worktrees -----------------------------------------------------------
     Script(
         "worktrees",
