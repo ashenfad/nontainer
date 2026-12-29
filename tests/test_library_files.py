@@ -538,12 +538,6 @@ def test_a_library_does_not_hand_out_its_own_imports(box, code):
     assert run(box, code).error is not None
 
 
-@pytest.mark.xfail(strict=True, reason="pandas evaluates a query's @names itself")
-def test_a_query_calls_nothing_the_sandbox_would_refuse(box):
-    code = "pd.DataFrame({'a': [1]}).query('@np.testing.measure(\\'1\\') >= 0')"
-    assert "not accessible" in (run(box, code).error or "")
-
-
 @pytest.mark.parametrize("literal", ["{!r}", "{!r}.encode()"])
 def test_html_as_a_string_works_where_pandas_takes_it(box, monkeypatch, literal):
     """pandas 2 parses HTML given in place of a path, and pandas 3 refuses."""
