@@ -559,6 +559,12 @@ class WorkspaceIndex:
         File conflicts land as conflict markers IN the merge commit and
         are reported in the outcome rather than blocking it — resolve
         them with ordinary edits and commit. Requires ``caps.merge``.
+
+        A source whose last commit this session's history already holds
+        lands nothing: the outcome is ``merged`` with no paths, and its
+        ``commit`` is the head there was. That includes work merged and
+        then undone by a checkout, which appends and so leaves the merge
+        in the history.
         """
         return self._ws._merge(source)
 

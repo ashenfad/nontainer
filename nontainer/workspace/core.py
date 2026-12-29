@@ -2413,10 +2413,12 @@ class Workspace:
                     "ws.discard() them, then merge"
                 )
             at = None
+            before: str | None = None
             parents: list[str] = []
             if self._provider.caps.index:
                 from ..agentgit import AgentGit
 
+                before = self._provider.head
                 git = AgentGit(self)
                 self._require_agent_clean(git)
                 self._require_unmerged(git, "merge")
@@ -2441,7 +2443,10 @@ class Workspace:
                 if self._store is None:
                     raise
                 raise e.for_store(self._store) from None
-            if outcome.merged and self._provider.caps.index:
+            # A source already merged lands nothing, so there is no commit
+            # to record: the head it answers with is the framework's.
+            landed = outcome.merged and outcome.commit != before
+            if landed and before is not None:
                 from ..agentgit import AgentGit
 
                 AgentGit(self).record_merge(source, outcome.commit, outcome.conflicts)

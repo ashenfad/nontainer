@@ -98,8 +98,8 @@
       "kind": "run",
       "session": "main",
       "stderr": "",
-      "stdout": "# what worker changed since <c3>, where the two last met: what `ws-git merge worker` brings\n five.txt  | 1 +\n four.txt  | 1 +\n six.txt   | 1 +\n three.txt | 1 +\n 4 files changed, 4 insertions(+), 0 deletions(-)\n"
+      "stdout": "# merged before, then undone here: four.txt, three.txt (`ws-git checkout worker -- <paths>` takes its copies)\n# what worker changed since <c6>, where the two last met: what `ws-git merge worker` brings\n five.txt | 1 +\n six.txt  | 1 +\n 2 files changed, 2 insertions(+), 0 deletions(-)\n"
     }
   ],
-  "summary": "After a checkout of an earlier merge, two sessions' last ws-git commits meet at an older commit than their branches do. diff measures from it, so it stays whole."
+  "summary": "After a checkout of an earlier merge, two sessions' last ws-git commits meet at an older commit than their branches do. diff reads it to name the work in between, so it stays whole."
 }

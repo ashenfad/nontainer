@@ -103,7 +103,7 @@
       "kind": "run",
       "session": "main",
       "stderr": "",
-      "stdout": "[main <c6>] merge worker (0 files)\n"
+      "stdout": "Already up to date.\n"
     },
     {
       "command": "ws-git merge",

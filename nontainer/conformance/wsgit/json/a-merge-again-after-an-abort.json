@@ -1,0 +1,118 @@
+{
+  "name": "a-merge-again-after-an-abort",
+  "steps": [
+    {
+      "command": "cat > doc.txt <<'EOF'\na\nb\nc\nEOF",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "command": "ws-git commit -m base",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": "[main <c1>] base (1 file)\n"
+    },
+    {
+      "command": "ws-git branch worker",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "command": "cat > doc.txt <<'EOF'\na\nWORKER\nc\nEOF",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "worker",
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "command": "ws-git commit -m 'worker edit'",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "worker",
+      "stderr": "",
+      "stdout": "[worker <c2>] worker edit (1 file)\n"
+    },
+    {
+      "command": "cat > doc.txt <<'EOF'\na\nMAIN\nc\nEOF",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "command": "ws-git commit -m 'main edit'",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": "[main <c3>] main edit (1 file)\n"
+    },
+    {
+      "command": "ws-git merge worker",
+      "exit_code": 1,
+      "kind": "run",
+      "session": "main",
+      "stderr": "ws-git: Merge landed with conflict markers in 1 file(s): fix them and commit (ws-git status shows them as UU).",
+      "stdout": "CONFLICT (content): Merge conflict in doc.txt\n[main <c4>] merge worker (1 file)\n"
+    },
+    {
+      "command": "ws-git merge --abort",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": "[main] aborted merge of worker, restored to <c3>\n"
+    },
+    {
+      "command": "ws-git diff worker --stat",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": "# merged before, then undone here: doc.txt (`ws-git checkout worker -- <paths>` takes its copies)\n"
+    },
+    {
+      "command": "ws-git merge worker",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": "Already up to date.\n# merged before, then undone here: doc.txt (`ws-git checkout worker -- <paths>` takes its copies)\n"
+    },
+    {
+      "command": "ws-git log --oneline",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": "<c3> main edit\n<c1> base\n"
+    },
+    {
+      "command": "ws-git checkout worker -- doc.txt",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": "Updated 1 path from worker\n"
+    },
+    {
+      "command": "cat doc.txt",
+      "exit_code": 0,
+      "kind": "run",
+      "session": "main",
+      "stderr": "",
+      "stdout": "a\nWORKER\nc\n"
+    }
+  ],
+  "summary": "The aborted merge stays in the history, so merging again lands nothing and says which files it left out."
+}

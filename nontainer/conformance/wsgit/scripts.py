@@ -557,6 +557,50 @@ SCRIPTS: tuple[Script, ...] = (
         ),
     ),
     Script(
+        "a-merge-after-going-back",
+        "A checkout past a merge does not make the store forget it: diff and "
+        "merge both leave out the work merged before, and both name it.",
+        (
+            Run("echo base > a.txt; ws-git commit -m base"),
+            Run("ws-git branch worker"),
+            Run("echo 1 > one.txt; ws-git commit -m one", "worker"),
+            Run("echo 2 > two.txt; ws-git commit -m two", "worker"),
+            Run("ws-git merge worker"),
+            Run("echo 3 > three.txt; ws-git commit -m three", "worker"),
+            Run("echo 4 > four.txt; ws-git commit -m four", "worker"),
+            Run("ws-git merge worker"),
+            Run("echo 5 > five.txt; ws-git commit -m five", "worker"),
+            Run("echo 6 > six.txt; ws-git commit -m six", "worker"),
+            Run("ws-git checkout <c4>"),
+            Run("ws-git diff worker --stat"),
+            Run("ws-git diff worker --stat -- three.txt"),
+            Run("echo mine > mine.txt; ws-git commit -m mine"),
+            Run("ws-git diff worker --stat"),
+            Run("ws-git merge worker"),
+            Run("ls"),
+            Run("ws-git checkout worker -- three.txt four.txt"),
+            Run("ws-git commit -m 'the rest'"),
+            Run("ws-git diff worker --stat"),
+            Run("ws-git merge worker"),
+            Run("ws-git log --oneline"),
+        ),
+    ),
+    Script(
+        "a-merge-again-after-an-abort",
+        "The aborted merge stays in the history, so merging again lands "
+        "nothing and says which files it left out.",
+        (
+            *_conflict(),
+            Run("ws-git merge worker"),
+            Run("ws-git merge --abort"),
+            Run("ws-git diff worker --stat"),
+            Run("ws-git merge worker"),
+            Run("ws-git log --oneline"),
+            Run("ws-git checkout worker -- doc.txt"),
+            Run("cat doc.txt"),
+        ),
+    ),
+    Script(
         "merges-take-only-committed-work",
         "A merge is refused over the agent's uncommitted work and over a "
         "source with work past its last commit, in the agent's terms.",
@@ -697,6 +741,25 @@ SCRIPTS: tuple[Script, ...] = (
             Run("ws-git stash"),
         ),
     ),
+    Script(
+        "a-stash-popped-again-after-an-abort-is-kept",
+        "The pop was aborted, so popping again lands nothing: the stash stays "
+        "rather than being dropped with its work nowhere.",
+        (
+            Run("echo base > a.txt"),
+            Run("ws-git commit -m base"),
+            Run("echo stashed > a.txt"),
+            Run("ws-git stash"),
+            Run("echo committed > a.txt"),
+            Run("ws-git commit -m committed"),
+            Run("ws-git stash pop"),
+            Run("ws-git merge --abort"),
+            Run("ws-git stash pop"),
+            Run("ws-git stash list"),
+            Run("ws-git checkout main.stash-0 -- a.txt"),
+            Run("cat a.txt"),
+        ),
+    ),
     # -- expiry ----------------------------------------------------------------
     Script(
         "an-expired-commit-is-only-a-log-entry",
@@ -829,7 +892,7 @@ SCRIPTS: tuple[Script, ...] = (
         "expiry-spares-where-two-ws-git-heads-meet",
         "After a checkout of an earlier merge, two sessions' last ws-git "
         "commits meet at an older commit than their branches do. diff "
-        "measures from it, so it stays whole.",
+        "reads it to name the work in between, so it stays whole.",
         (
             Run("echo base > a.txt; ws-git commit -m base"),
             Run("ws-git branch worker"),

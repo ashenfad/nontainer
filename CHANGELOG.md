@@ -40,6 +40,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   turn in an idle session, and when to pass `--no-wake`. It used to say that
   an idle session reads a note when its next turn starts, so agents woke
   others for news that needed nothing done (#567).
+- A `ws-git merge` with nothing new to bring prints `Already up to date.`
+  It used to print a merge of 0 files.
+
+### Fixed
+
+- `ws-git diff <session>` lists what `ws-git merge <session>` brings. After a
+  checkout past an earlier merge, the diff also listed that merge's files,
+  which the next merge leaves out. Both now name those files and the checkout
+  that takes them, and so does a merge made again after `merge --abort`.
+- `ws-git stash pop` keeps the stash when the pop brings nothing. Popping again
+  after `merge --abort` dropped the stash without bringing its work back.
+- A merge that brings nothing leaves the session's `ws-git log` as it was. The
+  log came back empty until the next commit.
 
 ## 0.36.0 - 2026-12-26
 
