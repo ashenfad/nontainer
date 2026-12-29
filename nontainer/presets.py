@@ -367,6 +367,22 @@ _PANDAS_EXCLUDE = (
 )
 
 
+_PYARROW_EXCLUDE = (
+    "_*",
+    "*._*",
+    # _arrow_io checks pyarrow.fs.FileSystem.from_uri, a stand-in. This is the
+    # original, which every other filesystem class and object still inherits
+    "FileSystem.from_uri",
+    # clients and servers that open their own connections, in C++. A host that
+    # wants one grants pyarrow.flight itself
+    "pyarrow.flight*",
+    # runs a plan that names files by URI, opened on the host's disk
+    "pyarrow.substrait*",
+    # its ffi object calls any C function
+    "pyarrow.cffi*",
+)
+
+
 def dataframes() -> list[ModuleGrant]:
     """numpy + pandas, recursively, with the agex exclude lists.
 
@@ -403,9 +419,10 @@ def dataframes() -> list[ModuleGrant]:
         import pyarrow
     except ImportError:
         return grants
-    grants.append(ModuleGrant(pyarrow, recursive=True))
+    grants.append(ModuleGrant(pyarrow, recursive=True, exclude=_PYARROW_EXCLUDE))
     # pyarrow opens a path in C++, beneath the VFS: the module routes it
-    # to the workspace (pandas' parquet I/O included) when imported, which
+    # to the workspace (pandas' parquet I/O included), and refuses its
+    # network clients where there is no network, when imported, which
     # this does here and a worker does when it re-imports the grants.
     # Nothing in it is the agent's to reach.
     from . import _arrow_io

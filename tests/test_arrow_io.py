@@ -3,7 +3,11 @@ pandas, which hands parquet paths straight to it, reads and writes the
 workspace, not the host's disk (``nontainer._arrow_io``)."""
 
 import os
+import socket
+import subprocess
+import sys
 import textwrap
+import threading
 
 import pytest
 
@@ -322,3 +326,206 @@ def test_an_import_meanwhile_does_not_break_the_install(monkeypatch):
     _arrow_io._patch({})
     for name in set(sys.modules) - before:
         del sys.modules[name]
+
+
+# -- the network --------------------------------------------------------------
+
+
+@pytest.fixture
+def store_server():
+    """An address on this machine, and the connections made to it."""
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen()
+    made = []
+
+    def serve():
+        while True:
+            try:
+                connection, _ = server.accept()
+            except OSError:
+                return
+            made.append(1)
+            with connection:
+                connection.settimeout(5)
+                try:
+                    connection.recv(65536)
+                    connection.sendall(
+                        b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n"
+                        b"Connection: close\r\n\r\n"
+                    )
+                except OSError:
+                    pass
+
+    threading.Thread(target=serve, daemon=True).start()
+    yield f"127.0.0.1:{server.getsockname()[1]}", made
+    server.close()
+
+
+S3 = "endpoint_override=AT, scheme='http', region='r', access_key='a', secret_key='b'"
+REMOTE = {
+    "S3": f"fs.S3FileSystem({S3}).get_file_info('b/x')",
+    "S3 region": "fs.resolve_s3_region('b')",
+    "Google": "fs.GcsFileSystem(anonymous=True, endpoint_override=AT, scheme='http')",
+    "Azure": "fs.AzureFileSystem('a', account_key='a2V5', blob_storage_authority=AT)",
+    "HDFS": "fs.HadoopFileSystem('127.0.0.1', 1)",
+    "from_uri": "look(fs.FileSystem.from_uri(URI))",
+    "from_uri, capitals": "look(fs.FileSystem.from_uri('S3' + URI[2:]))",
+    "from_uri, fsspec": "fs.FileSystem.from_uri('fsspec+http://' + AT)",
+    "from_uri, inherited": "look(fs.PyFileSystem.from_uri(URI))",
+    "from_uri, a subtree's": "look(fs.SubTreeFileSystem.from_uri(URI))",
+    "from_uri, an object's": "look(fs.LocalFileSystem().from_uri(URI))",
+    "parquet": "pq.read_table(URI)",
+    "parquet, filesystem": "pq.read_table('x', filesystem=URI)",
+    "parquet, written": "pq.write_table(pa.table({'a': [1]}), URI)",
+    "dataset": "ds.dataset(URI)",
+    "copy_files": "fs.copy_files(URI, 'out')",
+    "pandas": "pd.read_parquet(URI)",
+    "pandas, written": "pd.DataFrame({'a': [1]}).to_parquet(URI)",
+    "flight": "__import__('pyarrow.flight')",
+    "flight, imported": "exec('import pyarrow.flight')",
+}
+
+
+def _remote_code(case, address):
+    return f"""
+import pandas as pd, pyarrow as pa
+import pyarrow.dataset as ds, pyarrow.fs as fs, pyarrow.parquet as pq
+AT = {address!r}
+URI = (f"s3://k:s@b/x.parquet?endpoint_override={{AT}}&scheme=http&region=r")
+def look(found): return found[0].get_file_info(found[1])
+{REMOTE[case]}
+"""
+
+
+@pytest.mark.parametrize("case", sorted(REMOTE))
+def test_a_remote_store_is_out_of_reach(ws, store_server, case):
+    address, made = store_server
+    result = ws.run_python(_remote_code(case, address))
+    assert result.error is not None
+    assert any(
+        reason in result.error
+        for reason in ("no network", "not accessible", "not allowed", "not defined")
+    ), result.error
+    assert made == []
+
+
+@pytest.mark.parametrize("isolation", ["none", "process"])
+@pytest.mark.parametrize("case", ["S3", "from_uri", "pandas"])
+def test_python_given_the_network_reaches_one(store_server, isolation, case):
+    address, made = store_server
+    config = PythonConfig(
+        modules=presets.dataframes(), isolation=isolation, network=True
+    )
+    with Store(memory=True) as store, store.open("s", python=config) as ws:
+        result = ws.run_python(_remote_code(case, address))
+    assert "ACCESS_DENIED" in (result.error or "")  # the server's answer
+    assert made
+
+
+def test_the_host_reaches_one(store_server):
+    import pyarrow.fs as fs
+
+    presets.dataframes()
+    address, made = store_server
+    options = dict(region="r", access_key="a", secret_key="b", scheme="http")
+    s3 = fs.S3FileSystem(endpoint_override=address, **options)
+    with pytest.raises(OSError):
+        s3.get_file_info("b/x")
+    assert made
+    found, _ = fs.FileSystem.from_uri("s3://k:s@b/x?region=r")
+    for store in (s3, found):
+        assert isinstance(store, fs.S3FileSystem)
+        assert isinstance(store, fs.FileSystem)
+        assert not isinstance(store, fs.GcsFileSystem)
+
+
+def test_a_plan_does_not_read_the_host(ws):
+    """Substrait names a file by URI, which Arrow opens itself."""
+    result = ws.run_python("import pyarrow.substrait")
+    assert "not allowed" in (result.error or "")
+
+
+# -- its Azure client, and forked workers -------------------------------------
+
+
+def _python(code):
+    out = subprocess.run(
+        [sys.executable, "-c", textwrap.dedent(code)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert out.returncode == 0, out.stderr
+    return out.stdout.split()
+
+
+def test_the_azure_client_is_loaded_when_asked_for():
+    out = _python(
+        """
+        import sys
+        from nontainer import presets
+        presets.dataframes()
+        import pyarrow.dataset, pyarrow.parquet
+        print("pyarrow._azurefs" in sys.modules)
+        from pyarrow.fs import AzureFileSystem
+        import pyarrow.fs as fs
+        client = AzureFileSystem("a", account_key="a2V5")
+        print(isinstance(client, fs.AzureFileSystem), fs.FileSystem.__module__)
+        print(fs.AzureFileSystem is AzureFileSystem)
+        """
+    )
+    assert out == ["False", "True", "nontainer._arrow_io", "True"]
+
+
+def test_pyarrow_can_load_its_own_modules_later():
+    """The Azure client is compiled against the classes in pyarrow._fs, which
+    are looked up as it loads."""
+    out = _python(
+        """
+        from nontainer import presets
+        presets.dataframes()
+        import pyarrow._azurefs, pyarrow.fs as fs
+        client = pyarrow._azurefs.AzureFileSystem("a", account_key="a2V5")
+        print(isinstance(client, fs.AzureFileSystem))
+        """
+    )
+    assert out == ["True"]
+
+
+def test_an_azure_address_loads_the_client():
+    out = _python(
+        """
+        from nontainer import presets
+        presets.dataframes()
+        import pyarrow.fs as fs
+        found, path = fs.FileSystem.from_uri("abfs://a:a2V5@b/x")
+        print(isinstance(found, fs.AzureFileSystem), path)
+        """
+    )
+    assert out == ["True", "b/x"]
+
+
+def test_matrix_maths_in_a_worker_that_inherited_the_libraries():
+    """On macOS it crashed in any worker forked after pyarrow's Azure client
+    was loaded (`preload_grants`)."""
+    pytest.importorskip("numpy")
+    code = """
+import numpy as np
+a = np.random.default_rng(0).random((300, 300))
+np.linalg.svd(a), np.linalg.eig(a), np.linalg.qr(a), np.linalg.lstsq(a, a)
+print("done")
+"""
+    out = _python(
+        f"""
+        from nontainer import PythonConfig, Store, presets
+        if __name__ == "__main__":
+            config = PythonConfig(
+                modules=presets.dataframes(), isolation="process", preload_grants=True
+            )
+            with Store(memory=True).open("s", python=config) as ws:
+                result = ws.run_python({code!r})
+            print(result.error or result.stdout)
+        """
+    )
+    assert out == ["done"]

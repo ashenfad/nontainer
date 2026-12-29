@@ -435,6 +435,16 @@ def test_what_would_leave_the_sandbox_is_refused(box, case):
     assert "FileNotFoundError" not in result.error, result.error
 
 
+@pytest.mark.parametrize("options", ["", ", memory_map=True", ", nrows=5"])
+def test_a_large_csv(box, options):
+    """pandas maps a file of a few megabytes, or any file when asked to."""
+    if not box.files.fs.exists("/workspace/in/large.csv"):
+        box.files.write("in/large.csv", b"a,b\n" + b"1,2\n" * 2_000_000)
+    result = run(box, f"d = pd.read_csv('in/large.csv'{options})\nprint(d.b.sum())")
+    assert result.error is None, result.error
+    assert result.stdout.strip() == ("10" if "nrows" in options else "4000000")
+
+
 def test_numpy_native_files(box):
     """fromfile and tofile read and write a file descriptor in C. The
     workspace's files have none, so neither works on a path there, and
@@ -450,7 +460,6 @@ def test_numpy_native_files(box):
         for mode in ("r", "w+"):
             code = f"np.lib.format.open_memmap({path!r}, {mode!r}, shape=(1,))"
             assert run(box, code).error is not None, code
-    assert run(box, "pd.read_csv('in/t.csv', memory_map=True)").error is not None
     assert snapshot(box.host) == before
 
 
