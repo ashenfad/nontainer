@@ -1677,12 +1677,17 @@ class LocalExecutor:
 
         # Filter the outgoing namespace: sandtrap already excludes
         # injected names; defensively drop modules and _-prefixed too.
+        # An input `ui` is what the code adds its artifacts to, so it is
+        # an output as well.
+        given = set(namespace)
+        if "ui" in (inputs or {}):
+            given -= {"ui"} - {*_host_module_names(ctx.python_config)}
         out_ns = {
             k: v
             for k, v in exec_result.namespace.items()
             if not k.startswith("_")
             and not isinstance(v, ModuleType)
-            and k not in namespace
+            and k not in given
         }
 
         if whole_output:

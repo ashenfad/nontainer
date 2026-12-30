@@ -932,8 +932,9 @@ def toolkit_instructions(ws: Workspace, *, split: bool, turn_commits: bool) -> s
 
 PYTHON_UI_NOTE = """
 
-Rich reply artifacts: assign `ui = {"name": value}` at top level, with
-the OBJECT as the value — a plotly figure, a pandas DataFrame, a
+Rich reply artifacts: set `ui["name"] = value` (ui is a dict, empty at
+the start of each call) or assign `ui = {"name": value}`, with the
+OBJECT as the value — a plotly figure, a pandas DataFrame, a
 matplotlib figure, an image, or a list of card rows. That is the whole
 set. Anything else — a dict, a list of other things, a number, a
 string — is data, not an artifact: nothing renders it, so print it or

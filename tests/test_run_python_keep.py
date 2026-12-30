@@ -180,3 +180,44 @@ def test_a_refused_harvest_still_returns_only_what_was_kept(ws, monkeypatch, kee
     result = ws.run_python("ui = {'note': 'x'}\nn = 1\n", keep=keep)
     assert "harvest refused" in result.error
     assert result.namespace == {k: v for k, v in {"n": 1}.items() if k in keep}
+
+
+# -- the ui dict a run starts with
+
+
+CARD = "[{'label': 'A', 'value': 1}]"
+
+
+@pytest.mark.parametrize("keep", [None, ("ui",)])
+def test_a_run_starts_with_an_empty_ui(ws, keep):
+    result = ws.run_python(f"def show():\n    ui['k'] = {CARD}\nshow()", keep=keep)
+    assert result.error is None, result.error
+    assert result.namespace["ui"] == {"k": [{"label": "A", "value": 1}]}
+    # each run has its own
+    assert ws.run_python("print(len(ui))", keep=keep).stdout == "0\n"
+
+
+@pytest.mark.parametrize("keep", [None, ("ui",)])
+def test_a_ui_left_empty_is_not_in_the_result(ws, keep):
+    result = ws.run_python("a = 1", keep=keep)
+    assert result.namespace == ({"a": 1} if keep is None else {})
+
+
+def test_ui_is_what_the_caller_gave_when_it_gave_one(ws, tmp_path):
+    result = ws.run_python("print(ui)", inputs={"ui": {}})
+    assert (result.stdout, result.namespace) == ("{}\n", {"ui": {}})
+    config = PythonConfig(host_objects={"ui": "theirs"})
+    with Workspace(PlainProvider(tmp_path / "b", session="b"), python=config) as other:
+        assert other.run_python("print(ui)").stdout == "theirs\n"
+
+
+def test_the_tool_saves_what_is_added_to_ui(ws):
+    pytest.importorskip("pandas")
+    text = (
+        Toolset(ws)
+        .run_python("import pandas as pd\nui['t'] = pd.DataFrame({'n': [1]})")
+        .text
+    )
+    if "not allowed" in text or "No module" in text:
+        pytest.skip("this workspace grants no pandas")
+    assert "[ui artifacts: t -> " in text

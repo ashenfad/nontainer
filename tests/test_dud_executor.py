@@ -2178,3 +2178,10 @@ def test_guest_writes_have_frozen_descriptions_without_booting_a_guest():
                 "from-py": FileDescription(6, sha256(b"python").hexdigest()),
             }
             assert frozen.runtime.executor._session is None
+
+
+def test_what_is_added_to_the_starting_ui_comes_back(ws):
+    result = ws.run_python("ui['card'] = [{'label': 'n', 'value': 1}]\na = 1")
+    assert result.error is None, result.error
+    assert result.namespace["ui"] == {"card": [{"label": "n", "value": 1}]}
+    assert ws.run_python("a = 1").namespace == {"a": 1}

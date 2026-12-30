@@ -1332,7 +1332,8 @@ class Executor(Protocol):
         """One scripted python execution against workspace state.
 
         ``inputs`` are picklable per-call data bound as top-level
-        names; ``PythonConfig.host_objects`` and ``cache`` are injected
+        names, and are not in the result, but for ``ui``, which the code
+        adds to; ``PythonConfig.host_objects`` and ``cache`` are injected
         per the frozen config; ``stdin``/``argv`` feed the synthetic
         ``sys``; ``echo`` overrides expression echo for this call.
         Agent-code failure is a result (``PythonResult.error``), never

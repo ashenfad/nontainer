@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Changed
+
+- **`run_python` starts with an empty `ui` dict,** so `ui["sales"] = fig` works, as
+  it does in agex-ts. It used to fail with `name 'ui' is not defined`. Assigning
+  `ui = {...}` works as before. A `ui` left empty isn't in `result.namespace`, and an
+  input, host object or class of that name takes its place.
+
 ## 0.39.0 - 2026-12-29
 
 ### Added
