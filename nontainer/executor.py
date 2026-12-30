@@ -1408,7 +1408,8 @@ class LocalExecutor:
         """The most characters of stdout, and of stderr, an execution
         captures: longer output comes back cut and marked. A script's may
         go to a pipe, so the session's own executions keep all a script
-        may print. A view's is only ever read, so a few observations'
+        may print, one that imports ``call`` included. Another view's
+        (a handler's, a test's) is only ever read, so a few observations'
         worth is enough: past one, it is rebuilt or cut anyway."""
         ctx = self._require_ctx()
         policy = ctx.python_config.policy
@@ -1416,7 +1417,7 @@ class LocalExecutor:
             own = policy.max_stdout
             return MAX_SCRIPT_OUTPUT if own is None else min(own, MAX_SCRIPT_OUTPUT)
         shown = 4 * ctx.max_observation
-        return max(shown, MAX_SCRIPT_OUTPUT) if view is None else shown
+        return max(shown, MAX_SCRIPT_OUTPUT) if _authoring(view) else shown
 
     def _build_policy(
         self,

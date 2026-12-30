@@ -509,6 +509,7 @@ class Runtime:
                 argv=argv,
                 echo=echo,
                 keep=names,
+                **({"whole_output": True} if whole_output else {}),
             )
             if prepared is not None:
                 return prepared

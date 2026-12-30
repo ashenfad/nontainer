@@ -188,3 +188,24 @@ print(subprocess.check_output(["echo", os.environ["PROBE_COLOR"]], text=True).st
         ws.runtime.env["PROBE_COLOR"] = "blue"
         again = ws.terminal("python - <<'PY'\n" + code + "PY")
         assert again and again.stdout == "[1, 2]\nblue\n", again
+
+
+@pytest.mark.parametrize("isolation", ["none", "process"])
+def test_a_pipe_or_a_file_gets_everything_it_prints(isolation):
+    cfg = PythonConfig(isolation=isolation, host_objects={"db": Rows(["a"])})
+    with Store(memory=True) as store, store.open("items", python=cfg) as ws:
+        enable_apps(ws, AppsConfig())
+        ws.files.write("app/api/items.py", ITEMS)
+        ws.files.write(
+            "many.py",
+            "from host import call\n"
+            "assert call('items').status == 200\n"
+            "for i in range(50_000): print(i)\n",
+        )
+        for command in (
+            "python many.py | wc -l",
+            "python many.py > out.txt && cat out.txt | wc -l",
+        ):
+            result = ws.terminal(command)
+            assert (result.exit_code, result.stderr) == (0, "")
+            assert result.stdout.strip() == "50000"
