@@ -171,7 +171,8 @@ def run_forked(
     (:meth:`~nontainer.calltable.CallTable.start`): the scratch session
     takes the name it was started with, its runtime is what a kill
     interrupts, and the change lands only if the table says so (a killed
-    call's is dropped, a call found lost keeps its scratch session). The
+    call's is dropped, a call found lost keeps its scratch session, even
+    when its table stopped it for that). The
     caller still records how the call ended.
     """
     why = unforkable(ws)
@@ -383,6 +384,7 @@ def _conclude(
             reason=(
                 "the call outlived its hold on the session: its call table "
                 "marked it lost before it ended"
+                + (", and stopped it" if live is not None and live.killed else "")
             ),
         )
     return _land(ws, scratch, base, head, tool)

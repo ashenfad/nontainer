@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Fixed
+
+- **A forked call found lost keeps its work even if it is still running.** Its own
+  table stopped it as if it had been killed and deleted its scratch session, while the
+  agent's note said the work was there. The result also blamed `ws-ps kill`; now it
+  says the call was marked lost. This took a process paused past its lease
+  (`orphan_after`, 5 minutes by default) with another process on the same store.
+  `LiveCall.lost` tells such a stop from a kill.
+
 ## 0.40.0 - 2026-12-30
 
 ### Changed

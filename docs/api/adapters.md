@@ -220,7 +220,9 @@ ws-ps out ID                 the result read for a call
   session after a restart, say). A forked call
   claims its landing in the same compare-and-swap that checks it still
   holds its lease: one found lost before the claim lands nothing and
-  keeps its scratch session, and a loss found after it says the change
+  keeps its scratch session (a table that finds its own running call
+  lost stops it, and what it did until then is kept the same way), and
+  a loss found after it says the change
   may have landed, and gives way to the owner's own record of the end.
   A kill is too late once the landing is claimed.
   Each change is a compare-and-swap on one key: about 1 ms a call in
@@ -510,6 +512,8 @@ table.start(tool, command, *, fork=None, scope=None, run=None) -> LiveCall
 live.on_kill(hook)                      # the first kill calls hook, at once if it
                                         # came already: stop what an interrupt
                                         # doesn't reach
+live.killed, live.lost                  # whether it was stopped; whether that was
+                                        # because another table marked it lost
 table.inbox -> Inbox | None
 table.lapsed(call, now=None) -> bool    # another table's lease on it went orphan_after
 # rows a runner keeps itself (Sessions, for a delegate's runs):
