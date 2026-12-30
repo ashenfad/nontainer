@@ -3213,7 +3213,7 @@ class Workspace:
             return
         its.files = mine.files.copy() if copy else mine.files
         temp = other._runtime._temp
-        if temp is not None and mine.takes("/tmp/x"):
+        if temp is not None:
             # Its /tmp is its own, over the one these are in.
             for path in sorted(mine.files.names()):
                 if not path.startswith("/tmp/"):
