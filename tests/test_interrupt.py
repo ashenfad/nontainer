@@ -29,6 +29,16 @@ def _interrupted(ws, call):
     return box["result"], found
 
 
+def _wrote(ws, name):
+    """Wait until the running call has written ``name``: an interrupt
+    while its worker is still starting would stop the code before that."""
+    path = f"{ws.root}/{name}"
+    deadline = time.monotonic() + 30
+    while not ws.provider.fs.exists(path):
+        assert time.monotonic() < deadline, "the call never started"
+        time.sleep(0.05)
+
+
 @pytest.fixture(params=["none", "process"])
 def ws(request):
     w = Workspace(
@@ -73,13 +83,7 @@ def test_a_grace_ends_a_call_stuck_in_native_code(ws):
     box = {}
     thread = threading.Thread(target=lambda: box.update(result=ws.run_python(STUCK)))
     thread.start()
-    # An interrupt while the worker is still starting would stop the code
-    # there, so wait for the file it writes just before it gets stuck.
-    path = f"{ws.root}/before.txt"
-    deadline = time.monotonic() + 30
-    while not ws.provider.fs.exists(path):
-        assert time.monotonic() < deadline, "the call never started"
-        time.sleep(0.05)
+    _wrote(ws, "before.txt")
     time.sleep(0.5)
     asked = time.monotonic()
     assert ws.runtime.interrupt(grace=0.3) is True
@@ -96,6 +100,7 @@ def test_a_grace_is_not_spent_on_a_call_that_stops(ws):
     box = {}
     thread = threading.Thread(target=lambda: box.update(result=ws.run_python(LOOP)))
     thread.start()
+    _wrote(ws, "started.txt")
     while thread.is_alive():
         ws.runtime.interrupt(grace=30)
         time.sleep(0.05)
