@@ -8,6 +8,8 @@ from pathlib import Path
 
 _HOST_PREFIX_RE = re.compile(r'(File ")/[^"]*/(?:site-packages|python\d+\.\d+)/')
 _FRAME_RE = re.compile(r'\s+File "([^"]*)"')
+_UNIT_FRAME_RE = re.compile(r'^([ |]+File ")<sandtrap:\d+>(?=")', re.MULTILINE)
+_UNPARSED_FRAME_RE = re.compile(r'^([ |]+File ")<unknown>(?=")', re.MULTILINE)
 
 
 def _render_error(exc: BaseException) -> str:
@@ -25,6 +27,25 @@ def _render_error(exc: BaseException) -> str:
             traceback.format_exception(type(exc), exc, exc.__traceback__)
         ).rstrip()
     return _trim_rendered_traceback(text)
+
+
+def _name_script(text: str, argv0: str) -> str:
+    """``text``, a rendered traceback, naming the script it came from.
+
+    sandtrap compiles every execution under a name of its own
+    (``<sandtrap:4>``), which says nothing to whoever ran
+    ``python stats.py``. The script is named as it was on the command
+    line, and code that has no file as Python names it: ``<string>`` for
+    ``-c``, ``<stdin>`` for a piped program.
+
+    Code that doesn't parse has no frames yet, and its error names
+    ``<unknown>``. Below a frame of the script that is a module the script
+    imported, so it is left alone there."""
+    name = {"-c": "<string>", "-": "<stdin>", "": "<stdin>"}.get(argv0, argv0)
+    frame = _UNPARSED_FRAME_RE
+    if _UNIT_FRAME_RE.search(text):
+        frame = _UNIT_FRAME_RE
+    return frame.sub(lambda m: m.group(1) + name, text)
 
 
 def _machinery_dirs() -> tuple[str, ...]:

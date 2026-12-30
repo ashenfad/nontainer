@@ -33,7 +33,7 @@ from .results import (
     TerminalResult,
     WriteOutcome,
 )
-from .tracebacks import _render_error, _trim_rendered_traceback
+from .tracebacks import _name_script, _render_error, _trim_rendered_traceback
 
 # Annotations in these modules name Workspace and PythonConfig, which
 # they import only for type checking: core imports them, so a runtime
@@ -69,6 +69,7 @@ __all__ = [
     "_Settings",
     "_frozen_fs",
     "_profile_fields",
+    "_name_script",
     "_render_error",
     "_state_identity",
     "_trim_rendered_traceback",

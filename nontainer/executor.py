@@ -94,6 +94,7 @@ from .workspace import (
     PythonResult,
     SetupEvent,
     TerminalResult,
+    _name_script,
     _render_error,
 )
 
@@ -1642,6 +1643,10 @@ class LocalExecutor:
         error = (
             _render_error(exec_result.error) if exec_result.error is not None else None
         )
+        if error is not None and argv and view is None:
+            # argv means a script. A view's program is composed (ws-pytest
+            # reads its frames back), and keeps the name it was given.
+            error = _name_script(error, argv[0])
 
         # Filter the outgoing namespace: sandtrap already excludes
         # injected names; defensively drop modules and _-prefixed too.
