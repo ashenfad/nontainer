@@ -23,6 +23,7 @@ run, and core had to import upward to reach it.
 
 from __future__ import annotations
 
+from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 from .artifacts import (
@@ -36,10 +37,12 @@ from .artifacts import (
 )
 
 if TYPE_CHECKING:
+    from monkeyfs import FileSystem
+
     from .workspace import Workspace
 
 
-def ui_root(ws: Workspace) -> str:
+def ui_root(ws: Workspace | _BareFiles) -> str:
     """Where `ui = {...}` artifacts land: ``<ws.root>/ui``."""
     base = "" if ws.root == "/" else ws.root
     return f"{base}/ui"
@@ -67,7 +70,25 @@ _IMAGE_MAGIC = {
 }
 
 
-def _ui_write(ws: Workspace, path: str, data: str | bytes) -> str:
+class _BareFiles:
+    """The part of a workspace the renderers use, over a filesystem alone:
+    its root, a write that makes the parent folder, and the filesystem to
+    look a named file up in."""
+
+    def __init__(self, fs: Any, root: str) -> None:
+        self.fs = fs
+        self.root = root.rstrip("/") or "/"
+
+    @property
+    def files(self) -> _BareFiles:
+        return self
+
+    def write(self, path: str, data: bytes) -> None:
+        self.fs.makedirs(str(PurePosixPath(path).parent), exist_ok=True)
+        self.fs.write(path, data)
+
+
+def _ui_write(ws: Workspace | _BareFiles, path: str, data: str | bytes) -> str:
     """Write one artifact, refusing it over the cap (text before it is
     encoded: see :func:`capped_bytes`)."""
     ws.files.write(path, capped_bytes(data))
@@ -263,7 +284,10 @@ def _plotly_json(name: str, spec: dict) -> tuple[str, str | None]:
 
 
 def _materialize_one(
-    ws: Workspace, name: str, value: object, notes: list[str] | None = None
+    ws: Workspace | _BareFiles,
+    name: str,
+    value: object,
+    notes: list[str] | None = None,
 ) -> str:
     """One value -> one workspace file. The sniff order is a THEMING
     hierarchy, most-declarative first: spec formats let the shell
@@ -405,7 +429,11 @@ def _materialize_one(
 
 
 def materialize_ui(
-    ws: Workspace, ui: object, *, claims: dict | None = None
+    ws: Workspace | FileSystem,
+    ui: object,
+    *,
+    claims: dict | None = None,
+    root: str | None = None,
 ) -> tuple[list[tuple[str, str]], list[str]]:
     """Turn the agent's ``ui = {name: value}`` namespace binding into
     workspace artifacts under ``/ui/`` (committed writes). Returns
@@ -417,6 +445,12 @@ def materialize_ui(
     and NO artifact: announcing a file nothing renders would tell the
     agent its figure arrived.
 
+    A host with a session's files and no workspace passes the
+    filesystem in place of ``ws``, with ``root``, the absolute path that
+    a workspace's ``root`` would be: the artifacts land under
+    ``<root>/ui``, written straight to the filesystem. Nothing is
+    committed, since only a workspace commits.
+
     ``claims``, when given, is filled with ``{original_key:
     ArtifactPath}`` so a caller can swap the rendered values out of the
     agent's own dict. An out-param rather than a second return value
@@ -426,6 +460,8 @@ def materialize_ui(
     collide on."""
     import re as _re
 
+    if root is not None:
+        ws = _BareFiles(ws, root)
     if not isinstance(ui, dict):
         # Envelope forgiveness: agents predictably assign the card LIST
         # straight to `ui` (observed twice, different models — the items

@@ -22,7 +22,7 @@ to import it from:
 | `nontainer.wsvitest.register_wsvitest(ws)` | installs `ws-vitest`, the browser-side twin |
 | `nontainer.executor.LocalExecutor` | the default executor, in-process ([Executors](api/runtime.md#executors)) |
 | `nontainer.executor_dud.DudExecutor` | the executor over a dud backend — a host process or a real microVM ([Executors](api/runtime.md#executors)) |
-| `nontainer.ui.materialize_ui(ws, ui)` | turns an agent's `ui = {...}` values into workspace artifacts |
+| `nontainer.ui.materialize_ui(ws, ui)` | turns an agent's `ui = {...}` values into workspace artifacts. A host with files and no workspace calls `materialize_ui(fs, ui, root="/workspace")` |
 | `nontainer.executor.flatten_grants(cfg)` | what a `PythonConfig`'s modules flatten to |
 | `nontainer.values` | typed values: a strict check, and an encoding decoded only into the declared type ([Conversation and turns](api/conversation.md#nontainervalues--typed-values-across-a-boundary)) |
 | `nontainer.remote` | typed calls through a `HostObject` stub: the host half, the sandbox half, and the contract read off a host object's annotations ([`PythonConfig`](api/runtime.md#pythonconfig)) |
