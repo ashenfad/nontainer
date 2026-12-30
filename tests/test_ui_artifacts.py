@@ -709,3 +709,43 @@ def test_oversize_plotly_gets_the_customdata_hint(ws):
     assert out == [("map", "/workspace/ui/map.txt")]
     (problem,) = problems
     assert "customdata" in problem and "scattergl" in problem
+
+
+def test_files_alone_are_enough(ws):
+    """A host with a session's files and no workspace gets what a
+    workspace would have written, where it says its root is."""
+    pytest.importorskip("pandas")
+    import pandas as pd
+    from monkeyfs import VirtualFS
+
+    values = {
+        "rows": pd.DataFrame({"a": [1, 2]}),
+        "cards": [{"label": "n", "value": 3}],
+        "saved": "/data/mine.png",
+        "missing": "/data/none.png",
+    }
+    fs = VirtualFS({})
+    fs.makedirs("/data", exist_ok=True)
+    fs.write("/data/mine.png", b"png")
+    claims = {}
+    out, problems = materialize_ui(fs, values, root="/data", claims=claims)
+    assert out == [
+        ("rows", "/data/ui/rows.table.json"),
+        ("cards", "/data/ui/cards.cards.json"),
+        ("saved", "/data/mine.png"),
+    ]
+    assert claims["rows"] == "/data/ui/rows.table.json"
+    assert len(problems) == 1 and "missing" in problems[0]
+
+    materialize_ui(ws, {"rows": values["rows"]})
+    assert fs.read("/data/ui/rows.table.json") == ws.files.read("ui/rows.table.json")
+
+
+@pytest.mark.parametrize("root", ["/", "/data/"])
+def test_the_root_is_read_as_a_folder(root):
+    from monkeyfs import VirtualFS
+
+    out, _ = materialize_ui(
+        VirtualFS({}), {"n": [{"label": "n", "value": 3}]}, root=root
+    )
+    assert out == [("n", f"{root.rstrip('/')}/ui/n.cards.json")]
