@@ -12,13 +12,16 @@ from nontainer.providers import KvgitProvider
 LOOP = "open('started.txt', 'w').write('x')\ni = 0\nwhile True:\n    i += 1\n"
 
 
-def _interrupted(ws, call):
+def _interrupted(ws, call, *, wrote=None):
     """Run ``call`` on a thread and interrupt it until it ends, as a
     host stopping a turn does; its result, and whether an interrupt
-    found it running."""
+    found it running. With ``wrote``, the first interrupt waits until
+    the call has written that file."""
     box = {}
     thread = threading.Thread(target=lambda: box.update(result=call()))
     thread.start()
+    if wrote is not None:
+        _wrote(ws, wrote)
     found = False
     deadline = time.monotonic() + 30
     while thread.is_alive():
@@ -52,7 +55,7 @@ def ws(request):
 
 
 def test_an_interrupted_run_python_ends_and_keeps_its_writes(ws):
-    result, found = _interrupted(ws, lambda: ws.run_python(LOOP))
+    result, found = _interrupted(ws, lambda: ws.run_python(LOOP), wrote="started.txt")
     assert found
     assert "cancelled" in result.error.lower()
     # the call's writes commit with it, as any failed call's do
