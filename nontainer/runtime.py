@@ -107,11 +107,15 @@ class _ShellEnv(MutableMapping[str, str]):
 def _accepts_keep(executor: Any) -> bool:
     """Whether ``executor.exec_python`` takes ``keep``: by name, or
     through ``**kwargs``. One written before ``keep`` existed does not."""
+    return _accepts(executor.exec_python, "keep")
+
+
+def _accepts(fn: Any, name: str) -> bool:
     try:
-        params = inspect.signature(executor.exec_python).parameters
+        params = inspect.signature(fn).parameters
     except (TypeError, ValueError):
         return False
-    return "keep" in params or any(
+    return name in params or any(
         p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
     )
 
@@ -828,7 +832,7 @@ class Runtime:
         reap = getattr(self._executor, "reap_idle", None)
         return int(reap(max_age)) if reap is not None else 0
 
-    def interrupt(self) -> bool:
+    def interrupt(self, *, grace: float | None = None) -> bool:
         """Stop the code running now, and return whether there was any.
 
         For a host whose user has stopped the turn while a tool call
@@ -837,9 +841,17 @@ class Runtime:
         output it had, and the writes it made commit with it as any
         failed call's do. ``LocalExecutor`` cancels the sandbox, which
         stops at the code's next loop iteration or function call, so a
-        single blocking call (a long ``time.sleep``, a slow request)
-        still runs out first; ``DudExecutor`` kills the guest's process
-        group at once.
+        single long call (a matrix decomposition, a slow regex) still
+        runs out first; ``DudExecutor`` kills the guest's process group
+        at once.
+
+        ``grace`` doesn't wait such a call out: under process or kernel
+        isolation, a call still running that many seconds after the
+        interrupt has its worker killed (``0``: at once). Its result is an
+        error too, and the files it had written and closed are kept, but
+        its output is lost with the worker, and the next call starts a
+        fresh one. Interrupting again never puts the kill off. In process
+        there is no worker to kill, and ``grace`` changes nothing.
 
         Safe from any thread, and it does not take the workspace's lock,
         which the running call holds. A call that has not reached its
@@ -865,9 +877,12 @@ class Runtime:
             self._interrupts += 1
             inline = list(self._inline)
         interrupt = getattr(self._executor, "interrupt", None)
-        stopped = bool(interrupt()) if interrupt is not None else False
+        options: dict[str, Any] = {}
+        if grace is not None and _accepts(interrupt, "grace"):
+            options["grace"] = grace
+        stopped = bool(interrupt(**options)) if interrupt is not None else False
         for runtime in inline:
-            stopped = runtime.interrupt() or stopped
+            stopped = runtime.interrupt(grace=grace) or stopped
         return stopped
 
     def _link(self, runtime: "Runtime", *, interrupt: bool = False) -> None:

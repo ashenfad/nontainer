@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+
+- **`ws.runtime.interrupt(grace=0.5)` stops a call stuck in native code,** such as a
+  long matrix calculation. With process or kernel isolation, a call still running
+  that many seconds later has its worker killed, and the next call starts a fresh
+  one. Without `grace` nothing changes.
+- **`materialize_ui(fs, ui, root="/workspace")`** writes an agent's charts and
+  tables for a host that has a session's files but no workspace.
+
+### Changed
+
+- **A script's traceback names the script.** `python stats.py` failed with `File
+  "<sandtrap:4>", line 3`, and now says `File "stats.py", line 3`. As in Python,
+  `-c` code is `<string>` and a piped program is `<stdin>`.
+
 ## 0.37.2 - 2026-12-29
 
 ### Security

@@ -382,7 +382,7 @@ def close(self) -> None
 def reap_idle(self, max_age: float) -> int   # optional
 def warm(self) -> None                        # optional
 def warm_view(self, view: ViewSpec) -> int    # optional
-def interrupt(self) -> bool                   # optional
+def interrupt(self, *, grace=None) -> bool     # optional
 def drain(self, timeout: float) -> DrainResult   # optional
 def exec_python(code, *, inputs=None, stdin=None, argv=None,
                 echo=None, view=None, keep=None) -> PythonResult
@@ -509,7 +509,9 @@ return whether there were any. `Runtime.interrupt` calls it from
 another thread while the call it stops holds the workspace lock, so it
 must not wait on that call. `LocalExecutor` cancels each running
 sandbox at its next checkpoint; `DudExecutor` cancels the guest exec in
-flight. Without it, `Runtime.interrupt` answers False.
+flight. Without it, `Runtime.interrupt` answers False. An executor that
+can kill a call that doesn't stop takes `grace`, the seconds to give it
+first. One that doesn't take it is interrupted without.
 
 **`drain(timeout)`** *(optional)* — close, then wait up to `timeout`
 seconds for confirmation that every process the executor started is

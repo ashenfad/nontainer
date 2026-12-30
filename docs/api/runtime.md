@@ -55,7 +55,8 @@ rt.warm(view: ViewSpec) -> int        # start that view's pooled workers;
                                       # how many it started
 rt.reap_idle(max_age: float) -> int   # close workers idle >= max_age
                                       # seconds; how many it closed
-rt.interrupt() -> bool                # stop the code running now;
+rt.interrupt(*, grace: float | None = None) -> bool
+                                      # stop the code running now;
                                       # whether any was running
 rt.interrupts -> int                  # how many times interrupt() was
                                       # called (a test_app run watches it)
@@ -202,12 +203,21 @@ out. It ends as a timeout ends it, an errored result with the output
 it had, and its writes commit with it as any failed call's do. It
 returns whether anything was running. `LocalExecutor` cancels the
 sandbox, which stops at the code's next loop iteration or function
-call, so one long blocking call (a `time.sleep`, a slow request) still
+call, so one long call (a matrix decomposition, a slow regex) still
 runs out; `DudExecutor` has the guest kill the process at once. It
 doesn't take the workspace's lock, which the running call holds, and is
 safe from any thread. A call that has not reached its sandbox yet is
 not touched, so a host stopping a turn calls it again until the call
 returns.
+
+Pass **`grace`** to not wait such a call out: `rt.interrupt(grace=0.5)`.
+Under process or kernel isolation, a call still running that many
+seconds later has its worker killed. The files it had written and closed
+are kept, but its output is lost with the worker, and the next call
+starts a fresh one. A call that stops in time keeps its output and its
+worker. Interrupting again never puts the kill off. With
+`isolation="none"` there is no worker to kill, and `grace` changes
+nothing.
 
 A call that runs no sandboxed code can't be stopped that way, and
 watches **`rt.interrupts`**, the number of times `interrupt()` has been

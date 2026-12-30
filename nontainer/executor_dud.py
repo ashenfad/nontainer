@@ -1552,9 +1552,10 @@ class DudExecutor:
 
     # -- shell -----------------------------------------------------------
 
-    def interrupt(self) -> bool:
+    def interrupt(self, *, grace: float | None = None) -> bool:
         """Cancel the guest's exec in flight: dud kills its process group
-        and the call returns as at a timeout. Returns whether an exec
+        and the call returns as at a timeout, so ``grace`` has nothing to
+        add. Returns whether an exec
         was in flight. Only an exec: a cancel landing on the requests
         that bind a guest (its ping, the tree's push, the ``cd`` that
         restores its cwd) would undo them, and none is the call being

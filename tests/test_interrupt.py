@@ -59,6 +59,55 @@ def test_an_interrupted_terminal_python_ends(ws):
     assert result.exit_code == 1 and "cancelled" in result.stderr.lower()
 
 
+# Minutes inside one C call, which reaches no checkpoint.
+STUCK = (
+    "import re\nopen('before.txt', 'w').write('x')\n"
+    "print('started')\nre.match('(a+)+$', 'a' * 60 + 'b')\n"
+)
+
+
+@pytest.mark.parametrize("ws", ["process"], indirect=True)
+def test_a_grace_ends_a_call_stuck_in_native_code(ws):
+    """Its worker is killed: what it wrote before is kept, and the next
+    call gets a fresh worker."""
+    box = {}
+    thread = threading.Thread(target=lambda: box.update(result=ws.run_python(STUCK)))
+    thread.start()
+    while not ws.runtime.interrupt(grace=30):  # until the call is running
+        time.sleep(0.05)
+    time.sleep(0.5)
+    asked = time.monotonic()
+    assert ws.runtime.interrupt(grace=0.3) is True
+    thread.join(timeout=20)
+    assert not thread.is_alive()
+    assert time.monotonic() - asked < 10
+    result = box["result"]
+    assert "StCancelled" in result.error and "killed" in result.error
+    assert ws.run_python("x = 1").namespace["x"] == 1
+
+
+def test_a_grace_is_not_spent_on_a_call_that_stops(ws):
+    box = {}
+    thread = threading.Thread(target=lambda: box.update(result=ws.run_python(LOOP)))
+    thread.start()
+    while thread.is_alive():
+        ws.runtime.interrupt(grace=30)
+        time.sleep(0.05)
+    assert "cancelled" in box["result"].error.lower()
+    assert "killed" not in box["result"].error
+    assert ws.files.read("started.txt") == b"x"
+
+
+def test_an_executor_without_grace_is_still_interrupted(ws, monkeypatch):
+    """One written before ``grace`` existed takes no argument."""
+    asked = []
+    monkeypatch.setattr(
+        ws.runtime._executor, "interrupt", lambda: asked.append(1) or True
+    )
+    assert ws.runtime.interrupt(grace=1.0) is True
+    assert asked == [1]
+
+
 def test_nothing_running_is_nothing_to_interrupt(ws):
     assert ws.runtime.interrupt() is False
     ws.runtime.close()
