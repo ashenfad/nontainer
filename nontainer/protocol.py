@@ -1298,7 +1298,8 @@ class Executor(Protocol):
         Another optional member, ``interrupt()``, stops the executions
         running now and returns whether there were any
         (``Runtime.interrupt``); it is called from another thread, and
-        must not wait on the call it stops.
+        must not wait on the call it stops. One that can kill what doesn't
+        stop takes ``grace=``, the seconds to give it first.
 
         Called once, by ``Runtime.__init__``, as its LAST step — so no
         construction failure after this point can orphan whatever it

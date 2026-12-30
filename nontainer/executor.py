@@ -1203,16 +1203,21 @@ class LocalExecutor:
         """
         return self._pool.reap_idle(max_age)
 
-    def interrupt(self) -> bool:
+    def interrupt(self, *, grace: float | None = None) -> bool:
         """Cancel every sandbox executing now: each stops with
-        ``StCancelled`` at its next checkpoint. Returns whether any was
-        executing. See ``Runtime.interrupt``."""
+        ``StCancelled`` at its next checkpoint, or under process or kernel
+        isolation has its worker killed ``grace`` seconds later. Returns
+        whether any was executing. See ``Runtime.interrupt``."""
+        options: dict[str, Any] = {}
+        ctx = self._ctx
+        if grace is not None and ctx and ctx.python_config.isolation != "none":
+            options["grace"] = grace  # in process there is no worker to kill
         # Under the lock: a call leaves `_running` before its sandbox goes
         # back to the pool, so every one cancelled here still belongs to
         # the call it was running, not to one that picked it up since.
         with self._running_lock:
             for sb in self._running.values():
-                sb.cancel()
+                sb.cancel(**options)
             return bool(self._running)
 
     def guest_to_host(self, guest_path: str) -> str | None:
