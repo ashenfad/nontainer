@@ -282,6 +282,16 @@ def test_a_trial_run_gets_a_copy_and_changes_nothing(ws):
         assert sh(author, "cat tmp/a") == "mine\n"
 
 
+def test_a_trial_run_gets_a_scratch_folder_within_tmp(store):
+    from nontainer.workspace import Profile
+    from nontainer.wsenv import EnvironmentRunner
+
+    with store.open("s", scratch=["/tmp/cache/"]) as ws:
+        EnvironmentRunner(lambda ctx: Profile()).register(ws)
+        sh(ws, "mkdir -p /tmp/cache/d && echo mine > /tmp/cache/d/a")
+        assert sh(ws, "ws-env run cat /tmp/cache/d/a") == "mine\n"
+
+
 def test_a_guest_holding_them_is_not_kept_for_another_session(ws):
     """An executor keeps a finished machine under the commit its files
     are, and no commit holds these."""
