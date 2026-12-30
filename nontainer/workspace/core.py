@@ -1077,7 +1077,10 @@ class Workspace:
         def narrowed(result: PythonResult) -> PythonResult:
             # ui is asked for whatever keep says, to be materialized;
             # what the caller gets back is what it named, on every path
-            if "ui" not in given and result.namespace.get("ui") == {}:
+            # by type, since the code may have made ui anything, a
+            # DataFrame included, which has no plain ==
+            ui = result.namespace.get("ui")
+            if "ui" not in given and type(ui) is dict and not ui:
                 result = replace(
                     result,
                     namespace={k: v for k, v in result.namespace.items() if k != "ui"},

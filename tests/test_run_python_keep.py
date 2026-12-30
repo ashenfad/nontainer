@@ -203,6 +203,19 @@ def test_a_ui_left_empty_is_not_in_the_result(ws, keep):
     assert result.namespace == ({"a": 1} if keep is None else {})
 
 
+@pytest.mark.parametrize("keep", [None, ()])
+def test_ui_can_be_made_anything(tmp_path, keep):
+    class Odd:
+        def __eq__(self, other):
+            raise ValueError("ambiguous")
+
+    config = PythonConfig(isolation="none", host_objects={"odd": Odd()})
+    with Workspace(PlainProvider(tmp_path / "o", session="o"), python=config) as ws:
+        result = ws.run_python("ui = odd", keep=keep)
+        assert result.error is None, result.error
+        assert ("ui" in result.namespace) == (keep is None)
+
+
 def test_ui_is_what_the_caller_gave_when_it_gave_one(ws, tmp_path):
     result = ws.run_python("print(ui)", inputs={"ui": {}})
     assert (result.stdout, result.namespace) == ("{}\n", {"ui": {}})
