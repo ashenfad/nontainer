@@ -111,6 +111,7 @@ if TYPE_CHECKING:
     from ..inbox import Inbox
     from ..protocol import Executor
     from ..runtime import Runtime
+    from ..scratch import ScratchState
     from ..store import Store
     from ..traces import TraceCommit
     from ..turns import Turn, Turns
@@ -170,6 +171,13 @@ def _state_identity(provider: Any, ws: Any = None) -> "Callable[[], str | None] 
                 return None
             head = provider.head
             head = head() if callable(head) else head
+            # Nor does one that holds scratch files, which no commit does.
+            scratch = getattr(ws, "_scratch", None)
+            if scratch is not None and any(
+                name.startswith(ws._root.rstrip("/") + "/")
+                for name in scratch.files.names()
+            ):
+                return None
             alias = getattr(ws, "_state_alias", None)
             if alias is not None and alias[1] == head:
                 return alias[0]
@@ -304,6 +312,7 @@ class Workspace:
         executor_factory: "Callable[[], Executor] | None" = None,
         root: str = "/workspace",
         ignore: "Iterable[str] | None" = None,
+        scratch: "Iterable[str] | None" = None,
     ) -> None:
         self._provider = provider
         # Which Store opened this workspace, when one did. Stamped by
@@ -343,6 +352,23 @@ class Workspace:
         from ..ignore import Patterns
 
         self._ignore = Patterns(ignore or ())
+
+        # What is written and never saved, and /tmp, which is always
+        # there. Not in the flat layout, where it would sit among the
+        # agent's own files. Asked of the provider before anything reads
+        # its filesystem.
+        self._scratch_patterns = Patterns(scratch or ())
+        self._scratch: "ScratchState | None" = None
+        keep_scratch = getattr(provider, "keep_scratch", None)
+        if callable(keep_scratch):
+            self._scratch = keep_scratch(
+                patterns=self._scratch_patterns, tmp=self._root != "/"
+            )
+        elif self._scratch_patterns:
+            raise NotSupportedError(
+                f"scratch= needs a provider that can keep files out of the store; "
+                f"{type(provider).__name__} can't"
+            )
 
         # Single-writer enforcement: mutating public methods hold this
         # lock, so concurrent calls from a threading harness serialize
@@ -429,7 +455,11 @@ class Workspace:
         self._view_fs: ViewFS | None = None
         if self._view is not None:
             self._view_fs = ViewFS(
-                provider.fs, self._view, extend=self._record_view, root=self._root
+                provider.fs,
+                self._view,
+                extend=self._record_view,
+                root=self._root,
+                scratch=self._scratch,
             )
             viewed = self._view_fs
         # The attachment layer is always in the chain: the executor is
@@ -534,6 +564,7 @@ class Workspace:
             executor_factory=self._executor_factory,
             root=self._root,
             ignore=self._ignore.source,
+            scratch=self._scratch_patterns.source,
         )
 
         # -- versioned initialization baseline: the root belongs to
@@ -550,6 +581,16 @@ class Workspace:
         if self._root != "/" and fresh:
             self._fs.makedirs(self._root, exist_ok=True)
             initialized = True
+        # A provider without keep_scratch() has /tmp made as the root is. One
+        # that commits nothing may have it made in an older session too.
+        if (
+            self._scratch is None
+            and self._root != "/"
+            and (initialized or not provider.caps.versioned)
+            and not self._frozen
+            and not _quiet_isdir(self._fs, "/tmp")
+        ):
+            self._fs.makedirs("/tmp", exist_ok=True)
 
         # -- between calls the filesystem stands at the root, where every
         # call starts unless it names its own directory (terminal(cwd=)).
@@ -3157,19 +3198,43 @@ class Workspace:
         runtime's authoring output are ignored besides these."""
         return self._ignore.source
 
+    @property
+    def scratch(self) -> tuple[str, ...]:
+        """The patterns of the paths that are written and never saved, as
+        passed (see :mod:`nontainer.scratch`)."""
+        return self._scratch_patterns.source
+
+    def _lend_scratch(self, other: "Workspace", *, copy: bool = False) -> None:
+        """Give ``other``, a session a piece of this one's work runs on,
+        this one's scratch files: the same ones, or ones of its own that
+        start the same."""
+        mine, its = self._scratch, other._scratch
+        if mine is None or its is None or not (mine.patterns and its.patterns):
+            return
+        its.files = mine.files.copy() if copy else mine.files
+        other._scratch_moved()
+
+    def _scratch_moved(self) -> None:
+        """The scratch files changed other than through this workspace:
+        drop what its filesystem remembers, and have a guest's copy of
+        the tree made again."""
+        with self._lock:
+            self._provider.fs.invalidate()
+            self._mark_executor_stale()
+
     def _ignores(self, path: str) -> bool:
         """Whether ``path`` is never work: outside the root, authoring
         output, or matched by the embedder's patterns (see
         :mod:`nontainer.ignore`)."""
         from ..ignore import is_ignored
 
-        return is_ignored(path, self._root, self._ignore)
+        return is_ignored(path, self._root, self._ignore, self._scratch_patterns)
 
     def _drop_ignored(self, paths: Iterable[str]) -> set[str]:
         """``paths`` less those :meth:`_ignores` names, as a set."""
         from ..ignore import drop_ignored
 
-        return drop_ignored(paths, self._root, self._ignore)
+        return drop_ignored(paths, self._root, self._ignore, self._scratch_patterns)
 
     def _without_ignored(self, diff: WorkspaceDiff) -> WorkspaceDiff:
         """``diff`` less what is never work (see :meth:`_ignores`)."""
@@ -3696,6 +3761,7 @@ def workspace(
     executor_factory: "Callable[[], Executor] | None" = None,
     root: str | None = None,
     ignore: "Iterable[str] | None" = None,
+    scratch: "Iterable[str] | None" = None,
     profile: Profile | None = None,
     memory: bool = False,
     schedule_min_interval: int = 60,
@@ -3739,6 +3805,11 @@ def workspace(
     never work, besides everything outside the root (see
     :mod:`nontainer.ignore`). Inherited by forks.
 
+    ``scratch`` names the folders whose files are never saved
+    (``["tmp/"]``): they are held in memory, and gone when the workspace
+    closes (see :mod:`nontainer.scratch`). Inherited by forks, which
+    start with none of the files.
+
     ``profile`` bundles ``python``, ``mounts``, ``commands``,
     ``executor_factory``, ``root`` and ``ignore``, plus environment
     variables, as one value (:class:`Profile`); passing it with any of
@@ -3780,6 +3851,7 @@ def workspace(
             executor_factory=executor_factory,
             root=root,
             ignore=ignore,
+            scratch=scratch,
             profile=profile,
         )
         # The store was built for this one workspace and nothing else
@@ -3810,5 +3882,6 @@ def workspace(
         executor_factory=executor_factory,
         root=root,
         ignore=ignore,
+        scratch=scratch,
         profile=profile,
     )

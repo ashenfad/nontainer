@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Added
+
+- **`scratch=["tmp/"]`** on `Store.open` and `workspace()` names folders whose files
+  are never saved, as in agex-ts. They are held in memory, up to 256 MB together,
+  and gone when the workspace closes, so a fork, a checkout or a merge has none of
+  them. A call that runs on a session of its own shares them. `tmp/` is `/tmp` too.
+  Off by default: a host that closes the session between an agent's calls would
+  lose them partway through its work.
+
+### Changed
+
+- **`/tmp` is always there,** as on any machine, and in no commit for that. It was
+  missing until something was written in it. A session with `root="/"` has none.
+- **The terminal's description tells an agent to use `/tmp`** for what it only needs
+  for now, and to count on it only for the turn.
+
 ### Fixed
 
 - **A forked call found lost keeps its work even if it is still running.** Its own

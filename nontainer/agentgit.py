@@ -715,7 +715,9 @@ class AgentGit:
 
         fs = self._ws._fs
         for path in paths:
-            why = why_ignored(path, self._ws.root, self._ws._ignore)
+            why = why_ignored(
+                path, self._ws.root, self._ws._ignore, self._ws._scratch_patterns
+            )
             if why is not None:
                 raise ValueError(
                     f"cannot stage {path!r}: {why}, so it is never committed or merged"

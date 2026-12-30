@@ -87,12 +87,14 @@ from ..protocol import (
     frozen_where,
     validate_session_id,
 )
+from ..scratch import ScratchFS, ScratchState
 from ..views import VIEW_KEY as _VIEW_KEY
 from ..views import parse_seed
 
 if TYPE_CHECKING:
     from kvgit import RestoreRule
 
+    from ..ignore import Patterns
     from ..workspace.results import FileDescription
 
 #: How many commits ``checkout`` will make to land the target's exact
@@ -357,7 +359,7 @@ def diff_commits(repo: Any, a: str, b: str) -> Any:
         raise commit_expired(a if repo.get_commit(a).expired else b) from None
 
 
-class _FrozenFS(VirtualFS):
+class _FrozenFS(ScratchFS):
     """Describe the bytes before kvgit applies its storage codec."""
 
     def describe_many(self, paths: Iterable[str]) -> dict[str, FileDescription]:
@@ -601,6 +603,9 @@ class KvgitProvider:
             self._state = handle
         else:
             self._state = handle if isinstance(handle, _Overlay) else _Overlay(handle)
+        # The filesystem's own way to the keys: a session's scratch files
+        # stay in here, and commits, diffs and the cache never see them.
+        self._scratch = ScratchState(self._state)
         self._fs: Any | None = None
         self._closed = False
         if self._wt is not None:
@@ -796,9 +801,18 @@ class KvgitProvider:
     @property
     def fs(self) -> Any:
         if self._fs is None:
-            fs_type = _FrozenFS if self.frozen else VirtualFS
-            self._fs = fs_type(self._state)
+            fs_type = _FrozenFS if self.frozen else ScratchFS
+            self._fs = fs_type(self._scratch)
         return self._fs
+
+    def keep_scratch(self, *, patterns: Patterns, tmp: bool) -> ScratchState:
+        """Keep what the filesystem writes at ``patterns`` out of the
+        store, and have ``/tmp`` there without being made when ``tmp``
+        (see :mod:`nontainer.scratch`)."""
+        self._scratch.patterns = patterns
+        self._scratch.tmp = tmp
+        self._invalidate_fs()
+        return self._scratch
 
     @property
     def kv(self) -> MutableMapping[str, Any]:
@@ -1010,6 +1024,7 @@ class KvgitProvider:
         it (checkout/discard). The SAME fs instance must survive —
         Workspace and the sandbox hold references to it.
         """
+        self._scratch.settle()
         if self._fs is not None:
             self._fs.invalidate()
 
@@ -2085,10 +2100,17 @@ class KvgitProvider:
         An allowlist rather than a list of what stays, so a plane added
         later stays put until it is named here. Files are their blobs
         and their metadata rows (a directory, empty or not, is a row);
-        the cache is every key under its prefix.
+        the cache is every key under its prefix. A file for one of this
+        session's scratch folders stays put too; taking one out does not,
+        which is what a call does to a saved one when it writes there.
         """
         changed = self._changed_keys(base, theirs, at_base, at_theirs)
-        return {key for key in changed if state_kind(key) is not None}
+        return {
+            key
+            for key in changed
+            if state_kind(key) is not None
+            and not (self._scratch.holds(key) and key in at_theirs)
+        }
 
     def _land_rules(
         self, changed: "Iterable[str]", at_base: Any, at_theirs: Any

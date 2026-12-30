@@ -371,7 +371,9 @@ status lists it, no commit or merge takes it, no diff shows it. A dud
 guest only ever sees the root's subtree, so local sessions now agree
 with it. Beside that, the app runtime's authoring output and whatever
 the embedder's `ignore=` patterns name (its `.gitignore`) are treated
-the same way; see `nontainer.ignore`.
+the same way; see `nontainer.ignore`. All of these are kept with the
+session. Folders the embedder names with `scratch=` are not: their files
+are held in memory until it closes (`nontainer.scratch`).
 
 **Providers degrade honestly.** kvgit does all of it. An unversioned
 provider refuses fork, merge, diff and take by name rather than

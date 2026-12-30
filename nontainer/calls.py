@@ -339,6 +339,7 @@ def _run_forked(
     scratch = _open_scratch(
         ws, f"{ws.session}@{base}", name=live.fork if live is not None else None
     )
+    before = ws._scratch.files.changes if ws._scratch is not None else 0
     try:
         if live is not None:
             if scratch.session != live.fork:
@@ -350,7 +351,11 @@ def _run_forked(
         ws.runtime._link(scratch.runtime)
         if live is not None:
             live._bind(scratch.runtime)
-        result = call(scratch)
+        try:
+            result = call(scratch)
+        finally:
+            if ws._scratch is not None and ws._scratch.files.changes != before:
+                ws._scratch_moved()
         # Inside the cleanup too: a call table that can't be read for the
         # verdict, or a land that fails outright, must still settle the
         # scratch session and let go of its runtime.
@@ -483,6 +488,8 @@ def _bind_scratch(ws: Workspace, scratch: Workspace, *, schedule: bool) -> None:
         if hasattr(ws, key):
             setattr(scratch, key, getattr(ws, key))
     ws._adopt_commands(scratch)
+    if not schedule:
+        ws._lend_scratch(scratch)
     if schedule:
         from .wscron import register_wscron
         from .wsgit import register_wsgit

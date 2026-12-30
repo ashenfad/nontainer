@@ -21,7 +21,7 @@ Store(
 nontainer.store(...)                      # the same, as sugar
 
 store.open(session, *, create=True, python=, mounts=, commands=, cache=, autocommit=,
-           max_observation=, executor_factory=, root=, ignore=, profile=) -> Workspace
+           max_observation=, executor_factory=, root=, ignore=, scratch=, profile=) -> Workspace
 store.sessions() -> list[str]             # session ids on the store
 store.exists(session) -> bool
 store.fork(src, dst, *, at=None, inherit="full", paths=None, **open_kwargs) -> Workspace
@@ -442,7 +442,7 @@ nothing to sweep.
 **settings)`, `store.resolve(ref, *, root=None, **settings)` and
 `Publication.open(version=None, **settings)` accept `Store.open`'s
 construction keywords — `python`, `mounts`, `commands`, `cache`,
-`max_observation`, `executor_factory`, `root`, `ignore` (a publication
+`max_observation`, `executor_factory`, `root`, `ignore`, `scratch` (a publication
 takes no `root`) — applied to the frozen workspace they return, but not
 `profile`: pass its fields. `autocommit` is not among them: a frozen
 provider commits nothing, so the flag has nothing to switch. Nor are

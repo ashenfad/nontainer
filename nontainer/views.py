@@ -53,6 +53,7 @@ from typing import TYPE_CHECKING, Any
 from .errors import NotSupportedError
 
 if TYPE_CHECKING:
+    from .scratch import ScratchState
     from .workspace.results import FileDescription
 
 #: Reserved store key holding this session's view, when it has one. Not
@@ -218,7 +219,7 @@ class ViewFS:
     empty view can still list its root and write there.
     """
 
-    __slots__ = ("_fs", "_paths", "_extend", "_root")
+    __slots__ = ("_fs", "_paths", "_extend", "_root", "_scratch")
 
     def __init__(
         self,
@@ -227,8 +228,13 @@ class ViewFS:
         *,
         extend: "Any" = None,
         root: str | None = None,
+        scratch: "ScratchState | None" = None,
     ) -> None:
         self._fs = fs
+        # The session's own scratch files, which it is always shown: they
+        # were made while it was open, not given or hidden. Making one
+        # records nothing, since nothing of it is saved.
+        self._scratch = scratch
         self._paths = tuple(sorted(set(paths)))
         self._root = None if root is None else posixpath.normpath(root)
         # Called with the new full view whenever a created path widens
@@ -256,6 +262,8 @@ class ViewFS:
             and (target == self._root or self._root.startswith(target + "/"))
         ):
             return True  # the root, and the way to it
+        if self._scratch is not None and self._scratch.shows(target):
+            return True
         for entry in self._paths:
             if target == entry or target.startswith(entry + "/"):
                 return True  # in the view
@@ -345,6 +353,8 @@ class ViewFS:
             return
         if self._fs.exists(path):
             raise PermissionError(self._hidden(path))
+        if self._scratch is not None and self._scratch.takes(target):
+            return
         self._widen(target)
 
     def sees(self, path: str) -> bool:

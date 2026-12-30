@@ -132,9 +132,15 @@ class EnvironmentRunner:
             )
             with _temp_directory():
                 trial = store.scratch(
-                    target, scratch_name(ws), profile=profile, autocommit=False
+                    target,
+                    scratch_name(ws),
+                    profile=profile,
+                    autocommit=False,
+                    scratch=ws.scratch,
                 )
             stack.callback(store.delete, trial.session)
+            if source is None:
+                ws._lend_scratch(trial, copy=True)
             with linked_runtime(ws, trial):
                 if changes is not None:
                     trial.land(changes.base, changes.theirs)

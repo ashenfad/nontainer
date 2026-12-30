@@ -330,6 +330,7 @@ class Store(_Publishing, _Changes):
         executor_factory: "Callable[[], Executor] | None" = None,
         root: str | None = None,
         ignore: "Iterable[str] | None" = None,
+        scratch: "Iterable[str] | None" = None,
         profile: "Profile | None" = None,
     ) -> "Workspace":
         """Open (or create) a session's :class:`Workspace`.
@@ -361,6 +362,12 @@ class Store(_Publishing, _Changes):
         is never work, besides everything outside the root (see
         :mod:`nontainer.ignore`). Inherited by forks.
 
+        ``scratch`` names the folders whose files are never saved
+        (``["tmp/"]``): they are held in memory, and gone when the
+        workspace closes (see :mod:`nontainer.scratch`). Inherited by
+        forks, which start with none of the files. It is no part of a
+        ``profile``.
+
         A session whose head was written before monkeyfs 0.1.10 is
         refused with :class:`~nontainer.errors.LegacyLayoutError`, which
         names the :meth:`migrate_layout` call that fixes it.
@@ -384,6 +391,7 @@ class Store(_Publishing, _Changes):
                 cache=cache,
                 autocommit=autocommit,
                 max_observation=max_observation,
+                scratch=scratch,
                 **fields,
             )
         except LegacyLayoutError as e:

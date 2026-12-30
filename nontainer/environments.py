@@ -293,6 +293,8 @@ def draft_workspace(
                     f"{session}@{base}", scratch_name(ws), autocommit=False, **settings
                 )
                 cleanup.callback(store.delete, draft.session)
+        # What a test needs may be there, and what it does to it isn't kept.
+        ws._lend_scratch(draft, copy=True)
         with linked_runtime(ws, draft):
             if cwd is not None:
                 # A scratch runtime has a private /tmp and its own working

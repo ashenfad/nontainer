@@ -20,7 +20,9 @@ workspace(
     executor_factory: Callable[[], Executor] | None = None,
     root: str | None = None,               # default "/workspace"
     ignore: Iterable[str] | None = None,   # the embedder's .gitignore
-    profile: Profile | None = None,        # the six above, plus variables, as one value
+    scratch: Iterable[str] | None = None,  # folders whose files are never saved
+    profile: Profile | None = None,        # python, mounts, commands, executor_factory,
+                                           # root and ignore, plus variables, as one value
     memory: bool = False,                  # Store(memory=True); refuses store/provider
 ) -> Workspace
 ```
@@ -75,6 +77,29 @@ instead: `store.publish` records them with the version and
 unless the call passes `ignore=` (`ignore=()` for none). A
 `session@commit` ref records nothing, and opens with what the call
 passes. See `nontainer.ignore`.
+
+**What is never saved.** `/tmp` is always there, but what is written in it
+is saved with the session like any file outside the root. `scratch` names
+folders whose files are not:
+
+```python
+ws = store.open("chat-42", scratch=["tmp/"])
+ws.scratch   # ("tmp/",)
+```
+
+Their files are held in memory, up to 256 MB together, and are gone when
+the workspace closes. No commit holds them, so a fork starts without them
+and a checkout leaves them alone. A call that runs on a session of its own
+shares them, and a scheduled run starts with none. The folder itself is
+saved. The patterns are `ignore`'s, matched against the whole path, so
+`tmp/` is `/tmp` and any folder named `tmp`. What is moved or copied out is
+saved as usual.
+
+Leave it off where the session is closed and opened again while an agent
+works, since each close empties the folders. Agents are told to count on
+`/tmp` only for the turn, whether or not it is set. It needs a provider
+with `keep_scratch`, as kvgit's has; another refuses it with
+`NotSupportedError`. See `nontainer.scratch`.
 
 ## `Workspace`
 

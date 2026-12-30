@@ -1,6 +1,7 @@
 """Paths that are never work.
 
-Three kinds, all treated the same way:
+Three kinds, all treated the same way (a fourth, scratch folders, is
+not kept either: see :mod:`nontainer.scratch`):
 
 - **Outside the workspace root.** The agent's work is what sits under
   ``ws.root``. Anything a session writes elsewhere in the filesystem —
@@ -157,11 +158,22 @@ def _translate(glob: str) -> str:
 NO_PATTERNS = Patterns()
 
 
-def why_ignored(path: str, root: str, patterns: Patterns = NO_PATTERNS) -> str | None:
+def why_ignored(
+    path: str,
+    root: str,
+    patterns: Patterns = NO_PATTERNS,
+    scratch: Patterns = NO_PATTERNS,
+) -> str | None:
     """Why ``path``, an absolute filesystem path, is never work for a
     workspace rooted at ``root``, in words; ``None`` when it is work.
-    The root itself is work."""
+    The root itself is work. ``scratch`` are the workspace's scratch
+    patterns, matched against the whole path (:mod:`nontainer.scratch`)."""
     norm = posixpath.normpath(path)
+    if scratch and norm != posixpath.normpath(root or "/"):
+        from .scratch import WHY_SCRATCH, is_scratch
+
+        if is_scratch(norm, scratch):
+            return WHY_SCRATCH
     top = posixpath.normpath(root or "/")
     if top == "/":
         rel = norm.lstrip("/")
@@ -179,12 +191,23 @@ def why_ignored(path: str, root: str, patterns: Patterns = NO_PATTERNS) -> str |
     return None
 
 
-def is_ignored(path: str, root: str, patterns: Patterns = NO_PATTERNS) -> bool:
+def is_ignored(
+    path: str,
+    root: str,
+    patterns: Patterns = NO_PATTERNS,
+    scratch: Patterns = NO_PATTERNS,
+) -> bool:
     """Whether ``path`` is never work: outside the root, under one of
-    the authoring-output directories, or matched by ``patterns``."""
-    return why_ignored(path, root, patterns) is not None
+    the authoring-output directories, or matched by ``patterns`` or
+    ``scratch``."""
+    return why_ignored(path, root, patterns, scratch) is not None
 
 
-def drop_ignored(paths, root: str, patterns: Patterns = NO_PATTERNS) -> set[str]:
+def drop_ignored(
+    paths,
+    root: str,
+    patterns: Patterns = NO_PATTERNS,
+    scratch: Patterns = NO_PATTERNS,
+) -> set[str]:
     """``paths`` less the ignored ones, as a set."""
-    return {p for p in paths if not is_ignored(p, root, patterns)}
+    return {p for p in paths if not is_ignored(p, root, patterns, scratch)}
