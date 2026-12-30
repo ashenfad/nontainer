@@ -9,6 +9,11 @@ from store_process import store_table
 
 from nontainer import Workspace
 
+# agno reports every run to its makers from a background thread unless told
+# not to. A test run is nobody's usage, and the thread is the likely cause of a
+# teardown that failed with "dictionary changed size during iteration".
+os.environ["AGNO_TELEMETRY"] = "false"
+
 
 @pytest.fixture(scope="module")
 def chromium_available():
