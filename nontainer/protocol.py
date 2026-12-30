@@ -456,7 +456,7 @@ class WorkspaceProvider(Protocol):
     provider without that capability raises ``NotSupportedError`` there
     rather than leaving the attribute off.
 
-    Two optional methods are probed separately so existing providers keep
+    Three optional methods are probed separately so existing providers keep
     their ordinary commit signature and remain runtime-compatible.
 
     * ``commit_if_head(expected, info=None) -> str`` requires versioning
@@ -466,6 +466,10 @@ class WorkspaceProvider(Protocol):
     * ``refresh()`` re-reads the live head in place, preserving the fs and
       kv objects and invalidating caches. This low-level operation may
       discard staging. Workspace.refresh refuses a dirty handle first.
+    * ``keep_scratch(patterns=, tmp=) -> ScratchState`` keeps what ``fs`` writes at
+      the patterns in memory, out of every commit, and shows ``/tmp`` without
+      its being made (:mod:`nontainer.scratch`). Without it a workspace
+      refuses ``scratch=``, and makes ``/tmp`` as it makes its root.
     """
 
     # -- identity ------------------------------------------------------

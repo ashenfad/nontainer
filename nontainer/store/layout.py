@@ -155,6 +155,7 @@ _FROZEN_SETTINGS = (
     "executor_factory",
     "root",
     "ignore",
+    "scratch",
 )
 
 

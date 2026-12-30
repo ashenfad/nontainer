@@ -183,7 +183,8 @@ Every one of those is called without a guard, so a provider that omits
 one is not a provider a workspace can drive; a provider without the
 capability a member needs raises `NotSupportedError` there rather than
 leaving the attribute off. Two optional hooks support hosts coordinating
-independent workspace handles. Existing providers can keep their
+independent workspace handles, and a third keeps temporary files out of
+the store. Existing providers can keep their
 ordinary `commit(info)` signature. A missing hook raises `NotSupportedError`
 on the corresponding [workspace operation](api/versioning.md).
 
@@ -199,6 +200,11 @@ on the corresponding [workspace operation](api/versioning.md).
   may drop pending writes. Delegation already uses it for recovery.
   `Workspace.refresh()` checks that the handle is clean under the workspace
   lock before invoking it and invalidates the executor when the head moves.
+- `keep_scratch(patterns=, tmp=)` keeps what `fs` writes at the patterns
+  in memory, and shows `/tmp` without its being made when `tmp`. Put a
+  `nontainer.scratch.ScratchState` between the filesystem and the store's
+  keys and return it, as `KvgitProvider` does. Without the hook, `scratch=`
+  is refused and `/tmp` is made as the workspace root is.
 
 Three surfaces carry the state:
 

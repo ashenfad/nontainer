@@ -589,7 +589,8 @@ class Profile:
     back, ``mounts`` are normalized (points validated, sources resolved)
     and ``commands`` and ``variables`` are the session's as they stand.
 
-    Not part of it: ``cache``, ``autocommit`` and ``max_observation``.
+    Not part of it: ``cache``, ``autocommit``, ``max_observation`` and
+    ``scratch``.
     They say how a session behaves, not what its world holds.
 
     ``mounts``, ``commands`` and ``variables`` are copied into
@@ -802,6 +803,7 @@ class _Settings:
     executor_factory: "Callable[[], Executor] | None"
     root: str
     ignore: tuple[str, ...]
+    scratch: tuple[str, ...]
 
     def as_kwargs(self) -> dict[str, Any]:
         """Shallow field mapping for ``Workspace(**...)``. Deliberately

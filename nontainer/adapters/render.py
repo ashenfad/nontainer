@@ -170,6 +170,16 @@ Batch code into one run_python call per model reply. Wait for results
 before making dependent calls."""
 
 
+# What a session promises of /tmp is this much whoever runs it: where it
+# is a scratch folder (nontainer.scratch) its files go when the session
+# closes, which some hosts do between turns.
+_TMP_NOTE = """
+
+Put what you only need for now in /tmp, which is always there. Count on it
+only for this turn: check first, and keep what you'll want again under
+__WS_ROOT__."""
+
+
 def terminal_description(
     ws: Workspace,
     *,
@@ -186,7 +196,10 @@ def terminal_description(
     from ..wsenv import python_environment_note
     from ..wsgit import register_wsgit
 
-    desc = _TERMINAL_CORE.replace("__WS_ROOT__", ws.root)
+    desc = _TERMINAL_CORE
+    if ws.root != "/":
+        desc += _TMP_NOTE
+    desc = desc.replace("__WS_ROOT__", ws.root)
     if ws.runtime.framework_commands.get("ws-git") is register_wsgit:
         desc += (
             "\nList a session's files recursively with `ws-git ls -r SESSION`. "
