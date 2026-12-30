@@ -249,10 +249,13 @@ class Runtime:
         Workspace._refuse_object_mounts({**ws._settings.mounts, **extra}, executor)
         self._executor = executor
         fs = _frozen_fs(self._fs, ws._frozen_at) if ws.frozen else self._fs
+        self._temp: Any = None
+        """The private ``/tmp`` a run on a copy of a session has."""
         if _scratch_temp.get():
             from monkeyfs import MountFS, VirtualFS
 
-            temp = {"/tmp": VirtualFS()}
+            self._temp = VirtualFS()
+            temp = {"/tmp": self._temp}
             fs = MountFS(fs, temp)
             fs.chdir(ws.root)
             self._fs = fs

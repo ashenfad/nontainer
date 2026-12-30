@@ -3212,6 +3212,16 @@ class Workspace:
         if mine is None or its is None or not (mine.patterns and its.patterns):
             return
         its.files = mine.files.copy() if copy else mine.files
+        temp = other._runtime._temp
+        if temp is not None and mine.takes("/tmp/x"):
+            # Its /tmp is its own, over the one these are in.
+            for path in sorted(mine.files.names()):
+                if not path.startswith("/tmp/"):
+                    continue
+                if self._provider.fs.isdir(path):
+                    temp.makedirs(path[4:], exist_ok=True)
+                else:
+                    temp.write(path[4:], self._provider.fs.read(path))
         other._scratch_moved()
 
     def _scratch_moved(self) -> None:

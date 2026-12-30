@@ -259,6 +259,11 @@ def test_a_trial_run_gets_a_copy_and_changes_nothing(ws):
     sh(ws, "mkdir -p tmp && echo mine > tmp/a && echo one > kept")
     run = "ws-env run sh -c 'cat tmp/a; echo theirs > tmp/a; cat tmp/a'"
     assert sh(ws, run) == "mine\ntheirs\n"
+    # In /tmp too, where such a run has a folder of its own.
+    sh(ws, "mkdir -p /tmp/d/empty && echo mine > /tmp/d/a")
+    run = "ws-env run sh -c 'cat /tmp/d/a; ls /tmp/d; echo theirs > /tmp/d/a'"
+    assert sh(ws, run) == "mine\na\nempty\n"
+    assert sh(ws, "cat /tmp/d/a") == "mine\n"
     # Another revision is run as it was saved.
     assert ws.terminal("ws-env run --from s cat tmp/a").exit_code != 0
     assert sh(ws, "cat tmp/a") == "mine\n"
@@ -269,10 +274,11 @@ def test_a_trial_run_gets_a_copy_and_changes_nothing(ws):
     with ws.store.open(
         "drafted", python=config, root=settings.root, **SCRATCH
     ) as author:
-        sh(author, "mkdir -p tmp && echo mine > tmp/a")
+        sh(author, "mkdir -p tmp && echo mine > tmp/a && echo mine > /tmp/a")
         for readonly in (True, False):
             with draft_workspace(author, "test", readonly=readonly) as draft:
-                assert draft.terminal("cat tmp/a").stdout == "mine\n"
+                both = draft.terminal("cat tmp/a /tmp/a; echo new > /tmp/b; ls /tmp")
+                assert both.stdout == "mine\nmine\na\nb\n"
         assert sh(author, "cat tmp/a") == "mine\n"
 
 
