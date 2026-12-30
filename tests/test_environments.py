@@ -505,6 +505,11 @@ def test_run_takes_several_commands_on_the_same_test_data():
         assert "none" in result.stderr
         assert ws.head == head and not ws.files.fs.exists("made")
         assert store.sessions() == ["a"]
+        # everything a command prints is passed on
+        many = "ws-env run python -c 'for i in range(50_000): print(i)'"
+        assert ws.terminal(f"{many} | wc -l").stdout.strip() == "50000"
+        shown = ws.terminal(many)
+        assert shown.truncated and len(shown.stdout) <= 32_000
         # a host's own check is the same
         check = runner.check("sh", "steps.sh", copy_live=True)
         result = check.runner.run(ws, check.argv, copy_live=check.copy_live)

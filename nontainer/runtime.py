@@ -464,6 +464,7 @@ class Runtime:
         echo: Literal["none", "last", "all"] | None = None,
         view: "ViewSpec | None" = None,
         keep: Collection[str] | None = None,
+        whole_output: bool = False,
     ) -> PythonResult:
         """EXTENSION SURFACE: the raw execution path — no commit,
         no lock. For embedders composing execution features on top of
@@ -481,7 +482,10 @@ class Runtime:
         synthetic ``sys`` (the terminal ``python`` builtin wires the
         pipeline in), and a traceback names the script ``argv[0]``. ``keep`` names the bindings ``result.namespace``
         carries (``None``: every one); an executor carrying the namespace
-        across a boundary leaves the rest behind. Safe to call concurrently — a ``view`` mints a
+        across a boundary leaves the rest behind. ``whole_output`` returns
+        stdout and stderr uncut, for output that goes on to a pipe or a
+        file; more than an executor holds (32 million characters for
+        ``LocalExecutor``) is an ``error``. Safe to call concurrently — a ``view`` mints a
         fresh sandbox per call (frozen app serving relies on this);
         callers whose work mutates the workspace serialize via
         ``Workspace.lock``.
@@ -509,6 +513,7 @@ class Runtime:
             if prepared is not None:
                 return prepared
         selects = names is not None and _accepts_keep(self._executor)
+        whole = whole_output and _accepts(self._executor.exec_python, "whole_output")
         result = self._executor.exec_python(
             code,
             inputs=inputs,
@@ -517,6 +522,7 @@ class Runtime:
             echo=echo,
             view=view,
             **({"keep": names} if selects else {}),
+            **({"whole_output": True} if whole else {}),
         )
         if names is not None and not selects:
             # An executor written before keep existed returns every
@@ -601,12 +607,18 @@ class Runtime:
                 argv=argv,
                 echo="none",
                 keep=(),  # a script's output is its text
+                # The shell sends it to a pipe or a file, or shows it.
+                whole_output=True,
             )
         finally:
             terminal_env.reset(token)
         ctx.stdout.write(result.stdout)
         if result.error is not None:
             return CommandResult(exit_code=1, stderr=result.error)
+        if result.truncated:
+            # an executor without whole_output: what reads this next can't
+            # tell part of a table from all of it
+            return CommandResult(exit_code=1, stderr="its output was cut")
         if result.stderr or result.exit_code is not None:
             return CommandResult(exit_code=result.exit_code or 0, stderr=result.stderr)
         return None

@@ -38,7 +38,8 @@ rt.view_deadline -> bool           # whether a view call can be held to
                                    # Apps refuses request_deadline
                                    # where it is False.
 rt.exec_python(code, *, inputs=None, stdin=None, argv=None,
-               echo=None, view=None, keep=None) -> PythonResult
+               echo=None, view=None, keep=None,
+               whole_output=False) -> PythonResult
                                             # raw: no lock, no commit
 rt.exec_shell(script) -> TerminalResult     # raw: no lock, no commit
 rt.register_command(name, fn, *, rebind=None, in_place=False) -> None
@@ -89,7 +90,9 @@ contract classes in scope, the size of bytes value it must carry back
 `rt.view_deadline`) — and is executor-neutral: no sandbox object
 crosses the seam. `echo` overrides expression echo for the call;
 `stdin`/`argv` expose sandtrap's synthetic `sys`, and the error's
-traceback names the script `argv[0]`, as the terminal's `python` does. It is safe to call
+traceback names the script `argv[0]`, as the terminal's `python` does.
+`whole_output=True` returns stdout and stderr uncut, for output that goes
+on to a pipe or a file. More than 32 million characters is an error. It is safe to call
 concurrently with a `view` (frozen app serving does); callers whose
 work mutates the workspace hold `ws.lock`.
 

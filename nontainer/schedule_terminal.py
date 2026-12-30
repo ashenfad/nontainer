@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from contextvars import ContextVar
@@ -13,6 +14,14 @@ if TYPE_CHECKING:
     from .workspace import Workspace
 
 pipefail = ContextVar("nontainer_pipefail", default=False)
+#: Set where a command runs another terminal and passes its output on: the
+#: outer shell sends it to a pipe or a file, or cuts it for the reader.
+passed_on = ContextVar("nontainer_passed_on", default=False)
+
+
+def shown(max_observation: int) -> int:
+    """The most characters a terminal call returns now."""
+    return sys.maxsize if passed_on.get() else max_observation
 
 
 def fire_terminal(ws, command):

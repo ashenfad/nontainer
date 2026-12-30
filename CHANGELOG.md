@@ -5,6 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+
+- **`exec_python(whole_output=True)`** returns stdout and stderr uncut, for a host
+  that passes them on rather than showing them to an agent.
+
+### Changed
+
+- **Long terminal output keeps its end as well as its start,** with a line between
+  them saying how much was cut. It used to keep only the start.
+
+### Fixed
+
+- **A pipe or a file gets everything `python` prints.** `python big.py | wc -l` and
+  `python big.py > out.csv` passed on as few as 160 lines, with exit code 0 and no
+  word of it, so whatever read them worked with part of the data. Now only what the
+  terminal itself returns is cut. `ws-env run` passes on a command's whole output
+  too. A script that prints more than 32 million characters fails and says why.
+
 ## 0.38.0 - 2026-12-29
 
 ### Added
