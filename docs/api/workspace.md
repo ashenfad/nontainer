@@ -204,7 +204,8 @@ default: every one). Under process isolation the rest stay in the
 worker, unpickled, so a caller that reads only a binding or two pays
 nothing to serialize and transfer the code's scratch values. `ui` is
 materialized either way, since its artifacts are part of what the call
-did. The agent's `run_python` tool keeps only `ui`; apps dispatch and
+did. The code starts with an empty `ui` dict, and one left empty isn't in
+the result. The agent's `run_python` tool keeps only `ui`; apps dispatch and
 ws-pytest keep their own result bindings. A bare string is refused:
 write `keep=("ui",)`.
 

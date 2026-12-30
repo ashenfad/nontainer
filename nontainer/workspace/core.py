@@ -1060,16 +1060,28 @@ class Workspace:
         the worker, unpickled, so a caller that reads only ``ui`` pays
         nothing for the code's scratch values. ``ui`` is materialized
         either way: its artifacts are part of what the call did, not of
-        what the caller reads.
+        what the caller reads. The code starts with an empty one, so
+        ``ui["name"] = value`` works as assigning the whole dict does;
+        left empty, it isn't in the result.
 
         ``cwd`` is where the call starts, as for :meth:`terminal`: an
         ``os.chdir`` in the code lasts for the call only.
         """
         names = keep_names(keep)
+        config = self._runtime.python_config
+        given = {*(inputs or ()), *config.host_objects}
+        given |= {klass.__name__ for klass in config.classes}
+        if "ui" not in given:
+            inputs = {**(inputs or {}), "ui": {}}
 
         def narrowed(result: PythonResult) -> PythonResult:
             # ui is asked for whatever keep says, to be materialized;
             # what the caller gets back is what it named, on every path
+            if "ui" not in given and result.namespace.get("ui") == {}:
+                result = replace(
+                    result,
+                    namespace={k: v for k, v in result.namespace.items() if k != "ui"},
+                )
             if names is None or "ui" in names:
                 return result
             return replace(

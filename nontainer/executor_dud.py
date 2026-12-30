@@ -202,6 +202,9 @@ _STUB_PRELUDE = (
     "        __nt_n, __nt_mod, __nt_q, globals()[__nt_n].call)\n"
 )
 
+_UI_INPUT = "__nt_ui"
+"""What ``ui`` starts as, under a name of its own."""
+
 _HOST_NAMES_INPUT = "__nt_host_names"
 """The input naming what belongs on the ``host`` module for one exec.
 
@@ -1307,6 +1310,11 @@ class DudExecutor:
             prefix, guest = _typed_program(self._typed, cfg)
             merged.update(guest)
             bound = {*self._typed, *(k.__name__ for k in cfg.classes)}
+        if "ui" in merged and "ui" not in _host_module_names(cfg):
+            # dud leaves the names it was given out of what comes back, and
+            # `ui` is what the code adds its artifacts to
+            merged[_UI_INPUT] = merged.pop("ui")
+            prefix += f"ui = {_UI_INPUT}\n"
         future, code = _hoist_future(code)
         prefix = future + prefix
         program = prefix + _HOST_PRELUDE + code

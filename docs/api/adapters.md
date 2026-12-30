@@ -814,8 +814,8 @@ the way this section tells an embedder to, and
 scenario's delegates; see
 [extending.md](../extending.md#a-harness--the-loop-that-drives-a-session).
 
-**The artifacts note (`run_python`).** The `ui = {...}` convention
-materializes namespace values into `/ui/` files (spec formats > pixels >
+**The artifacts note (`run_python`).** The `ui["name"] = value`
+or `ui = {...}` convention materializes namespace values into `/ui/` files (spec formats > pixels >
 html), then appends a single model-facing line to the tool result:
 
 ```

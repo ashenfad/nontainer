@@ -418,7 +418,8 @@ past-sessions tool, AgentOS, its own `fork_session` — use
 The reasoning is in [agno-sessions.md](agno-sessions.md); the shapes
 are in the [API reference](api/adapters.md).
 
-Values an agent wants *shown* go in a `ui` dict: anything that can
+Values an agent wants *shown* go in a `ui` dict, which each run starts
+with: anything that can
 cross as data stays as it is, and a live object that cannot — a plotly
 figure, a DataFrame, a matplotlib figure, a PIL image — is written to
 `<root>/ui/<name>.<ext>` and the binding names where it went. The
