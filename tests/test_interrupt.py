@@ -61,7 +61,7 @@ def test_an_interrupted_terminal_python_ends(ws):
 
 # Minutes inside one C call, which reaches no checkpoint.
 STUCK = (
-    "import re\nopen('before.txt', 'w').write('x')\n"
+    "import re\nf = open('before.txt', 'w'); f.write('x'); f.close()\n"
     "print('started')\nre.match('(a+)+$', 'a' * 60 + 'b')\n"
 )
 
@@ -73,7 +73,12 @@ def test_a_grace_ends_a_call_stuck_in_native_code(ws):
     box = {}
     thread = threading.Thread(target=lambda: box.update(result=ws.run_python(STUCK)))
     thread.start()
-    while not ws.runtime.interrupt(grace=30):  # until the call is running
+    # An interrupt while the worker is still starting would stop the code
+    # there, so wait for the file it writes just before it gets stuck.
+    path = f"{ws.root}/before.txt"
+    deadline = time.monotonic() + 30
+    while not ws.provider.fs.exists(path):
+        assert time.monotonic() < deadline, "the call never started"
         time.sleep(0.05)
     time.sleep(0.5)
     asked = time.monotonic()
@@ -83,6 +88,7 @@ def test_a_grace_ends_a_call_stuck_in_native_code(ws):
     assert time.monotonic() - asked < 10
     result = box["result"]
     assert "StCancelled" in result.error and "killed" in result.error
+    assert ws.files.read("before.txt") == b"x"
     assert ws.run_python("x = 1").namespace["x"] == 1
 
 
