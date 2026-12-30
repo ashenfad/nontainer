@@ -88,7 +88,8 @@ contract classes in scope, the size of bytes value it must carry back
 (`result_bytes`), a hard deadline (`deadline`, where
 `rt.view_deadline`) — and is executor-neutral: no sandbox object
 crosses the seam. `echo` overrides expression echo for the call;
-`stdin`/`argv` expose sandtrap's synthetic `sys`. It is safe to call
+`stdin`/`argv` expose sandtrap's synthetic `sys`, and the error's
+traceback names the script `argv[0]`, as the terminal's `python` does. It is safe to call
 concurrently with a `view` (frozen app serving does); callers whose
 work mutates the workspace hold `ws.lock`.
 

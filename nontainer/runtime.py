@@ -479,7 +479,7 @@ class Runtime:
         expression-echo for this call (``None`` = ``PythonConfig.echo``;
         script surfaces pass ``"none"``); ``stdin``/``argv`` expose the
         synthetic ``sys`` (the terminal ``python`` builtin wires the
-        pipeline in). ``keep`` names the bindings ``result.namespace``
+        pipeline in), and a traceback names the script ``argv[0]``. ``keep`` names the bindings ``result.namespace``
         carries (``None``: every one); an executor carrying the namespace
         across a boundary leaves the rest behind. Safe to call concurrently — a ``view`` mints a
         fresh sandbox per call (frozen app serving relies on this);

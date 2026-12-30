@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A script's traceback names the script.** `python stats.py` failed with `File
   "<sandtrap:4>", line 3`, and now says `File "stats.py", line 3`. As in Python,
   `-c` code is `<string>` and a piped program is `<stdin>`.
+- Requires `sandtrap>=0.12.0`, whose `cancel(grace=...)` kills the worker.
 
 ## 0.37.2 - 2026-12-29
 

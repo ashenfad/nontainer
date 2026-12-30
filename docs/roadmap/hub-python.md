@@ -16,8 +16,8 @@ main parts, and [what it showed](#what-the-prototype-showed) is at the end.
   Starting one took about 20 ms.
 - **Stop kills that worker** and touches no other session.
 - **agex-ts doesn't change.** The Python libraries need
-  [eight changes](#what-has-to-be-fixed-first) first. Five are made, and nontainer
-  0.37.2 has them all.
+  [eight changes](#what-has-to-be-fixed-first) first. nontainer 0.37.2 has
+  five, and its next release has the rest.
 
 ## What an agent sees
 
@@ -197,15 +197,16 @@ Each is fixed in the library that causes it.
 | 4 | Matrix maths crashes a worker on macOS. Loading pyarrow's Azure client starts threads, and a worker forked after that can't use Apple's maths library | nontainer | Fixed in 0.37.2 |
 | 5 | A `match` statement reads any attribute, unchecked, and can run a program on the host, with process isolation too | sandtrap | Fixed in 0.11.1 |
 
-Then three things the prototype did without:
+Then three things the prototype did without. All three are built, for the nontainer
+release after 0.37.2:
 
-6. **A Stop that always works** (sandtrap, then nontainer). `interrupt()` waits for
-   the code's next step, which native code may not reach. It needs an option to kill
-   the worker after a moment.
-7. **Charts without a workspace** (nontainer). `materialize_ui` wants a `Workspace`,
-   but uses only its files and root.
-8. **Tracebacks that name the script** (nontainer). They say `<sandtrap:4>` for
-   `stats.py`.
+6. **A Stop that always works** (sandtrap 0.12.0 and nontainer). `interrupt()` waits
+   for the code's next step, which native code may not reach. `interrupt(grace=0.3)`
+   kills the worker if the code is still running 0.3 seconds later.
+7. **Charts without a workspace** (nontainer). `materialize_ui(fs, ui, root=...)`
+   needs only a session's files and its root.
+8. **Tracebacks that name the script** (nontainer). They say `stats.py`, not
+   `<sandtrap:4>`.
 
 ## Trust
 
