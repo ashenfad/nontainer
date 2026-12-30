@@ -263,13 +263,18 @@ def _landing_note(landing: "Landing | None", live: "LiveCall") -> str:
     """What the agent reads about a call that was stopped, or a forked
     call whose change did not land; nothing for one that landed or ran
     in place to its end."""
-    if live.killed:
+    if live.killed and (landing is None or landing.held is None):
         dropped = (
             " Nothing it changed was applied to the workspace."
             if landing is not None
             else ""
         )
-        return f"\n[call {live.id} was stopped (ws-ps kill).{dropped}]"
+        why = (
+            ": it outlived its hold on the session, and its call table marked it lost"
+            if live.lost
+            else " (ws-ps kill)"
+        )
+        return f"\n[call {live.id} was stopped{why}.{dropped}]"
     if landing is None or landing.landed:
         return ""
     why = (

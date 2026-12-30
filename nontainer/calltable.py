@@ -610,6 +610,7 @@ class LiveCall:
         self._adopted = adopted
         self._runtime: Runtime | None = None
         self._killed = False
+        self._lost = False
         self._landing = False
         self._released = False
         self._done = threading.Event()
@@ -617,8 +618,14 @@ class LiveCall:
 
     @property
     def killed(self) -> bool:
-        """Whether a kill reached this call."""
+        """Whether this call was stopped: by a kill, or by its own table
+        once another had marked it lost (:attr:`lost` tells them apart)."""
         return self._killed
+
+    @property
+    def lost(self) -> bool:
+        """Whether its own table has seen that another marked it lost."""
+        return self._lost
 
     def on_kill(self, hook: Callable[[], None]) -> None:
         """Have the first kill call ``hook``: what stops the call's work
@@ -665,15 +672,17 @@ class LiveCall:
             self._released = True
             self._runtime = None
 
-    def _kill(self) -> bool:
+    def _kill(self, *, lost: bool = False) -> bool:
         """Stop the call: interrupt it, and see that a forked one lands
         nothing. False once it has ended, begun to land, or let go of a
-        runtime it shared."""
+        runtime it shared. ``lost`` when it is stopped because another
+        table marked it lost, so it could land nothing anyway."""
         with self._lock:
             if self._landing or self._released or self._done.is_set():
                 return False
             hooks, self._hooks = self._hooks, []
             self._killed = True
+            self._lost = self._lost or lost
             # Under the lock, so a release can't hand the runtime to the
             # next call between this check and the interrupt.
             if self._runtime is not None:
@@ -698,15 +707,22 @@ class LiveCall:
     def _decide(self) -> Verdict:
         """At the end of a forked call: ``"land"`` its change, ``"drop"``
         it (the call was killed), or ``"hold"`` it on its scratch session
-        (its row was found lost, or no longer names this table). Once
-        this has said ``"land"``, a kill comes too late."""
+        (its row was found lost, or no longer names this table). A call
+        found lost is held even when it was stopped: the agent has been
+        told that its work is on that session. Once this has said
+        ``"land"``, a kill comes too late."""
         with self._lock:
-            if self._killed:
-                return "drop"
-            self._landing = True
-        verdict = self._table._verdict(self.id)
-        if verdict == "drop":
-            with self._lock:
+            killed = self._killed
+            if not killed:
+                self._landing = True
+        verdict: Verdict = "drop" if killed else self._table._verdict(self.id)
+        # A change that lands costs no second read of the rows.
+        lost = verdict != "land" and self._table._found_lost(self.id)
+        if lost:
+            verdict = "hold"
+        with self._lock:
+            self._lost = self._lost or lost
+            if verdict == "drop":
                 self._killed = True
         return verdict
 
@@ -1094,6 +1110,13 @@ class CallTable:
             return None, {}, set()
 
         self._records.change(mark)
+
+    def _found_lost(self, call_id: str) -> bool:
+        """Whether another table marked the call lost."""
+        if not self.shared:
+            return False
+        row = self._records.rows().calls.get(call_id)
+        return row is not None and row.state == "lost"
 
     def _verdict(self, call_id: str) -> Verdict:
         """Whether a forked call's change lands. On a shared table the
@@ -1893,7 +1916,7 @@ class CallTable:
                 if (
                     row is None or row.kill_requested or not row.running
                 ) and not call.killed:
-                    call._kill()
+                    call._kill(lost=row is not None and row.state == "lost")
             if now - self._beaten >= beat_every:
                 self._renew(now)
                 self._beaten = now

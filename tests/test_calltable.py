@@ -536,29 +536,104 @@ def test_a_lost_wait_for_a_delegate_says_it_only_waited(store, ws):
     )
 
 
-def test_a_forked_call_found_lost_keeps_its_change(store, ws):
-    store.calls("s").attach(ws)
-    toolset = Toolset(ws, calls="fork", tools="split")
-    other = store.calls("s", beat_every=0.01, orphan_after=0.02)
-    thread, box = _in_background(
-        lambda: toolset.run_python(
-            "import time\ntime.sleep(0.4)\nopen('/workspace/late.txt', 'w').write('x')"
-        )
+# Writes a file, says so, and runs on until the test lets it end.
+GATED = """import time
+open('/workspace/early.txt', 'w').write('x')
+started()
+while not released():
+    time.sleep(0.01)
+open('/workspace/late.txt', 'w').write('x')
+"""
+
+
+def _lost_while_running(store, *, poll_every, calls="fork", code=GATED):
+    """A call of a new session, found lost by another table once its
+    script says it has started: its toolset, its id, the thread running
+    it, its result's box, and the event that lets the script end."""
+    started, go = threading.Event(), threading.Event()
+    ws = store.open(
+        "gated",
+        python=PythonConfig(
+            host_objects={"started": started.set, "released": go.is_set}
+        ),
     )
-    # the owner never counts its own call lost; the other table's first
-    # look may already find its lease lapsed
+    store.calls("gated", poll_every=poll_every).attach(ws)
+    toolset = Toolset(ws, calls=calls, tools="split")
+    thread, box = _in_background(lambda: toolset.run_python(code))
+    assert started.wait(30), "the script never started"
+    # the owner never counts its own call lost, so it is looked up there
     call_id = _running(toolset.call_table)
-    time.sleep(0.1)
+    other = store.calls("gated", beat_every=0.01, orphan_after=0.02)
+    time.sleep(0.05)
     other.reconcile()
     assert other.get(call_id).state == "lost"
-    thread.join()
-    out = box["out"]
-    assert out.is_error and "NOT applied" in out.text
-    assert not ws.files.exists("/workspace/late.txt")
-    fork = other.get(call_id).fork
-    _settled(ws)
-    with store.open(fork) as kept:
-        assert kept.files.read("/workspace/late.txt") == b"x"
+    return ws, call_id, thread, box, go
+
+
+def test_a_forked_call_found_lost_keeps_its_change(store):
+    # The owner doesn't look at its row before the call ends.
+    ws, call_id, thread, box, go = _lost_while_running(store, poll_every=30)
+    with ws:
+        go.set()
+        thread.join(timeout=30)
+        out = box["out"]
+        assert out.is_error and "NOT applied" in out.text
+        assert not ws.files.exists("/workspace/late.txt")
+        fork = ws._call_table.get(call_id).fork
+        _settled(ws)
+        with store.open(fork) as kept:
+            assert kept.files.read("/workspace/late.txt") == b"x"
+
+
+def test_a_forked_call_stopped_because_it_was_lost_keeps_its_change(store):
+    """The owner finds the loss while the call runs, and stops it, since
+    it can't land. The agent was told where the call's work is, so it is
+    still there, and nobody is said to have killed the call."""
+    ws, call_id, thread, box, _ = _lost_while_running(store, poll_every=0.05)
+    with ws:
+        thread.join(timeout=30)
+        assert not thread.is_alive(), "the lost call was not stopped"
+        out = box["out"]
+        assert out.is_error and "NOT applied" in out.text
+        assert "ws-ps kill" not in out.text
+        assert not ws.files.exists("/workspace/early.txt")
+        call = ws._call_table.get(call_id)
+        assert call.state == "lost" and call.fork in out.text
+        (note,) = ws.inbox().pending()
+        assert call.fork in note.text
+        _settled(ws)
+        with store.open(call.fork) as kept:
+            assert kept.files.read("/workspace/early.txt") == b"x"
+            assert not kept.files.exists("/workspace/late.txt")
+
+
+@pytest.mark.parametrize("calls", ["in_place", "fork"])
+def test_a_lost_call_with_nothing_to_keep_says_why_it_was_stopped(store, calls):
+    ws, call_id, thread, box, _ = _lost_while_running(
+        store,
+        poll_every=0.05,
+        calls=calls,
+        code="import time\nstarted()\nwhile True:\n    time.sleep(0.01)",
+    )
+    with ws:
+        thread.join(timeout=30)
+        assert not thread.is_alive(), "the lost call was not stopped"
+        text = box["out"].text
+        assert f"call {call_id} was stopped" in text and "marked it lost" in text
+        assert "ws-ps kill" not in text
+
+
+def test_a_kill_of_a_call_already_found_lost_keeps_its_change(store):
+    """The agent has been told the call's work is on its scratch session
+    by then, so the kill stops the call and leaves the work."""
+    ws, call_id, thread, box, _ = _lost_while_running(store, poll_every=30)
+    with ws:
+        ws._call_table.kill(call_id)
+        thread.join(timeout=30)
+        assert not thread.is_alive()
+        _settled(ws)
+        with store.open(ws._call_table.get(call_id).fork) as kept:
+            assert kept.files.read("/workspace/early.txt") == b"x"
 
 
 def test_a_sweep_deletes_the_sessions_held_and_lost_calls_left(store, ws):
