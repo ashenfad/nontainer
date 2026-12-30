@@ -1327,6 +1327,7 @@ class Executor(Protocol):
         echo: Literal["none", "last", "all"] | None = None,
         view: ViewSpec | None = None,
         keep: Collection[str] | None = None,
+        whole_output: bool = False,
     ) -> PythonResult:
         """One scripted python execution against workspace state.
 
@@ -1350,6 +1351,13 @@ class Executor(Protocol):
         lifts off the namespace) are its own to keep. Callers that
         select pass ``keep`` and others don't, so an executor without the
         parameter still serves the latter.
+
+        ``whole_output`` returns stdout and stderr uncut, for a caller
+        that passes them on (the terminal's ``python``, whose output goes
+        to a pipe or a file) rather than showing them to an agent. An
+        executor may bound what it holds; past that the result is an
+        ``error``, never a quiet cut. It is passed only when set, and only
+        to an executor with the parameter.
 
         A view call MUST be reentrant. Every other execution runs under
         the workspace's single-writer lock and so arrives one at a

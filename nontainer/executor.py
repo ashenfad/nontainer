@@ -229,6 +229,12 @@ def _render_prints(rendered: list[str], count: int, budget: int) -> str:
     return "\n".join(lines)
 
 
+#: The most characters a script may print to stdout, or to stderr, for a pipe
+#: or a file. It bounds what this process holds and is never a quiet cut: a
+#: script that passes it fails.
+MAX_SCRIPT_OUTPUT = 32_000_000
+
+
 def _truncate(text: str, limit: int) -> tuple[str, bool]:
     if len(text) <= limit:
         return text, False
@@ -1258,7 +1264,8 @@ class LocalExecutor:
         tick_limit = view.tick_limit if view else None
         extra_classes = tuple(view.extra_classes) if view else ()
         allow_method_overrides = bool(view and view.allow_method_overrides)
-        key = (timeout, tick_limit, extra_classes, allow_method_overrides)
+        captured = self._captured(view)
+        key = (timeout, tick_limit, extra_classes, allow_method_overrides, captured)
         policy = self._policy_memo.get(key)
         if policy is None:
             policy = self._build_policy(
@@ -1266,6 +1273,7 @@ class LocalExecutor:
                 tick_limit=tick_limit,
                 extra_classes=extra_classes,
                 allow_method_overrides=allow_method_overrides,
+                max_stdout=captured,
             )
             self._policy_memo[key] = policy
 
@@ -1396,6 +1404,20 @@ class LocalExecutor:
             name for name, entry in cfg.host_objects.items() if not _by_value(entry)
         )
 
+    def _captured(self, view: ViewSpec | None) -> int:
+        """The most characters of stdout, and of stderr, an execution
+        captures: longer output comes back cut and marked. A script's may
+        go to a pipe, so the session's own executions keep all a script
+        may print. A view's is only ever read, so a few observations'
+        worth is enough: past one, it is rebuilt or cut anyway."""
+        ctx = self._require_ctx()
+        policy = ctx.python_config.policy
+        if policy is not None:
+            own = policy.max_stdout
+            return MAX_SCRIPT_OUTPUT if own is None else min(own, MAX_SCRIPT_OUTPUT)
+        shown = 4 * ctx.max_observation
+        return max(shown, MAX_SCRIPT_OUTPUT) if view is None else shown
+
     def _build_policy(
         self,
         *,
@@ -1403,6 +1425,7 @@ class LocalExecutor:
         tick_limit: int | None,
         extra_classes: tuple[type, ...],
         allow_method_overrides: bool,
+        max_stdout: int,
     ) -> Any:
         """One policy build: registration loop + extra classes + live
         host objects + the kernel-degradation warning."""
@@ -1422,12 +1445,9 @@ class LocalExecutor:
                 tick_limit=tick_limit if tick_limit is not None else cfg.tick_limit,
                 memory_limit=cfg.memory_limit_mb,
                 allow_network=cfg.network,
-                # Captured output is bounded where it is captured, at a
-                # few observations' worth, keeping its start and its end:
-                # past one observation the result is rebuilt from the
-                # rendered prints or cut to it, so more would only cross
-                # to be thrown away.
-                max_stdout=4 * ctx.max_observation,
+                # bounded where it is captured (see _captured), keeping
+                # its start and its end
+                max_stdout=max_stdout,
                 stdout_keep="ends",
                 # VFS imports resolve from the workspace root, so
                 # `from helpers import x` finds <root>/helpers.py — the
@@ -1549,6 +1569,7 @@ class LocalExecutor:
         echo: Literal["none", "last", "all"] | None = None,
         view: ViewSpec | None = None,
         keep: Collection[str] | None = None,
+        whole_output: bool = False,
     ) -> PythonResult:
         """See ``Workspace.exec_python`` (the documented extension
         surface, which delegates here) for the caller-facing contract."""
@@ -1663,6 +1684,27 @@ class LocalExecutor:
             and k not in namespace
         }
 
+        if whole_output:
+            stdout, stderr = exec_result.stdout, exec_result.stderr
+            most = self._captured(view)
+            lost = max(len(stdout), len(stderr)) > most
+            if lost:
+                cut = (
+                    f"printed more than {most:,} characters, so its output is "
+                    "incomplete. Write large results to a file with open()"
+                )
+                error = cut if error is None else f"{error.rstrip()}\n{cut}"
+            return PythonResult(
+                stdout=stdout,
+                stderr=stderr,
+                error=error,
+                ticks=exec_result.ticks,
+                duration=duration,
+                truncated=lost,
+                namespace=out_ns,
+                exit_code=exec_result.exit_code,
+            )
+
         raw_stdout = exec_result.stdout
         rendered = getattr(exec_result, "rendered_prints", None)
         if len(raw_stdout) > ctx.max_observation and rendered:
@@ -1768,7 +1810,7 @@ class LocalExecutor:
     def exec_shell(self, script: str) -> TerminalResult:
         from termish import ParseError, TerminalError, execute
 
-        from .schedule_terminal import pipefail
+        from .schedule_terminal import pipefail, shown
 
         self._check_open()
         ctx = self._require_ctx()
@@ -1802,8 +1844,10 @@ class LocalExecutor:
                 e.display_stderr,
             )
 
-        stdout, trunc_out = _truncate(output, ctx.max_observation)
-        stderr, trunc_err = _truncate(stderr, ctx.max_observation)
+        # Cut for whoever reads it here, once the script is done with it.
+        limit = shown(ctx.max_observation)
+        stdout, trunc_out = _truncate_ends(output, limit)
+        stderr, trunc_err = _truncate(stderr, limit)
         return TerminalResult(
             stdout=stdout,
             exit_code=exit_code,

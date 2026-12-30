@@ -385,12 +385,19 @@ def warm_view(self, view: ViewSpec) -> int    # optional
 def interrupt(self, *, grace=None) -> bool     # optional
 def drain(self, timeout: float) -> DrainResult   # optional
 def exec_python(code, *, inputs=None, stdin=None, argv=None,
-                echo=None, view=None, keep=None) -> PythonResult
+                echo=None, view=None, keep=None,
+                whole_output=False) -> PythonResult
 def exec_shell(script: str) -> TerminalResult
 def diff(self) -> StagedDiff | None
 def sync(self) -> None
 def guest_to_host(self, guest_path: str) -> str | None
 ```
+
+**A script's output isn't cut before a pipe.** The terminal's `python`
+passes `whole_output=True`, since what it prints may go to a file or to
+another command. Return all of it, or an `error` past what the executor
+can hold. An executor without the parameter still works, but a script
+whose result is `truncated` then fails.
 
 **Executors never commit.** Both execution methods return a result
 whose `commit` is `None`; the workspace holds the single-writer lock,

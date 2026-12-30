@@ -1596,7 +1596,7 @@ class DudExecutor:
         # simply absent, as on any rung that does not carry the verb.
         # Bare names (`curl`, `git`) are deliberately NOT ferried — in a
         # real shell those mean the machine's own.
-        from .schedule_terminal import pipefail
+        from .schedule_terminal import pipefail, shown
         from .wsverb import shell_functions
 
         scheduled = pipefail.get()
@@ -1638,8 +1638,9 @@ class DudExecutor:
             stderr = f"timeout: script exceeded {ctx.python_config.timeout}s"
         elif getattr(result, "cancelled", False):
             stderr = "interrupted: the script was stopped before it finished"
-        stdout, trunc_out = _truncate(result.transcript, ctx.max_observation)
-        stderr, trunc_err = _truncate(stderr, ctx.max_observation)
+        limit = shown(ctx.max_observation)
+        stdout, trunc_out = _truncate(result.transcript, limit)
+        stderr, trunc_err = _truncate(stderr, limit)
         return TerminalResult(
             stdout=stdout,
             exit_code=result.exit_code,

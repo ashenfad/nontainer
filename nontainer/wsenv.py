@@ -17,6 +17,7 @@ from .environments import (
 )
 from .errors import WorkspaceError
 from .protocol import validate_session_id
+from .schedule_terminal import passed_on
 from .store import Ref
 
 if TYPE_CHECKING:
@@ -286,12 +287,15 @@ class _Command:
                 source, copy, argv = _parse(args[1:])
             except ValueError as exc:
                 return CommandResult(exit_code=2, stderr=str(exc))
+            token = passed_on.set(True)
             try:
                 result = self.runner.run(
                     self.ws, argv, source=source, copy_live=copy, stdin=ctx.stdin.read()
                 )
             except (ValueError, WorkspaceError, OSError) as exc:
                 return CommandResult(exit_code=1, stderr=str(exc))
+            finally:
+                passed_on.reset(token)
             ctx.stdout.write(result.stdout)
             return CommandResult(exit_code=result.exit_code, stderr=result.stderr)
         return CommandResult(exit_code=2, stderr="usage: " + "\n".join(usage) + "\n")
