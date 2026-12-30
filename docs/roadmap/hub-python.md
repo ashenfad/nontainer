@@ -16,8 +16,8 @@ main parts, and [what it showed](#what-the-prototype-showed) is at the end.
   Starting one took about 20 ms.
 - **Stop kills that worker** and touches no other session.
 - **agex-ts doesn't change.** The Python libraries need
-  [eight changes](#what-has-to-be-fixed-first) first. Three are released and two
-  are due in nontainer's next release.
+  [eight changes](#what-has-to-be-fixed-first) first. Five are made, and nontainer
+  0.37.2 has them all.
 
 ## What an agent sees
 
@@ -192,9 +192,9 @@ Each is fixed in the library that causes it.
 | # | Problem | Where | State |
 | --- | --- | --- | --- |
 | 1 | `pd.read_csv` fails on a file of 5 MB or more. Since 3.1 pandas maps such a file into memory, and a session's file has no real file handle to map | monkeyfs | Fixed in 0.4.5 |
-| 2 | pyarrow reaches the network. Its clients connect from C++, which sandtrap doesn't see. `pyarrow.substrait` also read files from the host's disk | nontainer | Next release |
+| 2 | pyarrow reaches the network. Its clients connect from C++, which sandtrap doesn't see. `pyarrow.substrait` also read files from the host's disk | nontainer | Fixed in 0.37.2 |
 | 3 | What a grant excludes can be reached through its class: `pd.DataFrame.to_pickle(df, path)` | sandtrap | Fixed in 0.11.1 |
-| 4 | Matrix maths crashes a worker on macOS. Loading pyarrow's Azure client starts threads, and a worker forked after that can't use Apple's maths library | nontainer | Next release |
+| 4 | Matrix maths crashes a worker on macOS. Loading pyarrow's Azure client starts threads, and a worker forked after that can't use Apple's maths library | nontainer | Fixed in 0.37.2 |
 | 5 | A `match` statement reads any attribute, unchecked, and can run a program on the host, with process isolation too | sandtrap | Fixed in 0.11.1 |
 
 Then three things the prototype did without:
