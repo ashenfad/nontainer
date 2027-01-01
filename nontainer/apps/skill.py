@@ -106,9 +106,10 @@ def skill_files(config: AppsConfig | None = None) -> dict[str, bytes]:
                         "files and data on exit. Use `ws-env run --copy-live python script.py` "
                         "to request a fresh copy for that run.\n\n"
                     )
-                data = data.replace(b"{selection}", selection.encode()).replace(
-                    b"{curl_env}", f" --env {test_env}".encode() if test_env else b""
-                )
+                data = data.replace(b"{selection}", selection.encode())
+            data = data.replace(
+                b"{curl_env}", f" --env {test_env}".encode() if test_env else b""
+            )
             files[f"references/{path.name}"] = data
 
     if not any(key.startswith("starters/") for key in files):

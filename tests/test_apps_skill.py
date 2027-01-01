@@ -10,6 +10,17 @@ from nontainer.apps import AppsConfig, AppSkill
 from nontainer.wsvitest import discover
 
 
+@pytest.mark.parametrize("environment", [None, "qa"])
+def test_guide_uses_the_configured_environment_for_endpoint_checks(environment):
+    files = apps.skill_files(AppsConfig(test_environment=environment))
+    command = "ws-curl --env qa" if environment else "ws-curl"
+    for path in ("SKILL.md", "references/testing.md", "references/debugging.md"):
+        text = files[path].decode()
+        assert command in text and "{curl_env}" not in text
+        if environment:
+            assert 'ws-curl "$APP_ORIGIN' not in text
+
+
 def copy_example(ws):
     guide = ws.files.read("skills/building-apps/SKILL.md").decode()
     (command,) = re.findall(r"^cp -r .+$", guide, re.M)
