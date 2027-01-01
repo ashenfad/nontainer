@@ -21,9 +21,8 @@ atomic + committed) even without adapter help. The tools come from a
 shared :class:`~nontainer.adapters.tools.Toolset`, whose per-workspace
 ``threading.Lock`` additionally fences work around the call
 (``test_app`` + screenshot reads) and, here, the turn-commit checks; it
-is uncontended under sync ``run()``. The
-toolkit ``instructions`` carry the one-call-per-turn convention so
-serialization stays a backstop, not the norm.
+is uncontended under sync ``run()``. The toolkit ``instructions`` tell
+the agent to wait for results before issuing dependent calls.
 
 Run-level seams, all optional and all bound as instance attributes so
 an embedder names them at the call site: ``tk.end_turn`` (post hook)

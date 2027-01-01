@@ -412,18 +412,22 @@ def test_each_test_tier_is_one_pointer_at_its_help():
         assert detail not in notes, detail
 
 
-def test_one_call_per_model_reply_is_said_once_per_description():
-    """Every duplicated sentence in a tool description is paid on every
-    request. The rule also rides in the toolkit instructions, read once
-    a session; here it gets one sentence per tool."""
-    from nontainer.adapters.render import python_description
+@pytest.mark.parametrize("split", [False, True])
+def test_search_guidance_allows_follow_up_reads(split):
+    from nontainer.adapters.render import python_description, toolkit_instructions
 
     ws = make_ws()
-    term = terminal_description(ws, split=True, apps=True)
-    py = python_description(ws, apps=True)
+    term = terminal_description(ws, split=split, apps=True)
+    surfaces = [term, toolkit_instructions(ws, split=split, turn_commits=False)]
+    if split:
+        surfaces.append(python_description(ws, apps=True))
     ws.close()
-    assert term.count("call per model reply") == 1
-    assert py.count("call per model reply") == 1
+    assert "Batch independent commands" in term
+    assert "focused search" in term
+    assert "After a fold" in term
+    for text in surfaces:
+        assert "call per model reply" not in text.lower()
+        assert "Wait for results" in text
 
 
 def test_test_app_description_names_every_action_the_driver_runs():
