@@ -100,7 +100,7 @@ def test_agno_toolkit_split_mode():
     tk = WorkspaceTools(ws)
     names = set(tk.functions)
     assert names == {"terminal", "run_python", "file_write", "file_edit", "view_image"}
-    assert "ONE" in (tk.instructions or "")
+    assert "Wait for results before dependent calls" in (tk.instructions or "")
 
     out = tk.functions["terminal"].entrypoint("echo hello | tr a-z A-Z")
     assert out.strip() == "HELLO"

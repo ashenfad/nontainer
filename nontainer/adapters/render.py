@@ -100,11 +100,14 @@ touch, pwd, cd, basename, dirname. Each call starts at __WS_ROOT__, or
 in the directory its `cwd` argument names; a `cd` lasts for that call
 only (`cd app && ls`).
 
-Find text with `grep -n 'name' file` (-A/-B for context, -r for a tree).
-Read numbered lines with `cat -n file` or a range with `sed -n '120,160p' file`.
+Batch independent commands when you know what you need. Use && to
+run the next step only on success. Wait for results before dependent calls.
 
-Batch shell commands into one terminal call per model reply. Use && to
-chain steps on success. Wait for results before making dependent calls."""
+For unfamiliar code, start with a focused search like `grep -n 'name' file`
+(-A/-B for context, -r for a tree). Use the matches to choose which lines
+to read next with `sed -n '120,160p' file`. Keep output focused so large
+reads don't force an early fold. After a fold, use the summary to locate files
+and verify the details you need against their current contents."""
 
 _PYTHON_IN_TERMINAL = """\
 
@@ -118,6 +121,7 @@ heredoc or the file_write tool over complex `-c` quoting."""
 _PYTHON_TOOL_CORE = """\
 Run inline Python in the sandbox. To execute a saved script, use
 `python file.py` in the terminal. Both tools share workspace files.
+Wait for results before dependent calls.
 Each call starts at __WS_ROOT__ or in the directory named by `cwd`.
 A bare final expression displays its repr (e.g. df.head()). Variables
 reset each call. What persists:
@@ -163,12 +167,6 @@ _JS_TEST_NOTE = """
 _CACHE_NOTE = """\
 - cache: a persistent dict for DATA (picklable values), e.g.
   cache['key'] = value; contents survive across calls and sessions"""
-
-_ONE_CALL_NOTE = """\
-
-Batch code into one run_python call per model reply. Wait for results
-before making dependent calls."""
-
 
 # What a session promises of /tmp is this much whoever runs it: where it
 # is a scratch folder (nontainer.scratch) its files go when the session
@@ -278,7 +276,6 @@ def python_description(
         desc += "\n" + extras
     if primer:
         desc += "\n\n" + primer
-    desc += _ONE_CALL_NOTE
     return desc
 
 
@@ -907,14 +904,13 @@ def _env_notes(ws: Workspace) -> str:
 
 _INSTRUCTIONS = """\
 You have a persistent workspace (files, shell{and_python}){versioned_note}.
-Batch work into ONE terminal{or_python} call per model reply.
 Independent file_write/file_edit calls for different files may share
 a reply. Wait for results before dependent calls or another edit to
 the same file."""
 
 
 def toolkit_instructions(ws: Workspace, *, split: bool, turn_commits: bool) -> str:
-    """The one-call-per-reply convention, how the session commits, and the
+    """How to sequence calls, how the session commits, and the
     skills catalog (``/skills/*/SKILL.md`` frontmatter: discovery is a
     primer's job, and reading a skill needs no tool of its own).
 
@@ -925,7 +921,6 @@ def toolkit_instructions(ws: Workspace, *, split: bool, turn_commits: bool) -> s
 
     instructions = _INSTRUCTIONS.format(
         and_python=", and sandboxed python" if split else "",
-        or_python=" or run_python" if split else "",
         versioned_note=(
             ""
             if not ws.caps.versioned
