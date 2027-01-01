@@ -200,6 +200,7 @@ def test_the_summary_message_says_the_person_still_sees_everything():
     text = summary_message("we built a game")
     assert text.endswith("we built a game")
     assert "The person still sees the whole conversation" in text
+    assert "Verify details you rely on against their current contents" in text
 
 
 def test_marked_ids_are_recognised():

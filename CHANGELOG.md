@@ -12,6 +12,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The workspace guidance now encourages agents to batch independent commands,
   use search results to choose focused follow-up reads and verify summary details
   after a fold. It no longer asks for one terminal or Python call per reply.
+- App examples select the configured test environment for endpoint checks
+  and omit default CDN imports when the script policy blocks them. Delegate
+  guidance now covers interrupted waits and automatic commits.
+- Require Termish 0.10.1 so repeated grep include and exclude filters
+  all apply.
 
 ## 0.41.0 - 2026-12-30
 

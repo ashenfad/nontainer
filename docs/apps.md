@@ -930,8 +930,8 @@ AppsConfig(
 
 - `None` (default) keeps the built-in block — *plain DOM is the most
   reliable choice*, Preact/htm from esm.sh, plotly from jsdelivr. That
-  is the right answer when nothing is vendored and the allowlist is
-  reachable, so a plain install sees no change.
+  block appears when both CDNs are allowed. Otherwise the guidance
+  recommends local HTML, CSS and JavaScript.
 - `""` omits it, for an embedder that would rather say nothing.
 - A string replaces it. Import
   `nontainer.adapters.render.DEFAULT_FRONTEND_NOTES` to extend the

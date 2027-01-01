@@ -571,7 +571,7 @@ note_id(call_id, owner) -> str          # call-t4.<owner>: the id of that note
 
 `render.toolkit_instructions(ws, *, split, turn_commits)` is the
 standing guidance for a harness that keeps one system prompt: the
-one-call-per-turn convention, how the session commits, and the skills
+order of dependent calls, how the session commits, and the skills
 catalog. The agno toolkit's `instructions` are exactly this.
 
 ### agno (`nontainer.adapters.agno`, `[agno]` extra)

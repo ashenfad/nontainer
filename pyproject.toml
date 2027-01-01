@@ -25,7 +25,7 @@ requires-python = ">=3.11"
 dependencies = [
     # The termish, monkeyfs, sandtrap and kvgit floors are the releases
     # whose features nontainer uses; the CHANGELOG says which needed what.
-    "termish>=0.10.0",
+    "termish>=0.10.1",
     "monkeyfs>=0.4.5",
     "sandtrap[render]>=0.12.0",
     # 0.6 can expire what old commits hold, and says when a commit's

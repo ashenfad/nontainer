@@ -287,7 +287,9 @@ def summary_message(summary: str) -> str:
     return (
         "[The conversation before this point was compacted to fit the "
         "context window. This is the summary you wrote then. The person "
-        "still sees the whole conversation.]\n\n" + summary
+        "still sees the whole conversation. Use the summary to locate "
+        "relevant files. Verify details you rely on against their current contents.]\n\n"
+        + summary
     )
 
 
