@@ -511,13 +511,11 @@ The diagnostic that settled it: if the terminal tool's description has
 to explain namespace behavior, you wanted the split. `tools="terminal"`
 / `"split"` force it explicitly.
 
-**Concurrency companion.** Tool descriptions instruct one call per turn
-(batch via multiline scripts / `;` / pipes), so mutation is implicitly
-sequential inside a script. Harnesses can't enforce per-tool
-singularity (agno has no such flag; model-level `parallel_tool_calls=
-False` is all-or-nothing), so a per-workspace lock is the backstop:
-parallel calls serialize safely — each atomic and committed — rather
-than corrupting each other. `Workspace.run_python()` is always the
+**Concurrency.** Batch independent commands in one script. Use `&&` when
+the next command needs the previous one to succeed. Parallel tool calls
+can acquire the workspace lock in either order. Wait for results before
+issuing dependent calls, including successive edits to one file.
+`Workspace.run_python()` is always the
 embedder surface; the terminal `python` builtin is a thin bridge over
 it, so the split is about framing, never behavior.
 

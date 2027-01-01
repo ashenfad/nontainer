@@ -546,6 +546,7 @@ def test_an_empty_script_allowlist_reads_as_a_rule_not_a_bug():
 
     notes = apps_notes(AppsConfig(script_hosts=()))
     assert "ONLY from this app itself" in notes
+    assert "https://esm.sh" not in notes and "cdn.jsdelivr.net" not in notes
     assert "these hosts (enforced by test_app AND published serving):\n\n" not in notes
 
 

@@ -382,20 +382,20 @@ def test_apps_notes_offer_the_import_to_a_shared_module():
 def test_frontend_tests_are_never_offered_a_home_under_app():
     """app/ is what publishes, so a .test.js there ships with the app.
     The tool descriptions name one home for a frontend test: tests/."""
-    from nontainer.adapters.render import apps_notes, python_description
-    from nontainer.apps import AppsConfig, enable_apps
+    from nontainer.adapters.tools import Toolset
+    from nontainer.apps import enable_apps
 
-    ws = make_ws()
-    enable_apps(ws, AppsConfig())  # registers ws-pytest / ws-vitest
-    surfaces = [
-        apps_notes(),
-        terminal_description(ws, split=True, apps=True),
-        python_description(ws, apps=True),
-    ]
-    ws.close()
-    for text in surfaces:
-        assert "beside the module" not in text
-        assert "tests/" in text
+    with make_ws() as ws:
+        app = enable_apps(ws)
+        for mode in ("split", "terminal"):
+            tools = Toolset(ws, apps=app, tools=mode)
+            text = tools.description("terminal")
+            if tools.split:
+                text += tools.description("run_python")
+            assert "beside the module" not in text
+            assert "tests/<name>.test.js" in text
+            assert text.count("ws-pytest --help") == 1
+            assert text.count("ws-vitest --help") == 1
 
 
 def test_each_test_tier_is_one_pointer_at_its_help():
@@ -424,10 +424,49 @@ def test_search_guidance_allows_follow_up_reads(split):
     ws.close()
     assert "Batch independent commands" in term
     assert "focused search" in term
-    assert "After a fold" in term
+    assert "truncated search" in term
     for text in surfaces:
         assert "call per model reply" not in text.lower()
         assert "Wait for results" in text
+
+
+def test_suggested_search_keeps_both_file_types_and_supports_a_focused_read(tool_ws):
+    from nontainer.adapters.tools import Toolset
+
+    tools = Toolset(tool_ws)
+    command = "grep -rn 'name' src --include='*.py' --include='*.js'"
+    assert command in tools.description("terminal")
+    for ext in ("py", "js", "md"):
+        tools.file_write(f"src/a.{ext}", "before\nname\nafter\n")
+    result = tools.terminal(command)
+    assert sorted(result.text.splitlines()) == ["src/a.js:2:name", "src/a.py:2:name"]
+    assert tools.terminal("sed -n '2,2p' src/a.py").text == "name"
+
+
+@pytest.mark.parametrize("mode", ["terminal", "split"])
+def test_standalone_test_commands_are_discoverable_in_either_mode(mode):
+    from nontainer.adapters.tools import Toolset
+    from nontainer.wspytest import register_wspytest
+
+    with make_ws() as ws:
+        register_wspytest(ws)
+        tools = Toolset(ws, tools=mode)
+        text = tools.description("run_python" if tools.split else "terminal")
+        assert "ws-pytest --help" in text
+        assert "ws-vitest --help" not in text
+
+
+@pytest.mark.parametrize("guided", [True, False])
+def test_endpoint_examples_use_the_same_environment_as_test_app(guided):
+    from nontainer.adapters.render import apps_notes
+    from nontainer.apps import AppsConfig
+
+    config = AppsConfig(test_environment="qa", static_assets={"vendor": "."})
+    text = apps_notes(config, guided=guided)
+    assert "ws-curl --env qa $APP_ORIGIN/api/scores" in text
+    assert "ws-curl $APP_ORIGIN/api/" not in text
+    assert "Plain ws-curl uses live data" in text
+    assert "ws-curl" not in apps_notes(config, guided=guided, commands=False)
 
 
 def test_test_app_description_names_every_action_the_driver_runs():
@@ -618,3 +657,5 @@ def test_the_sessions_description_says_paths_is_a_view_not_a_share():
 
     assert "It is a view, not a share of the work" in SESSIONS_DESCRIPTION
     assert "end-to-end check" in SESSIONS_DESCRIPTION
+    assert "normally commits" in SESSIONS_DESCRIPTION
+    assert 'Use action="result"' in SESSIONS_DESCRIPTION
