@@ -599,11 +599,12 @@ ws-curl $APP_ORIGIN/api/scores?limit=3. `-f` fails the call (exit 22)
 on 4xx/5xx — without it an error status reads as a response. Pipelines
 compose: ws-curl $APP_ORIGIN/api/scores | jq . Save a large or binary
 body with -o FILE rather than printing it. A handler's traceback and
-prints come back on stderr, in the same call.
-Test the logic below a request with `ws-pytest` (tests/test_<name>.py)
-and a frontend module with `ws-vitest` (tests/<name>.test.js) — both
-live in tests/, never under app/, which publishes them.
-`ws-pytest --help` and `ws-vitest --help` carry those two contracts."""
+prints come back on stderr, in the same call."""
+
+_APP_TESTS = """
+Keep tests outside app/. Run tests/test_<name>.py with `ws-pytest`
+and tests/<name>.test.js with `ws-vitest`. See `ws-pytest --help`
+and `ws-vitest --help` for supported features."""
 
 _NO_CURL_NOTE = """There is no curl here — the terminal is a real shell, and the app
 answers requests only through test_app. Verify endpoints by driving
@@ -644,6 +645,8 @@ def apps_notes(
     curl = _CURL_NOTE if commands else _NO_CURL_NOTE
     if guided and commands:
         curl = "Check endpoints with ws-curl $APP_ORIGIN/api/scores."
+    if commands:
+        curl += _APP_TESTS
     if commands and (test := config.test_environment):
         # Plain ws-curl uses live data, even after a test environment reset.
         curl = (

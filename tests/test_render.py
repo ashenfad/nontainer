@@ -226,6 +226,8 @@ def test_mounted_app_guide_replaces_only_default_examples(tmp_path):
         for desc in (guided, custom, fallback):
             assert "verify its data and interactions with test_app" in desc
             assert "Skip test_app for headless jobs" in desc
+            assert desc.count("ws-pytest --help") == 1
+            assert desc.count("ws-vitest --help") == 1
     finally:
         ws.close()
 
@@ -297,6 +299,7 @@ def test_apps_notes_teach_curl_only_where_it_exists():
 
     without = apps_notes(commands=False)
     assert "ws-curl" not in without
+    assert "ws-pytest" not in without and "ws-vitest" not in without
     assert "There is no curl here" in without
     # steered to the path that exists, and warned off the one that
     # looks equivalent but isn't (direct calls skip the read-only GET)
